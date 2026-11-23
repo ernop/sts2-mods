@@ -36,21 +36,25 @@ This builds both mods against the installed game's `sts2.dll` and copies each DL
 into `<game>\mods\<id>\`. On the next launch, `%APPDATA%\SlayTheSpire2\logs\godot.log` must show
 `[FlatMap] loaded` and `[DeckView] loaded` and no `DISABLED` line.
 
-A copy in `<game>\mods\<id>\` hides the Steam Workshop item with the same id: the game loads the
-`mods\` copy and never reads the Workshop folder, so Workshop updates stop reaching that machine.
-The game's settings record this as `"source": "mods_directory"` in
-`%APPDATA%\SlayTheSpire2\steam\<steamid>\settings.save`. On a machine that only plays (no
-development), use the Workshop subscription and leave `mods\` without `flatmap`/`deckview`.
+### Playing the Workshop builds
 
-The game reads only the Workshop items Steam returns from `SteamUGC.GetSubscribedItems`
-(`ModManager` in `sts2.dll`). Being the item's creator does not subscribe you, and a Workshop upload
-leaves the item's files in `steamapps\workshop\content\2868840\<item>\` on the uploading machine, so
-the files can be present while the game never loads them. To play the Workshop builds, subscribe to
-both items with the Steam account that plays.
+The game loads only the Workshop items that Steam returns from `SteamUGC.GetSubscribedItems`
+(`ModManager` in `sts2.dll`). Two things keep an item out of that list even when its files are
+in `steamapps\workshop\content\2868840\<item>\`:
 
-On the Surface laptop on 2026-11-22, `mods\` held FlatMap 0.4.1 and DeckView 0.2.1, and the
-Workshop folders held 0.6.3 and 0.3.3, but the account was not subscribed to either item. After
-the two `mods\` folders were deleted, the game loaded neither mod until both items were subscribed.
+- **Not subscribed.** Being the creator does not subscribe you, and a Workshop upload leaves the
+  files on the uploading machine.
+- **"Disabled locally".** Steam's per-machine switch, stored as `"disabled_locally" "1"` in
+  `Steam\userdata\<accountid>\ugc\2868840_subscriptions.vdf`. The game's Steam library (UGC
+  interface v020) cannot clear it, but unsubscribing and resubscribing writes a fresh entry with `0`.
+
+If the same id is also in `<game>\mods\<id>\`, the game loads whichever copy has the higher
+version (local wins a tie), so a stale local copy does not block a newer Workshop build.
+
+On the Surface laptop on 2026-11-22, One-Page Map was not subscribed and DeckView was subscribed
+but disabled locally, so the game ran old hand-installed copies (0.4.1 / 0.2.1) from `mods\`.
+Subscribing to One-Page Map, resubscribing to DeckView (both through the Steamworks API, run as
+app 2868840), and deleting the `mods\` copies made the game load 0.6.3 and 0.3.3 from the Workshop.
 
 ## After a game update
 
