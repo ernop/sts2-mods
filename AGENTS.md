@@ -41,8 +41,16 @@ A copy in `<game>\mods\<id>\` hides the Steam Workshop item with the same id: th
 The game's settings record this as `"source": "mods_directory"` in
 `%APPDATA%\SlayTheSpire2\steam\<steamid>\settings.save`. On a machine that only plays (no
 development), use the Workshop subscription and leave `mods\` without `flatmap`/`deckview`.
-On the Surface laptop on 2026-11-22, `mods\` held FlatMap 0.4.1 and DeckView 0.2.1 while Steam
-had already downloaded 0.6.3 and 0.3.3; deleting the two `mods\` folders fixed it.
+
+The game reads only the Workshop items Steam returns from `SteamUGC.GetSubscribedItems`
+(`ModManager` in `sts2.dll`). Being the item's creator does not subscribe you, and a Workshop upload
+leaves the item's files in `steamapps\workshop\content\2868840\<item>\` on the uploading machine, so
+the files can be present while the game never loads them. To play the Workshop builds, subscribe to
+both items with the Steam account that plays.
+
+On the Surface laptop on 2026-11-22, `mods\` held FlatMap 0.4.1 and DeckView 0.2.1, and the
+Workshop folders held 0.6.3 and 0.3.3, but the account was not subscribed to either item. After
+the two `mods\` folders were deleted, the game loaded neither mod until both items were subscribed.
 
 ## After a game update
 
