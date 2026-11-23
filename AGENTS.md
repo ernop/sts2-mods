@@ -36,6 +36,14 @@ This builds both mods against the installed game's `sts2.dll` and copies each DL
 into `<game>\mods\<id>\`. On the next launch, `%APPDATA%\SlayTheSpire2\logs\godot.log` must show
 `[FlatMap] loaded` and `[DeckView] loaded` and no `DISABLED` line.
 
+A copy in `<game>\mods\<id>\` hides the Steam Workshop item with the same id: the game loads the
+`mods\` copy and never reads the Workshop folder, so Workshop updates stop reaching that machine.
+The game's settings record this as `"source": "mods_directory"` in
+`%APPDATA%\SlayTheSpire2\steam\<steamid>\settings.save`. On a machine that only plays (no
+development), use the Workshop subscription and leave `mods\` without `flatmap`/`deckview`.
+On the Surface laptop on 2026-11-22, `mods\` held FlatMap 0.4.1 and DeckView 0.2.1 while Steam
+had already downloaded 0.6.3 and 0.3.3; deleting the two `mods\` folders fixed it.
+
 ## After a game update
 
 Rebuild and reinstall even when no mod code changed. The compiled DLLs call the game's public
