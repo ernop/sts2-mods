@@ -1,3 +1,4 @@
+using System;
 using Godot;
 using MegaCrit.Sts2.Core.Logging;
 
@@ -13,6 +14,12 @@ internal static class DeckViewConfig
     private static bool _loaded;
     private static bool _canSave = true;
     private static bool _miniDeck = true;
+    private static bool _enhancedSelection;
+    private static bool _enhancedSort = true;
+    private static DeckSortState _sortState = new();
+
+    internal static event Action<bool>? EnhancedSelectionChanged;
+    internal static event Action<bool>? EnhancedSortChanged;
 
     internal static bool MiniDeck
     {
@@ -22,6 +29,51 @@ internal static class DeckViewConfig
             EnsureLoaded();
             if (_miniDeck == value) return;
             _miniDeck = value;
+            Save();
+        }
+    }
+
+    // Stronger selection outline highlight + live chosen count on multi-card selection screens.
+    // Default false so vanilla selection appearance is unchanged unless opted in.
+    internal static bool EnhancedSelection
+    {
+        get { EnsureLoaded(); return _enhancedSelection; }
+        set
+        {
+            EnsureLoaded();
+            if (_enhancedSelection == value) return;
+            _enhancedSelection = value;
+            Save();
+            Log.Info($"[DeckView] enhanced selection highlight & counter: {(value ? "on" : "off")}");
+            EnhancedSelectionChanged?.Invoke(value);
+        }
+    }
+
+    // Persistent multi-sort state, fixed secondary Obtained/Cost ordering, and gentle sort indicators.
+    // Default true.
+    internal static bool EnhancedSort
+    {
+        get { EnsureLoaded(); return _enhancedSort; }
+        set
+        {
+            EnsureLoaded();
+            if (_enhancedSort == value) return;
+            _enhancedSort = value;
+            Save();
+            Log.Info($"[DeckView] enhanced deck sort: {(value ? "on" : "off")}");
+            EnhancedSortChanged?.Invoke(value);
+        }
+    }
+
+    internal static DeckSortState SortState
+    {
+        get { EnsureLoaded(); return _sortState; }
+        set
+        {
+            EnsureLoaded();
+            string next = value.Serialize();
+            if (_sortState.Serialize() == next) return;
+            _sortState = value;
             Save();
         }
     }
@@ -44,6 +96,10 @@ internal static class DeckViewConfig
         }
 
         _miniDeck = cfg.GetValue("deck", "mini", true).AsBool();
+        _enhancedSelection = cfg.GetValue("deck", "enhanced_selection", false).AsBool();
+        _enhancedSort = cfg.GetValue("deck", "enhanced_sort", true).AsBool();
+        string rawSort = cfg.GetValue("deck", "sort_order", DeckSortState.DefaultSerialized).AsString();
+        _sortState = DeckSortState.Parse(rawSort);
     }
 
     private static void Save()
@@ -59,6 +115,9 @@ internal static class DeckViewConfig
             return;
         }
         cfg.SetValue("deck", "mini", _miniDeck);
+        cfg.SetValue("deck", "enhanced_selection", _enhancedSelection);
+        cfg.SetValue("deck", "enhanced_sort", _enhancedSort);
+        cfg.SetValue("deck", "sort_order", _sortState.Serialize());
         Error result = cfg.Save(Path);
         if (result != Error.Ok)
             Log.Info($"[DeckView] WARNING: could not save preferences ({result})");

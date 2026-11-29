@@ -72,6 +72,15 @@ between runs):
   sizes at any time. Automatically hides when you peek at combat during card selection.
 - **T** — Hotkey to toggle mini-cards on or off while viewing an affected screen (ignored while
   typing in search boxes).
+- **Settings → General** options *(remembered in `user://deckview.cfg`, no other mods required)*:
+  - **DeckView: Persistent multi-sort** *(on by default)* — Keeps your Deck View sort order and
+    direction across repeated openings and sessions, fixes secondary **Obtained** and **Cost**
+    sorting (e.g. sort by **Card Type**, then within each type by **Obtained** or **A - Z**), fixes
+    the sort direction arrow orientation, and marks active `1st` / `2nd` sorters and `rev`
+    (descending) state.
+  - **DeckView: Selection highlight & counter** *(off by default)* — Strengthens the cyan selection
+    outline on card-selection screens and shows a live chosen count (e.g. `8 / 10 selected`) next
+    to the prompt.
 - Works with mouse, keyboard, and controller.
 
 ---

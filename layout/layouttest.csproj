@@ -11,4 +11,8 @@
     <AssemblyName>layouttest</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Include="..\deckview\Sort\DeckSortLogic.cs" Link="DeckSortLogic.cs" />
+  </ItemGroup>
+
 </Project>

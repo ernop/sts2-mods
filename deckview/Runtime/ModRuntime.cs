@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
@@ -14,6 +15,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 
 namespace DeckView;
 
@@ -138,6 +140,9 @@ internal static class HookCatalog
         Method(typeof(NCardGrid), "InitGrid", missing, Type.EmptyTypes);
         Method(typeof(NCardGrid), "_ExitTree", missing);
         Method(typeof(NCardGrid), "_Process", missing);
+        Method(typeof(NCardGrid), "HighlightCard", missing);
+        Method(typeof(NCardGrid), "UnhighlightCard", missing);
+        Method(typeof(NCardGrid), "SetCards", missing);
         Property(typeof(NCardGrid), "CardPadding", missing);
         Property(typeof(NCardGrid), "CanScroll", missing);
         Field(typeof(NCardGrid), "_cardSize", missing);
@@ -145,6 +150,15 @@ internal static class HookCatalog
         Field(typeof(NCardGrid), "_cardRows", missing);
         Field(typeof(NCardGrid), "_cardsAnimatingOutForSetCards", missing);
         Field(typeof(NCardGrid), "_scrollContainer", missing);
+        Field(typeof(NCardGrid), "_highlightedCards", missing);
+
+        Method(typeof(NCardHighlight), "AnimShow", missing);
+        Method(typeof(NCardHighlight), "AnimHide", missing);
+        Method(typeof(NCardHighlight), "AnimHideInstantly", missing);
+        Method(typeof(NCardHighlight), "GetShaderParameter", missing, Type.EmptyTypes);
+        Method(typeof(NCardHighlight), "SetShaderParameter", missing, new[] { typeof(float) });
+        Field(typeof(NCardHighlight), "_curTween", missing);
+        Field(typeof(NCardHighlight), "playableColor", missing);
 
         Property(typeof(NCardHolder), "SmallScale", missing);
         Property(typeof(NCardHolder), "HoverScale", missing);
@@ -169,6 +183,25 @@ internal static class HookCatalog
 
         Method(typeof(NCardsViewScreen), "ConnectSignals", missing);
         Field(typeof(NCardsViewScreen), "_showUpgrades", missing);
+        Field(typeof(NCardsViewScreen), "_grid", missing);
+        Field(typeof(NCardsViewScreen), "_cards", missing);
+
+        Method(typeof(NDeckViewScreen), "_Ready", missing);
+        Method(typeof(NDeckViewScreen), "DisplayCards", missing, Type.EmptyTypes);
+        Method(typeof(NDeckViewScreen), "OnObtainedSort", missing);
+        Method(typeof(NDeckViewScreen), "OnCardTypeSort", missing);
+        Method(typeof(NDeckViewScreen), "OnCostSort", missing);
+        Method(typeof(NDeckViewScreen), "OnAlphabetSort", missing);
+        Field(typeof(NDeckViewScreen), "_pile", missing);
+        Field(typeof(NDeckViewScreen), "_sortingPriority", missing);
+        Field(typeof(NDeckViewScreen), "_obtainedSorter", missing);
+        Field(typeof(NDeckViewScreen), "_typeSorter", missing);
+        Field(typeof(NDeckViewScreen), "_costSorter", missing);
+        Field(typeof(NDeckViewScreen), "_alphabetSorter", missing);
+
+        Field(typeof(NCardViewSortButton), "_isDescending", missing);
+        Field(typeof(NCardViewSortButton), "_label", missing);
+        Field(typeof(NCardViewSortButton), "_sortIcon", missing);
 
         Method(typeof(NCardPileScreen), "_Ready", missing);
 
@@ -178,6 +211,21 @@ internal static class HookCatalog
 
         Method(typeof(NCardGridSelectionScreen), "ConnectSignalsAndInitGrid", missing);
         Field(typeof(NCardGridSelectionScreen), "_peekButton", missing);
+        Field(typeof(NCardGridSelectionScreen), "_grid", missing);
+        Field(typeof(NCardGridSelectionScreen), "_cards", missing);
+
+        foreach (Type selectType in SelectionEnhancer.SelectionScreenTypes)
+        {
+            Field(selectType, "_selectedCards", missing);
+            Field(selectType, "_prefs", missing);
+            Field(selectType, "_infoLabel", missing);
+        }
+
+        Method(typeof(NSettingsScreen), "_Ready", missing);
+        Method(typeof(NSettingsPanel), "RefreshSize", missing, Type.EmptyTypes);
+        Method(typeof(NSettingsPanel), "UpdateNavigation", missing, Type.EmptyTypes);
+        PropertySetter(typeof(HoverTip), "Title", missing);
+        PropertySetter(typeof(HoverTip), "Description", missing);
 
         Property(typeof(NControllerManager), "IsUsingDirectionalNavigation", missing);
         Method(typeof(ActiveScreenContext), "GetCurrentScreen", missing);
@@ -203,6 +251,13 @@ internal static class HookCatalog
     {
         PropertyInfo? value = AccessTools.Property(type, name);
         if (value == null) missing.Add($"{type.Name}.{name}");
+        return value;
+    }
+
+    private static MethodInfo? PropertySetter(Type type, string name, List<string> missing)
+    {
+        MethodInfo? value = AccessTools.PropertySetter(type, name);
+        if (value == null) missing.Add($"{type.Name}.{name}.set");
         return value;
     }
 }
@@ -317,6 +372,9 @@ internal static class Reflect
 
     internal static MethodInfo PropertyGetter(Type type, string name) =>
         AccessTools.PropertyGetter(type, name) ?? throw new MissingMemberException(type.FullName, name);
+
+    internal static MethodInfo PropertySetter(Type type, string name) =>
+        AccessTools.PropertySetter(type, name) ?? throw new MissingMemberException(type.FullName, name);
 }
 
 internal static class Dbg

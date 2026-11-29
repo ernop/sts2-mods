@@ -55,6 +55,27 @@ Cross-cutting policies in "Invariants" below are mandatory.
     leave a keyboard/controller focus rectangle stuck around the toggle, hotkey **T** (guarded
     against text-input focus such as Card Library search, modifiers, transitions, and modals).
     Rebuilds live even when a grid has `CanScroll == false`. Persisted in `user://deckview.cfg`.
+- **[done*]** **Selection highlight & chosen counter** (`SelectionEnhancer`, controlled by
+  `DeckView: Selection highlight & counter` in Settings → General, **default off**, persisted in
+  `user://deckview.cfg` as `[deck] enhanced_selection`):
+  - Strengthens `NCardHighlight`'s cyan SDF outline (`width` `0.075` → `0.145` with slightly
+    brighter cyan tint) strictly on `NCardGridSelectionScreen` grids (never combat hand).
+  - Appends a live chosen counter (e.g. `8 / 10 selected`) next to the selection prompt for
+    multi-card selections across all 6 `NCardGridSelectionScreen` subclasses; hides cleanly during
+    confirmation previews.
+  - Restores `_highlightedCards` across `NCardGrid.InitGrid()` rebuilds (e.g. toggling mini-cards
+    mid-selection).
+- **[done*]** **Persistent multi-sort & gentle sort indicators** (`DeckSortController` +
+  `DeckSortLogic`, controlled by `DeckView: Persistent multi-sort` in Settings → General,
+  **default on**, persisted in `user://deckview.cfg` as `[deck] enhanced_sort` & `sort_order`):
+  - Persists the Deck View (`NDeckViewScreen`) multi-sort priority stack and directions across
+    repeated openings and sessions.
+  - Fixes vanilla's multi-sort `Obtained` tiebreaker bug (vanilla read stale/empty `NCardGrid._cards`
+    instead of true deck-pile order) and separates X-cost and unplayable costs after numeric costs.
+  - Fixes vanilla's inverted/uninitialized sort arrow (`FlipV`) and gently indicates active `1st` /
+    `2nd` priority and ascending vs `rev` (descending) state on the four Deck View sort buttons.
+  - Clicking `#1` flips direction; clicking visible `#2` promotes preserving direction; clicking an
+    inactive sorter promotes in ascending order while demoting `#1` to `#2`.
 
 ---
 

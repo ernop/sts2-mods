@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using DeckView;
 using FlatMap.Layout;
 
 // Offline test harness for the pure MapLayout algorithm. No game, no Godot — run with:
@@ -59,6 +61,7 @@ internal static class Runner
         TwoBossTests(seedCount: 200);
         PropertyTests(seedCount: 500);
         SmoothLayoutTests(seedCount: 300);
+        DeckSortAndSelectionTests();
 
         Console.WriteLine();
         Console.WriteLine(_failures == 0 ? "ALL GATES PASSED" : $"{_failures} FAILURE(S)");
@@ -813,5 +816,128 @@ internal static class Runner
             }
         }
         return b.G();
+    }
+
+    // ---- DeckView pure sort state-machine & selection-counter tests -------------------------
+
+    private static void DeckSortAndSelectionTests()
+    {
+        Console.WriteLine("-- DeckView sort state-machine & selection counter tests --");
+
+        // 1. Default state and click transitions.
+        var s = new DeckSortState();
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.Obtained, false), "default primary is Obtained asc");
+        Expect(!s.HasActiveSecondary, "Obtained primary has no active secondary (unique indices)");
+
+        // Click CardType (inactive) -> #1 CardType asc, #2 Obtained asc
+        s = s.OnSorterClicked(DeckSortKey.CardType);
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.CardType, false), "first click CardType -> CardType asc");
+        Expect(s.Secondary == new DeckSortCriterion(DeckSortKey.Obtained, false), "previous primary demoted to #2 Obtained asc");
+        Expect(s.HasActiveSecondary, "CardType primary has active secondary");
+
+        // Click CardType again (#1) -> flips to CardType desc, keeps #2 Obtained asc
+        s = s.OnSorterClicked(DeckSortKey.CardType);
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.CardType, true), "second click CardType -> CardType desc");
+        Expect(s.Secondary == new DeckSortCriterion(DeckSortKey.Obtained, false), "secondary preserved on primary flip");
+
+        // Click A-Z (inactive #4) -> #1 Alphabet asc, #2 CardType desc
+        s = s.OnSorterClicked(DeckSortKey.Alphabet);
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.Alphabet, false), "inactive Alphabet promotes asc");
+        Expect(s.Secondary == new DeckSortCriterion(DeckSortKey.CardType, true), "CardType desc preserved as #2");
+
+        // Click CardType (#2, visibly desc) -> promotes back to #1 preserving desc, #2 Alphabet asc
+        s = s.OnSorterClicked(DeckSortKey.CardType);
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.CardType, true), "clicking visible #2 preserves its direction");
+        Expect(s.Secondary == new DeckSortCriterion(DeckSortKey.Alphabet, false), "Alphabet asc slides to #2");
+
+        // Flip primary back to asc -> #1 CardType asc, #2 Alphabet asc
+        s = s.OnSorterClicked(DeckSortKey.CardType);
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.CardType, false), "flip back to CardType asc");
+        Expect(s.Secondary == new DeckSortCriterion(DeckSortKey.Alphabet, false), "secondary stays Alphabet asc");
+
+        // Promote to Obtained -> HasActiveSecondary false; then clicking old #2 (CardType) does NOT carry stale desc
+        s = s.OnSorterClicked(DeckSortKey.CardType); // CardType desc
+        s = s.OnSorterClicked(DeckSortKey.Obtained); // Obtained asc, #2 CardType desc (not shown)
+        Expect(!s.HasActiveSecondary, "Obtained primary hides secondary");
+        s = s.OnSorterClicked(DeckSortKey.CardType); // not visibly active -> resets to asc!
+        Expect(s.Primary == new DeckSortCriterion(DeckSortKey.CardType, false), "clicking non-visible #2 under Obtained starts asc");
+
+        // 2. Serialization round-trip + corrupted input resilience.
+        string serialized = s.Serialize();
+        DeckSortState parsed = DeckSortState.Parse(serialized);
+        Expect(parsed.Serialize() == serialized, $"sort state round-trip mismatch: {serialized} vs {parsed.Serialize()}");
+
+        DeckSortState partial = DeckSortState.Parse("type:desc,alpha:asc");
+        Expect(partial.Order.Count == 4, "partial parse backfills missing criteria");
+        Expect(partial.Primary == new DeckSortCriterion(DeckSortKey.CardType, true), "partial parse keeps primary");
+        Expect(partial.Secondary == new DeckSortCriterion(DeckSortKey.Alphabet, false), "partial parse keeps secondary");
+
+        DeckSortState garbage = DeckSortState.Parse("bogus:foo,type:desc,type:asc");
+        Expect(garbage.Order.Count == 4 && garbage.Primary == new DeckSortCriterion(DeckSortKey.CardType, true), "dedupes and ignores invalid tokens");
+
+        // 3. Multi-sort comparator: CardType -> Obtained vs CardType -> A-Z, plus Cost X/Unplayable.
+        var cards = new List<CardSortInfo>
+        {
+            new(0, 2, 1, false, false, "Defend", "DEFEND"),         // Skill, cost 1, obtained 0
+            new(1, 1, 2, false, false, "Bash", "BASH"),             // Attack, cost 2, obtained 1
+            new(2, 1, 0, false, false, "Anger", "ANGER"),           // Attack, cost 0, obtained 2
+            new(3, 5, -1, false, true, "Ascender's Bane", "BANE"),  // Curse, unplayable, obtained 3
+            new(4, 1, 0, true, false, "Whirlwind", "WHIRLWIND"),    // Attack, cost X, obtained 4
+            new(5, 2, 1, false, false, "Armaments", "ARMAMENTS"),   // Skill, cost 1, obtained 5
+            new(6, 3, 1, false, false, "Inflame", "INFLAME"),       // Power, cost 1, obtained 6
+        };
+
+        // CardType asc -> Obtained asc: Attacks in obtained order (Bash, Anger, Whirlwind), Skills (Defend, Armaments), Power (Inflame), Curse (Bane)
+        var typeThenObtained = DeckSortState.Parse("type:asc,obtained:asc,cost:asc,alpha:asc");
+        var byTypeObt = new List<CardSortInfo>(cards);
+        byTypeObt.Sort((a, b) => typeThenObtained.Compare(a, b, CultureInfo.InvariantCulture));
+        string[] expectedTypeObt = { "Bash", "Anger", "Whirlwind", "Defend", "Armaments", "Inflame", "Ascender's Bane" };
+        Expect(byTypeObt.Select(c => c.Title).SequenceEqual(expectedTypeObt),
+            "CardType->Obtained order mismatch: " + string.Join(", ", byTypeObt.Select(c => c.Title)));
+
+        // CardType asc -> Obtained desc (newest first within each type): Attacks (Whirlwind, Anger, Bash), Skills (Armaments, Defend)
+        var typeThenObtDesc = DeckSortState.Parse("type:asc,obtained:desc,cost:asc,alpha:asc");
+        var byTypeObtDesc = new List<CardSortInfo>(cards);
+        byTypeObtDesc.Sort((a, b) => typeThenObtDesc.Compare(a, b, CultureInfo.InvariantCulture));
+        string[] expectedTypeObtDesc = { "Whirlwind", "Anger", "Bash", "Armaments", "Defend", "Inflame", "Ascender's Bane" };
+        Expect(byTypeObtDesc.Select(c => c.Title).SequenceEqual(expectedTypeObtDesc),
+            "CardType->ObtainedDesc order mismatch: " + string.Join(", ", byTypeObtDesc.Select(c => c.Title)));
+
+        // CardType asc -> A-Z asc: Attacks (Anger, Bash, Whirlwind), Skills (Armaments, Defend)
+        var typeThenAlpha = DeckSortState.Parse("type:asc,alpha:asc,obtained:asc,cost:asc");
+        var byTypeAlpha = new List<CardSortInfo>(cards);
+        byTypeAlpha.Sort((a, b) => typeThenAlpha.Compare(a, b, CultureInfo.InvariantCulture));
+        string[] expectedTypeAlpha = { "Anger", "Bash", "Whirlwind", "Armaments", "Defend", "Inflame", "Ascender's Bane" };
+        Expect(byTypeAlpha.Select(c => c.Title).SequenceEqual(expectedTypeAlpha),
+            "CardType->Alpha order mismatch: " + string.Join(", ", byTypeAlpha.Select(c => c.Title)));
+
+        // Cost asc -> A-Z asc: 0 (Anger), 1 (Armaments, Defend, Inflame), 2 (Bash), X (Whirlwind), Unplayable (Ascender's Bane)
+        var costThenAlpha = DeckSortState.Parse("cost:asc,alpha:asc,obtained:asc,type:asc");
+        var byCostAlpha = new List<CardSortInfo>(cards);
+        byCostAlpha.Sort((a, b) => costThenAlpha.Compare(a, b, CultureInfo.InvariantCulture));
+        string[] expectedCostAlpha = { "Anger", "Armaments", "Defend", "Inflame", "Bash", "Whirlwind", "Ascender's Bane" };
+        Expect(byCostAlpha.Select(c => c.Title).SequenceEqual(expectedCostAlpha),
+            "Cost->Alpha order mismatch: " + string.Join(", ", byCostAlpha.Select(c => c.Title)));
+
+        // 4. Selection counter formatting.
+        Expect(!SelectionCountFormatter.ShouldShowCounter(1, 1, 10, requireManualConfirmation: false), "single immediate pick hides counter");
+        Expect(SelectionCountFormatter.ShouldShowCounter(2, 2, 8, requireManualConfirmation: false), "choose 2 of 8 shows counter");
+        Expect(SelectionCountFormatter.ShouldShowCounter(10, 10, 30, requireManualConfirmation: false), "choose 10 of 30 shows counter");
+        Expect(SelectionCountFormatter.ShouldShowCounter(0, 1, 5, requireManualConfirmation: true), "optional 0-1 pick shows counter");
+
+        Expect(SelectionCountFormatter.FormatPlain(8, 10, 10, 30) == "8 / 10 selected", "exact count format");
+        Expect(SelectionCountFormatter.FormatPlain(2, 1, 5, 10) == "2 / 5 selected (min 1)", "range count format");
+        Expect(SelectionCountFormatter.FormatPlain(4, 0, 999, 15) == "4 selected", "unlimited count format");
+        Expect(SelectionCountFormatter.FormatPlain(2, 2, 5, 3) == "2 / 3 selected (min 2)", "clamps max to available cards");
+
+        string centered = SelectionCountFormatter.FormatPromptWithCounter("[center]Choose cards.[/center]", 9, 10, 10, 30);
+        Expect(centered.StartsWith("[center]Choose cards.") && centered.EndsWith("[/center]") && centered.Contains("9 / 10 selected"),
+            "preserves [center] wrapper: " + centered);
+
+        string plain = SelectionCountFormatter.FormatPromptWithCounter("Choose [blue]10[/blue] cards.", 8, 10, 10, 30);
+        Expect(plain.StartsWith("Choose [blue]10[/blue] cards.") && plain.Contains("8 / 10 selected"),
+            "appends to plain prompt: " + plain);
+
+        Console.WriteLine("  sort state machine, persistence, multi-sort comparator, and selection counter: ok");
     }
 }
