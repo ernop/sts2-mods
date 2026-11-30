@@ -6,13 +6,14 @@ using MegaCrit.Sts2.Core.Logging;
 
 namespace DeckView;
 
-/// <summary>Measured typography and spacing for a single ToggleSwitch instance.</summary>
-internal readonly record struct ToggleMetrics(Font? Font, int FontSize, float BoxSize, float BoxGap);
+/// <summary>Measured typography, spacing, and text color for a single ToggleSwitch instance.</summary>
+internal readonly record struct ToggleMetrics(Font? Font, int FontSize, float BoxSize, float BoxGap, Color TextColor);
 
 /// <summary>Shared game-native visual metrics for DeckView controls.</summary>
 internal static class GameStyle
 {
-    internal static readonly Color TextColor = Colors.White;
+    // Matches STS2's native view-toggle label gold (#EFC851: View Upgrades, View Stats, Multiplayer Cards).
+    internal static readonly Color TextColor = new(0.937255f, 0.784314f, 0.317647f, 1f);
     internal static readonly Color TextOutlineColor = new(0f, 0f, 0f, 0.72f);
     internal static Font? Font { get; private set; }
     internal static Texture2D? Ticked { get; private set; }
@@ -55,7 +56,7 @@ internal static class GameStyle
         get
         {
             EnsureLoaded();
-            return new ToggleMetrics(Font, DefaultFontSize, DefaultBoxSize, DefaultBoxGap);
+            return new ToggleMetrics(Font, DefaultFontSize, DefaultBoxSize, DefaultBoxGap, TextColor);
         }
     }
 
@@ -79,6 +80,7 @@ internal static class GameStyle
         float boxSize = DefaultBoxSize;
         int fontSize = DefaultFontSize;
         float boxGap = DefaultBoxGap;
+        Color textColor = TextColor;
 
         Vector2 hostScale = Vector2.One;
         if (host != null && GodotObject.IsInstanceValid(host) && host.IsInsideTree())
@@ -133,6 +135,17 @@ internal static class GameStyle
                 if (gap >= 1f && gap <= 24f)
                     boxGap = Mathf.Clamp(gap, 2f, 14f);
             }
+
+            Color baseColor = label is RichTextLabel
+                ? label.GetThemeColor("default_color")
+                : label.GetThemeColor("font_color");
+            Color sampled = new Color(
+                baseColor.R * label.Modulate.R * label.SelfModulate.R,
+                baseColor.G * label.Modulate.G * label.SelfModulate.G,
+                baseColor.B * label.Modulate.B * label.SelfModulate.B,
+                baseColor.A * label.Modulate.A * label.SelfModulate.A);
+            if (sampled.A >= 0.5f)
+                textColor = new Color(sampled.R, sampled.G, sampled.B, 1f);
         }
 
         if (measuredBox > 18f)
@@ -146,7 +159,7 @@ internal static class GameStyle
         if (measuredBox <= 18f)
             boxSize = Mathf.Clamp(fontSize * 1.375f, 24f, 52f);
 
-        return new ToggleMetrics(font, fontSize, boxSize, boxGap);
+        return new ToggleMetrics(font, fontSize, boxSize, boxGap, textColor);
     }
 }
 
@@ -163,6 +176,7 @@ internal sealed partial class ToggleSwitch : Control
     private int _fontSize;
     private float _box;
     private float _gap;
+    private Color _textColor = GameStyle.TextColor;
     internal const float Pad = 3f;
     private const float TrackW = 46f;
 
@@ -194,6 +208,7 @@ internal sealed partial class ToggleSwitch : Control
         _fontSize = metrics.FontSize;
         _box = metrics.BoxSize;
         _gap = metrics.BoxGap;
+        _textColor = metrics.TextColor;
         Font font = _font ?? GameStyle.Font ?? GetThemeDefaultFont();
         float textWidth = font.GetStringSize(
             _label, HorizontalAlignment.Left, -1, _fontSize).X;
@@ -282,7 +297,7 @@ internal sealed partial class ToggleSwitch : Control
         Font font = _font ?? GameStyle.Font ?? GetThemeDefaultFont();
         var textPos = new Vector2(labelX, cy + _fontSize * 0.35f);
         DrawStringOutline(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, 6, GameStyle.TextOutlineColor);
-        DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, GameStyle.TextColor);
+        DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, _textColor);
 
         if (HasFocus())
             DrawRect(new Rect2(1f, 1f, Size.X - 2f, Size.Y - 2f),

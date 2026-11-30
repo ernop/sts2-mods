@@ -40,8 +40,9 @@ Cross-cutting policies in "Invariants" below are mandatory.
     gutter right above vanilla `%Upgrades` (*View Upgrades*), leaving vanilla's node untouched
     (settled 2026-11-20: left gutter is the only cross-screen collision-free corner that never
     overlaps 4+ row decks or `Confirm`/`CombatPiles`), with per-screen live measurement of box,
-    bold label font (`kreon_bold_glyph_space_one`), and box-to-label gap (~38.4 px box, ~20 px
-    bold font, ~5 px gap, painted box left edges aligned pixel-for-pixel).
+    bold label font (`kreon_bold_glyph_space_one`), STS2 gold text color (`#EFC851`, sampled from
+    the sibling label with `#EFC851` default on standalone screens), and box-to-label gap
+    (~38.4 px box, ~20 px bold font, ~5 px gap, painted box left edges aligned pixel-for-pixel).
   - Combat card-select screens (`NCombatPileCardSelectScreen`, `NSimpleCardSelectScreen`): stacked
     above `%DrawPile` when visible, otherwise bottom-left.
   - Other selection screens (`NDeckCardSelectScreen`, `NDeckEnchantSelectScreen`) and
