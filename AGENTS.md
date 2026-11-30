@@ -1,9 +1,10 @@
 # stsmod2: agent entry point
 
-Two independent, visibility-only Slay the Spire 2 mods (Godot 4, C#, Harmony):
+Three independent, visibility-only Slay the Spire 2 mods (Godot 4, C#, Harmony):
 
 - **One-Page Map**, id `flatmap`, source `flatmap/`. Public Steam Workshop item (`3776618284`).
 - **DeckView**, id `deckview`, source `deckview/`. Public Steam Workshop item (`3776619975`).
+- **Play Fast**, id `playfast`, source `playfast/`. Local/WIP (not yet uploaded to Workshop).
 
 Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 
@@ -32,9 +33,9 @@ Close Slay the Spire 2 first; the running game has the mod DLLs loaded.
 .\scripts\build.ps1 -Install
 ```
 
-This builds both mods against the installed game's `sts2.dll` and copies each DLL and manifest
+This builds all mods against the installed game's `sts2.dll` and copies each DLL and manifest
 into `<game>\mods\<id>\`. On the next launch, `%APPDATA%\SlayTheSpire2\logs\godot.log` must show
-`[FlatMap] loaded` and `[DeckView] loaded` and no `DISABLED` line.
+`[FlatMap] loaded`, `[DeckView] loaded`, and `[PlayFast] loaded` with no `DISABLED` line.
 
 ### Playing the Workshop builds
 

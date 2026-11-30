@@ -1,13 +1,15 @@
-# One-Page Map & DeckView — Slay the Spire 2 Mods
+# One-Page Map, DeckView & Play Fast — Slay the Spire 2 Mods
 
-Two independent, visual-only UI mods for **Slay the Spire 2** (`v0.113.1`). Install either one or
-both — neither changes cards, routes, combat, rewards, saves, or any other gameplay, and neither
-requires any other mods.
+Three independent, visual-only UI mods for **Slay the Spire 2** (`v0.113.1`). Install any
+combination — none changes cards, routes, RNG, combat, rewards, saves, or any other gameplay, and
+none requires any other mods.
 
 - **One-Page Map** — See the entire act map on one screen with no scrolling.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3776618284) · [Details](#one-page-map)
 - **DeckView** — Zoom out deck screens to see more cards at once; hover to read full size.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3776619975) · [Details](#deckview)
+- **Play Fast** — Remove dead-air pauses, slow fades, and unskippable UI locks while keeping enemy
+  attacks readable. [Details](#play-fast)
 
 ---
 
@@ -85,6 +87,30 @@ between runs):
 
 ---
 
+## Play Fast
+
+### What it does
+- **Combat & End Turn:** Removes dead-air pauses at combat start and turn switches (`E` jumps
+  straight into enemy moves and straight back into drawing your next hand), rapid-fades turn
+  banners, trims per-enemy wrapper delays while keeping enemy attack animations readable, and
+  speeds up card draw, shuffles, powers, potions, orbs, and status previews.
+- **Game Over & Post-Run:** Speeds up the death dissolve, score lines, badges, unlock bar,
+  discoveries, and return-to-menu / Timeline transitions so **Continue** and **Main Menu** unlock
+  in under a second.
+- **Rooms, Rewards & Transitions:** Speeds up room fades, map travel, start-of-act map scroll,
+  post-combat reward delay, campfire rest/smith, shop open/close, events, and treasure animations.
+  Leaves the `0.35s` card-reward accidental-click guard untouched.
+
+### Options
+Three independent toggles under **Settings → General** (placed right below vanilla **Fast Mode**,
+remembered in `user://playfast.cfg`, no other mods required; all on by default):
+
+- **Play Fast: Combat & End Turn**
+- **Play Fast: Game Over & Post-Run**
+- **Play Fast: Rooms, Rewards & Transitions**
+
+---
+
 ## Install
 
 ### Steam Workshop *(recommended)*
@@ -104,9 +130,12 @@ Slay the Spire 2/
     ├── flatmap/
     │   ├── flatmap.dll
     │   └── flatmap.json
-    └── deckview/
-        ├── deckview.dll
-        └── deckview.json
+    ├── deckview/
+    │   ├── deckview.dll
+    │   └── deckview.json
+    └── playfast/
+        ├── playfast.dll
+        └── playfast.json
 ```
 
 ### Compatibility

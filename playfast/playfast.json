@@ -1,0 +1,12 @@
+{
+  "id": "playfast",
+  "name": "Play Fast",
+  "author": "ernes",
+  "description": "Removes dead-air waits, slow fades, and unskippable UI animation locks in Slay the Spire 2 while keeping enemy attack animations readable and preserving the 0.35s card-reward click guard. Includes separate Settings -> General toggles for Combat & End Turn, Game Over & Post-Run, and Rooms, Rewards & Transitions. Does not change cards, RNG, combat outcomes, rewards, saves, or any other gameplay. Targets Slay the Spire 2 v0.113.1.",
+  "version": "0.1.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": false,
+  "min_game_version": "0.113.1"
+}

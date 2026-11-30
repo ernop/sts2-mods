@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify every game member DeckView and FlatMap hook by *string* (Harmony patch targets +
+# Verify every game member DeckView, FlatMap, and Play Fast hook by *string* (Harmony patch targets +
 # AccessTools reflection) actually exists in the game's sts2.dll. The C# compiler already checks
 # members accessed through typed APIs; it CANNOT check these string-named ones, so this is where
 # a game update could move them. Each mod runs the same inventory as an in-game preflight and
@@ -220,6 +220,60 @@ MegaCrit.Sts2.Core.Models.ActModel|MapBgColor
 MegaCrit.Sts2.Core.Models.ActModel|MapTraveledColor
 MegaCrit.Sts2.Core.Models.ActModel|MapUntraveledColor
 MegaCrit.Sts2.Core.Localization.LocString|GetFormattedText
+MegaCrit.Sts2.Core.Commands.Cmd|Wait
+MegaCrit.Sts2.Core.Commands.Cmd|CustomScaledWait
+MegaCrit.Sts2.Core.Combat.CombatManager|StartCombatInternal
+MegaCrit.Sts2.Core.Combat.CombatManager|StartTurn
+MegaCrit.Sts2.Core.Combat.CombatManager|IsEnemyTurnStarted
+MegaCrit.Sts2.Core.Nodes.Combat.NCreature|PerformIntent
+MegaCrit.Sts2.Core.Nodes.Combat.NCreature|RevealIntents
+MegaCrit.Sts2.Core.Nodes.Combat.NCreature|_intentFadeTween
+MegaCrit.Sts2.Core.Models.MonsterModel|PerformMove
+MegaCrit.Sts2.Core.Commands.CardPileCmd|Shuffle
+MegaCrit.Sts2.Core.Commands.CardPileCmd|AppendPileLerpTween
+MegaCrit.Sts2.Core.Commands.CardCmd|PreviewInternal
+MegaCrit.Sts2.Core.Models.CardModel|OnPlayWrapper
+MegaCrit.Sts2.Core.Models.CardModel|PlayPowerCardFlyVfx
+MegaCrit.Sts2.Core.Models.PotionModel|OnUseWrapper
+MegaCrit.Sts2.Core.Commands.CreatureCmd|Damage
+MegaCrit.Sts2.Core.Commands.CreatureCmd|GainBlock
+MegaCrit.Sts2.Core.Commands.CreatureCmd|Heal
+MegaCrit.Sts2.Core.Commands.PowerCmd|Apply
+MegaCrit.Sts2.Core.Commands.PowerCmd|ModifyAmount
+MegaCrit.Sts2.Core.Commands.PowerCmd|Remove
+MegaCrit.Sts2.Core.Entities.Orbs.OrbQueue|SmallWait
+MegaCrit.Sts2.Core.Models.OrbModel|TriggerPassive
+MegaCrit.Sts2.Core.Runs.RunManager|GuaranteeKillAllPlayers
+MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen|AnimateScoreLines
+MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen|AnimateBadges
+MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen|AnimateInQuote
+MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen|OnMainMenuButtonPressed
+MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen|_quoteTween
+MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|OpenTimelineFromGameOverScreen
+MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|SubmenuStack
+MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NEpochInspectScreen|_textTween
+MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NEpochInspectScreen|_buttonTween
+MegaCrit.Sts2.Core.Nodes.GodotExtensions.TweenHelper|AwaitFinished
+MegaCrit.Sts2.Core.Nodes.NTransition|FadeOut
+MegaCrit.Sts2.Core.Nodes.NTransition|FadeIn
+MegaCrit.Sts2.Core.Nodes.Combat.NCombatUi|ShowRewards
+MegaCrit.Sts2.Core.Nodes.Combat.NCombatUi|ProceedWithoutRewards
+MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen|AfterOverlayShown
+MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen|_fadeTween
+MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption|DoLocalPostSelectVfx
+MegaCrit.Sts2.Core.Entities.RestSite.SmithRestSiteOption|DoLocalPostSelectVfx
+MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantInventory|ShowOpenInventory
+MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantInventory|Close
+MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantInventory|_inventoryTween
+MegaCrit.Sts2.Core.Nodes.Rooms.NEventRoom|SetupLayout
+MegaCrit.Sts2.Core.Nodes.Events.NEventLayout|AnimateIn
+MegaCrit.Sts2.Core.Nodes.Events.NEventLayout|_descriptionTween
+MegaCrit.Sts2.Core.Nodes.Events.NAncientEventLayout|AnimateIn
+MegaCrit.Sts2.Core.Nodes.Events.NEventOptionButton|AnimateIn
+MegaCrit.Sts2.Core.Nodes.Events.NEventOptionButton|FlashConfirmation
+MegaCrit.Sts2.Core.Nodes.Events.NEventOptionButton|_animInTween
+MegaCrit.Sts2.Core.Nodes.Rooms.NTreasureRoom|EnableSkipAfterDelay
+MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicCollection|AnimateRelicAwards
 "
 
 decompile() { # $1 = type ; caches to $TMP/<type>.cs

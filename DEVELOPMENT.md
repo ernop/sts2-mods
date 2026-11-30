@@ -95,7 +95,7 @@ Notes:
 
 ## Source organization
 
-The repo hosts **two fully independent mods** (separate DLLs, manifests, Harmony ids, configs,
+The repo hosts **three fully independent mods** (separate DLLs, manifests, Harmony ids, configs,
 hook preflights — no shared assembly):
 
 **FlatMap (map), `flatmap/`:**
@@ -118,6 +118,16 @@ hook preflights — no shared assembly):
   "Mini-cards" toggles across deck view, card piles, card library, and card-select screens.
 - `deckview/Runtime/ModRuntime.cs`, `deckview/Config/DeckViewConfig.cs`
   (`user://deckview.cfg`, the historical location), `deckview/UI/ToggleSwitch.cs`.
+
+**Play Fast (pacing), `playfast/`:**
+- `playfast/PlayFastMod.cs` — mod entry point and startup preflight.
+- `playfast/Runtime/AsyncWaitPatcher.cs` — discovers async state machines via `[AsyncStateMachine]`,
+  preflights exact `Cmd.Wait` / `Cmd.CustomScaledWait` call counts in `MoveNext()`, and swaps call
+  operands 1-for-1 without stack manipulation.
+- `playfast/Patches/WaitRules.cs`, `TweenPatches.cs`, `TransitionPatches.cs` — three toggleable
+  pillars (Combat & End Turn, Game Over & Post-Run, Rooms/Rewards/Transitions).
+- `playfast/Config/PlayFastConfig.cs` (`user://playfast.cfg`), `playfast/UI/PlayFastSettings.cs`
+  (native Settings → General rows under vanilla `FastMode`).
 
 The small runtime/toggle boilerplate is deliberately duplicated per mod ("completely separate"
 was the design goal); keep the copies textually close so diffs stay reviewable.

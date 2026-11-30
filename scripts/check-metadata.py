@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Public-CI checks that do not require proprietary STS2 assemblies.
 
-The repo ships TWO independent mods: FlatMap (map view, repo root) and DeckView
-(deck zoom, deckview/). Each has a root manifest, a synchronized Workshop manifest,
-and a TestedGameVersion constant that must agree with min_game_version.
+The repo ships THREE independent mods: FlatMap (map view, flatmap/), DeckView
+(deck zoom, deckview/), and Play Fast (pacing, playfast/). Each has a root
+manifest, a synchronized Workshop manifest, and a TestedGameVersion constant
+that must agree with min_game_version.
 """
 
 from __future__ import annotations
@@ -27,6 +28,12 @@ MODS = (
         "name": "DeckView",
         "manifest": "deckview/deckview.json",
         "source": "deckview/DeckViewMod.cs",
+    },
+    {
+        "id": "playfast",
+        "name": "PlayFast",
+        "manifest": "playfast/playfast.json",
+        "source": "playfast/PlayFastMod.cs",
     },
 )
 
@@ -61,8 +68,9 @@ for mod in MODS:
         if phrase not in description:
             fail(f"{mod['name']} manifest description is missing '{phrase}'")
 
-if manifests["flatmap"]["min_game_version"] != manifests["deckview"]["min_game_version"]:
-    fail("the two mods target different game versions")
+versions = {m["min_game_version"] for m in manifests.values()}
+if len(versions) != 1:
+    fail(f"mods target different game versions: {sorted(versions)}")
 
 for relative in ("README.md", "DEVELOPMENT.md", "PUBLISHING.md", "docs/requirements.md"):
     text = (ROOT / relative).read_text(encoding="utf-8")

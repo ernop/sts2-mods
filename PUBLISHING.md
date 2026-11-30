@@ -1,6 +1,6 @@
-# Publishing FlatMap & DeckView
+# Publishing FlatMap, DeckView & Play Fast
 
-FlatMap `0.6.3` and DeckView `0.3.3` target Slay the Spire 2 `v0.113.1`. Only publish DLLs
+FlatMap `0.6.3`, DeckView `0.3.3`, and Play Fast `0.1.0` target Slay the Spire 2 `v0.113.1`. Only publish DLLs
 built against and tested with that game version. (The pre-0.2.0 combined mod shipped as id
 `deckview`; since 0.2.0 the map lives in `flatmap` and `deckview` is the deck zoom only.)
 
@@ -25,6 +25,7 @@ flat/classic map switching, controller map travel, and ESC/back. New users must 
 ```text
 [FlatMap] loaded — flat map view
 [DeckView] loaded — card scale x0.6, padding 24px
+[PlayFast] loaded — combat=True, gameover=True, rooms=True
 ```
 
 If an update moved a hook, the affected mod logs `DISABLED`, applies no behavior, and the
@@ -38,8 +39,9 @@ After the checks above:
 .\scripts\package.ps1
 ```
 
-This creates `dist/flatmap-0.6.3-sts2-0.113.1.zip` and `dist/deckview-0.3.3-sts2-0.113.1.zip`
-with SHA-256 files. Each archive contains `<id>/<id>.dll` + `<id>/<id>.json`.
+This creates `dist/flatmap-0.6.3-sts2-0.113.1.zip`, `dist/deckview-0.3.3-sts2-0.113.1.zip`, and
+`dist/playfast-0.1.0-sts2-0.113.1.zip` with SHA-256 files. Each archive contains `<id>/<id>.dll` +
+`<id>/<id>.json`.
 
 Upload the files to a GitHub Release named `FlatMap 0.6.3 & DeckView 0.3.3 for STS2 v0.113.1`.
 Never bundle `sts2.dll`, `GodotSharp.dll`, or `0Harmony.dll`.
