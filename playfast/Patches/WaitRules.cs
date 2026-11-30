@@ -230,7 +230,7 @@ internal static class WaitRules
             : Cmd.CustomScaledWait(fastSeconds, standardSeconds, ignoreCombatEnd, ct);
 
     private static Task CombatPlayerTurnDamageCustom(float fastSeconds, float standardSeconds, bool ignoreCombatEnd, CancellationToken ct) =>
-        ModRuntime.Enabled && PlayFastConfig.FastCombat && !CombatManager.Instance.IsEnemyTurnStarted
+        ModRuntime.Enabled && PlayFastConfig.FastCombat && CombatManager.Instance?.IsEnemyTurnStarted != true
             ? Cmd.Wait(Math.Min(Math.Max(fastSeconds, 0f), 0.03f), ct, ignoreCombatEnd)
             : Cmd.CustomScaledWait(fastSeconds, standardSeconds, ignoreCombatEnd, ct);
 

@@ -123,7 +123,10 @@ internal static class CardPileCmd_AppendPileLerpTween_Patch
             return;
         try
         {
-            float scale = SaveManager.Instance.PrefsSave.FastMode == FastModeType.Fast ? 5f : 10f;
+            FastModeType fastMode = SaveManager.Instance.PrefsSave.FastMode;
+            if (fastMode == FastModeType.Instant)
+                return;
+            float scale = fastMode == FastModeType.Fast ? 5f : 10f;
             TweenSpeedHelper.SpeedUp(tween, scale);
         }
         catch (Exception ex)
@@ -218,5 +221,27 @@ internal static class NMerchantInventory_Close_Patch
         if (!ModRuntime.Enabled || !PlayFastConfig.FastRooms) return;
         try { TweenSpeedHelper.SpeedUp(____inventoryTween, 6f); }
         catch (Exception ex) { ModRuntime.Disable(nameof(NMerchantInventory_Close_Patch), ex); }
+    }
+}
+
+[HarmonyPatch(typeof(NPlayerHand), "AnimIn")]
+internal static class NPlayerHand_AnimIn_Patch
+{
+    private static void Postfix(Tween? ____animInTween)
+    {
+        if (!ModRuntime.Enabled || !PlayFastConfig.FastCombat) return;
+        try { TweenSpeedHelper.SpeedUp(____animInTween, 4f); }
+        catch (Exception ex) { ModRuntime.Disable(nameof(NPlayerHand_AnimIn_Patch), ex); }
+    }
+}
+
+[HarmonyPatch(typeof(NPlayerHand), "AnimOut")]
+internal static class NPlayerHand_AnimOut_Patch
+{
+    private static void Postfix(Tween? ____animOutTween)
+    {
+        if (!ModRuntime.Enabled || !PlayFastConfig.FastCombat) return;
+        try { TweenSpeedHelper.SpeedUp(____animOutTween, 4f); }
+        catch (Exception ex) { ModRuntime.Disable(nameof(NPlayerHand_AnimOut_Patch), ex); }
     }
 }

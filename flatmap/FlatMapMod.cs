@@ -47,7 +47,7 @@ public static class FlatMapMod
     // FlatMap was built and tested against this game version. On another build, every private
     // hook and every game member our compiled code calls is preflighted before Harmony changes
     // anything. Missing members disable the mod and leave vanilla NMapScreen running.
-    public const string TestedGameVersion = "v0.113.1";
+    public const string TestedGameVersion = "v0.114.0";
 
     public static void Init()
     {

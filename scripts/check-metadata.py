@@ -92,7 +92,7 @@ for mod_id, manifest in manifests.items():
     if expected_archive not in publishing:
         fail(f"PUBLISHING.md does not name current archive {expected_archive}")
 
-for relative in ("docs/images/deck-view.png", "docs/images/flat-map.png"):
+for relative in ("docs/images/deck-view.png", "docs/images/flat-map.png", "docs/images/play-fast.png"):
     size = (ROOT / relative).stat().st_size
     if size >= 1_000_000:
         fail(f"{relative} is {size} bytes; Workshop preview must be below 1 MB")

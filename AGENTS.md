@@ -4,7 +4,7 @@ Three independent, visibility-only Slay the Spire 2 mods (Godot 4, C#, Harmony):
 
 - **One-Page Map**, id `flatmap`, source `flatmap/`. Public Steam Workshop item (`3776618284`).
 - **DeckView**, id `deckview`, source `deckview/`. Public Steam Workshop item (`3776619975`).
-- **Play Fast**, id `playfast`, source `playfast/`. Local/WIP (not yet uploaded to Workshop).
+- **Play Fast**, id `playfast`, source `playfast/`. Public Steam Workshop item (`3848440255`).
 
 Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 

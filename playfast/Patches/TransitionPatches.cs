@@ -15,16 +15,36 @@ namespace PlayFast;
 
 internal static class TransitionState
 {
+    private const ulong LeavingGameOverWindowMsec = 10_000;
+
     private static bool _leavingGameOver;
+    private static ulong _leavingGameOverTicksMsec;
     private static ulong _lastCardPreviewFrame = ulong.MaxValue;
 
-    internal static void MarkLeavingGameOver() => _leavingGameOver = true;
+    internal static void MarkLeavingGameOver()
+    {
+        _leavingGameOver = true;
+        _leavingGameOverTicksMsec = Time.GetTicksMsec();
+    }
 
-    internal static bool IsLeavingGameOver => _leavingGameOver;
+    internal static bool IsLeavingGameOver
+    {
+        get
+        {
+            if (!_leavingGameOver)
+                return false;
+            if (Time.GetTicksMsec() - _leavingGameOverTicksMsec > LeavingGameOverWindowMsec)
+            {
+                _leavingGameOver = false;
+                return false;
+            }
+            return true;
+        }
+    }
 
     internal static bool ConsumeLeavingGameOver()
     {
-        if (!_leavingGameOver)
+        if (!IsLeavingGameOver)
             return false;
         _leavingGameOver = false;
         return true;
@@ -170,5 +190,16 @@ internal static class Cmd_Wait_PreviewBridge_Patch
         {
             ModRuntime.Disable(nameof(Cmd_Wait_PreviewBridge_Patch), ex);
         }
+    }
+}
+
+[HarmonyPatch(typeof(CombatManager), "AddTurnEndCardToPlayPileWithDelay")]
+internal static class CombatManager_AddTurnEndCardToPlayPileWithDelay_Patch
+{
+    private static void Prefix(ref float delay)
+    {
+        if (!ModRuntime.Enabled || !PlayFastConfig.FastCombat) return;
+        try { delay *= 0.25f; }
+        catch (Exception ex) { ModRuntime.Disable(nameof(CombatManager_AddTurnEndCardToPlayPileWithDelay_Patch), ex); }
     }
 }

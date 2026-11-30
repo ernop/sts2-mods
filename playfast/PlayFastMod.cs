@@ -21,7 +21,7 @@ namespace PlayFast;
 [ModInitializer(nameof(Init))]
 public static class PlayFastMod
 {
-    public const string TestedGameVersion = "v0.113.1";
+    public const string TestedGameVersion = "v0.114.0";
 
     public static void Init()
     {

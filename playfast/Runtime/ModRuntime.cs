@@ -6,6 +6,7 @@ using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.HoverTips;
@@ -152,6 +153,12 @@ internal static class HookCatalog
             new[] { typeof(Godot.Tween), typeof(NCard), typeof(PileType), typeof(PileType?) });
         Method(typeof(CardCmd), "PreviewInternal", missing);
         Method(typeof(Cmd), "Wait", missing, new[] { typeof(float), typeof(bool) });
+        Method(typeof(CombatManager), "AddTurnEndCardToPlayPileWithDelay", missing);
+
+        Method(typeof(NPlayerHand), "AnimIn", missing, Type.EmptyTypes);
+        Method(typeof(NPlayerHand), "AnimOut", missing, Type.EmptyTypes);
+        Field(typeof(NPlayerHand), "_animInTween", missing);
+        Field(typeof(NPlayerHand), "_animOutTween", missing);
 
         Method(typeof(NCreature), "PerformIntent", missing, Type.EmptyTypes);
         Method(typeof(NCreature), "RevealIntents", missing, Type.EmptyTypes);

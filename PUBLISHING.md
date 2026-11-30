@@ -1,6 +1,6 @@
 # Publishing FlatMap, DeckView & Play Fast
 
-FlatMap `0.6.3`, DeckView `0.3.3`, and Play Fast `0.1.0` target Slay the Spire 2 `v0.113.1`. Only publish DLLs
+FlatMap `0.6.4`, DeckView `0.3.4`, and Play Fast `0.1.0` target Slay the Spire 2 `v0.114.0`. Only publish DLLs
 built against and tested with that game version. (The pre-0.2.0 combined mod shipped as id
 `deckview`; since 0.2.0 the map lives in `flatmap` and `deckview` is the deck zoom only.)
 
@@ -39,11 +39,11 @@ After the checks above:
 .\scripts\package.ps1
 ```
 
-This creates `dist/flatmap-0.6.3-sts2-0.113.1.zip`, `dist/deckview-0.3.3-sts2-0.113.1.zip`, and
-`dist/playfast-0.1.0-sts2-0.113.1.zip` with SHA-256 files. Each archive contains `<id>/<id>.dll` +
+This creates `dist/flatmap-0.6.4-sts2-0.114.0.zip`, `dist/deckview-0.3.4-sts2-0.114.0.zip`, and
+`dist/playfast-0.1.0-sts2-0.114.0.zip` with SHA-256 files. Each archive contains `<id>/<id>.dll` +
 `<id>/<id>.json`.
 
-Upload the files to a GitHub Release named `FlatMap 0.6.3 & DeckView 0.3.3 for STS2 v0.113.1`.
+Upload the files to a GitHub Release named `FlatMap 0.6.4, DeckView 0.3.4 & Play Fast 0.1.0 for STS2 v0.114.0`.
 Never bundle `sts2.dll`, `GodotSharp.dll`, or `0Harmony.dll`.
 
 ## 3. GitHub discovery metadata
@@ -70,26 +70,31 @@ https://github.com/megacrit/sts2-mod-uploader/releases and run it once to create
 
 Copy into its `content/` directory:
 
-- per mod: `flatmap/bin/flatmap.dll` + `workshop/content/flatmap.json`, and
-  `deckview/bin/deckview.dll` + `workshop/content/deckview.json` (one Workshop item each)
+- per mod: `flatmap/bin/flatmap.dll` + `workshop/content/flatmap.json`,
+  `deckview/bin/deckview.dll` + `workshop/content/deckview.json`, and
+  `playfast/bin/playfast.dll` + `workshop/content/playfast.json` (one Workshop item each)
 
-Copy `docs/images/flat-map.png` (for `flatmap-workshop`) or `docs/images/deck-view.png`
-(for `deckview-workshop`) to the workspace root as `image.png`. Keep each item's `workshop.json`
-in `workshop/<id>-workshop/workshop.json` up to date (title, description, visibility, tags,
+Copy `docs/images/flat-map.png` (for `flatmap-workshop`), `docs/images/deck-view.png`
+(for `deckview-workshop`), or `docs/images/play-fast.png` (for `playfast-workshop`) to the
+workspace root as `image.png`. Keep each item's `workshop.json` in
+`workshop/<id>-workshop/workshop.json` up to date (title, description, visibility, tags,
 changeNote).
 
 Use:
 
-- **Titles:** `One-Page Map — Whole Act on One Screen` and `DeckView — Zoomed-Out Deck Views`
+- **Titles:** `One-Page Map — Whole Act on One Screen`, `DeckView — Zoomed-Out Deck Views`, and
+  `Play Fast — Strip Dead Pauses & Slow UI Fades`
 - **Tags:** `UI`, `Quality of Life`
 - **Preview:** workspace-root `image.png` (must stay below the 1 MB uploader limit)
-- **Visibility:** `public` for One-Page Map (`3776618284`) and `public` for DeckView (`3776619975`)
+- **Visibility:** `public` for One-Page Map (`3776618284`), DeckView (`3776619975`), and
+  Play Fast (`3848440255`)
 
 Upload with:
 
 ```text
 ModUploader upload -w workshop/flatmap-workshop
 ModUploader upload -w workshop/deckview-workshop
+ModUploader upload -w workshop/playfast-workshop
 ```
 
 Subscribe to the private item, remove the local `mods\deckview\` copy, and repeat the smoke

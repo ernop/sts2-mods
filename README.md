@@ -1,6 +1,6 @@
 # One-Page Map, DeckView & Play Fast — Slay the Spire 2 Mods
 
-Three independent, visual-only UI mods for **Slay the Spire 2** (`v0.113.1`). Install any
+Three independent, visual-only UI mods for **Slay the Spire 2** (`v0.114.0`). Install any
 combination — none changes cards, routes, RNG, combat, rewards, saves, or any other gameplay, and
 none requires any other mods.
 
@@ -9,7 +9,8 @@ none requires any other mods.
 - **DeckView** — Zoom out deck screens to see more cards at once; hover to read full size.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3776619975) · [Details](#deckview)
 - **Play Fast** — Remove dead-air pauses, slow fades, and unskippable UI locks while keeping enemy
-  attacks readable. [Details](#play-fast)
+  attacks readable.
+  [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3848440255) · [Details](#play-fast)
 
 ---
 
@@ -89,6 +90,10 @@ between runs):
 
 ## Play Fast
 
+**[Subscribe on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3848440255)**
+
+![Play Fast](docs/images/play-fast.png)
+
 ### What it does
 - **Combat & End Turn:** Removes dead-air pauses at combat start and turn switches (`E` jumps
   straight into enemy moves and straight back into drawing your next hand), rapid-fades turn
@@ -114,8 +119,9 @@ remembered in `user://playfast.cfg`, no other mods required; all on by default):
 ## Install
 
 ### Steam Workshop *(recommended)*
-1. Subscribe to [One-Page Map](https://steamcommunity.com/sharedfiles/filedetails/?id=3776618284)
-   and/or [DeckView](https://steamcommunity.com/sharedfiles/filedetails/?id=3776619975).
+1. Subscribe to [One-Page Map](https://steamcommunity.com/sharedfiles/filedetails/?id=3776618284),
+   [DeckView](https://steamcommunity.com/sharedfiles/filedetails/?id=3776619975),
+   and/or [Play Fast](https://steamcommunity.com/sharedfiles/filedetails/?id=3848440255).
 2. Launch Slay the Spire 2 using **Play with Mods**.
 3. Enable the mod(s) in the **Mods** menu and restart when prompted.
 
@@ -139,7 +145,7 @@ Slay the Spire 2/
 ```
 
 ### Compatibility
-Built and tested for **Slay the Spire 2 `v0.113.1`**. If a future game update changes something a
+Built and tested for **Slay the Spire 2 `v0.114.0`**. If a future game update changes something a
 mod relies on, that mod detects the mismatch on startup, disables itself automatically, and leaves
 the standard game UI intact until an updated build is released.
 
