@@ -67,6 +67,7 @@ internal static class ModRuntime
         try
         {
             _harmony.PatchAll(assembly);
+            DrawingTransformTranspiler.ApplyAll(_harmony);
             Enabled = true;
             return true;
         }
@@ -234,6 +235,8 @@ internal static class HookCatalog
         Property(typeof(ActModel), "MapTraveledColor", missing);
         Property(typeof(ActModel), "MapUntraveledColor", missing);
         Method(typeof(LocString), "GetFormattedText", missing, Type.EmptyTypes);
+
+        missing.AddRange(DrawingTransformTranspiler.FindMissing());
 
         return missing;
     }

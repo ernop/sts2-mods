@@ -1,6 +1,6 @@
 # Publishing FlatMap, DeckView & Play Fast
 
-FlatMap `0.6.4`, DeckView `0.3.4`, and Play Fast `0.1.0` target Slay the Spire 2 `v0.114.0`. Only publish DLLs
+FlatMap `0.6.5`, DeckView `0.3.4`, and Play Fast `0.1.0` target Slay the Spire 2 `v0.114.0`. Only publish DLLs
 built against and tested with that game version. (The pre-0.2.0 combined mod shipped as id
 `deckview`; since 0.2.0 the map lives in `flatmap` and `deckview` is the deck zoom only.)
 
@@ -39,11 +39,11 @@ After the checks above:
 .\scripts\package.ps1
 ```
 
-This creates `dist/flatmap-0.6.4-sts2-0.114.0.zip`, `dist/deckview-0.3.4-sts2-0.114.0.zip`, and
+This creates `dist/flatmap-0.6.5-sts2-0.114.0.zip`, `dist/deckview-0.3.4-sts2-0.114.0.zip`, and
 `dist/playfast-0.1.0-sts2-0.114.0.zip` with SHA-256 files. Each archive contains `<id>/<id>.dll` +
 `<id>/<id>.json`.
 
-Upload the files to a GitHub Release named `FlatMap 0.6.4, DeckView 0.3.4 & Play Fast 0.1.0 for STS2 v0.114.0`.
+Upload the files to a GitHub Release named `FlatMap 0.6.5, DeckView 0.3.4 & Play Fast 0.1.0 for STS2 v0.114.0`.
 Never bundle `sts2.dll`, `GodotSharp.dll`, or `0Harmony.dll`.
 
 ## 3. GitHub discovery metadata

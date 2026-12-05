@@ -172,6 +172,7 @@ internal static class FlatMapLayoutEngine
         Vector2 screenSize,
         Vector2 pointsOffset,
         Vector2 vanillaDrawingsPos,
+        Vector2 snapshotAnchorDelta,
         float leftClearance,
         float rightLegendX,
         float topClearance)
@@ -290,7 +291,7 @@ internal static class FlatMapLayoutEngine
 
             if (snap != null)
             {
-                Vector2 vCenter = pointsOffset + snap.VanillaCenterInPoints;
+                Vector2 vCenter = pointsOffset + snap.VanillaCenterInPoints + snapshotAnchorDelta;
                 if (vCenter.X < vMin.X) vMin.X = vCenter.X;
                 if (vCenter.Y < vMin.Y) vMin.Y = vCenter.Y;
                 if (vCenter.X > vMax.X) vMax.X = vCenter.X;

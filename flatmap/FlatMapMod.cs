@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
@@ -80,6 +81,8 @@ internal sealed class FlatMapScreenState
     internal bool HasSavedClassicContainerPos;
     internal Vector2 VanillaMarkerPivot;
     internal bool HasVanillaMarkerPivot;
+    internal Vector2 SnapshotPointsSize;
+    internal bool HasSnapshotPointsSize;
 }
 
 internal static class FlatMapController
@@ -216,6 +219,7 @@ internal static class FlatMapController
         state.TravelingEdge = null;
         state.RestoreFlatAfterShare = false;
         state.HasSavedClassicContainerPos = false;
+        state.HasSnapshotPointsSize = false;
         state.Snapshots.Clear();
         state.SmoothLanes.Clear();
         state.Layout = null;
@@ -229,9 +233,14 @@ internal static class FlatMapController
         state.TravelingEdge = null;
         state.RestoreFlatAfterShare = false;
         state.HasSavedClassicContainerPos = false;
+        state.HasSnapshotPointsSize = false;
         state.Snapshots.Clear();
         state.Layout = null;
         state.IsFlatApplied = false;
+
+        var points = (Control)PointsField.GetValue(screen)!;
+        state.SnapshotPointsSize = points.Size;
+        state.HasSnapshotPointsSize = true;
 
         var dict = GetPointDictionary(screen);
         foreach (KeyValuePair<MapCoord, NMapPoint> kv in dict)
@@ -266,6 +275,9 @@ internal static class FlatMapController
         // Capture snapshots if SetMap ran before our hook (defensive safety).
         if (state.Snapshots.Count == 0)
         {
+            var points = (Control)PointsField.GetValue(screen)!;
+            state.SnapshotPointsSize = points.Size;
+            state.HasSnapshotPointsSize = true;
             var dict = GetPointDictionary(screen);
             foreach (KeyValuePair<MapCoord, NMapPoint> kv in dict)
                 state.Snapshots[kv.Key] = CaptureSnapshot(kv.Value);
@@ -399,6 +411,9 @@ internal static class FlatMapController
         Vector2 vanillaDrawingsPos = new(
             mapBg.Position.X + (mapBg.Size.X - drawings.Size.X) * 0.5f,
             mapBg.Position.Y);
+        Vector2 snapshotAnchorDelta = state.HasSnapshotPointsSize
+            ? (points.Size - state.SnapshotPointsSize) * 0.5f
+            : Vector2.Zero;
 
         ComputedFlatLayout layout = FlatMapLayoutEngine.Compute(
             dict,
@@ -409,6 +424,7 @@ internal static class FlatMapController
             screenSize,
             points.Position,
             vanillaDrawingsPos,
+            snapshotAnchorDelta,
             leftClearance,
             rightLegendX,
             topClearance);
@@ -427,6 +443,7 @@ internal static class FlatMapController
         // Apply exact affine transform to native NMapDrawings without touching Drawings.Size.
         if (GodotObject.IsInstanceValid(drawings))
         {
+            drawings.PivotOffset = Vector2.Zero;
             drawings.Position = layout.DrawingsTransform.Position;
             drawings.Scale = layout.DrawingsTransform.Scale;
         }
@@ -448,6 +465,11 @@ internal static class FlatMapController
         state.IsFlatApplied = false;
         state.TravelingEdge = null;
 
+        var points = (Control)PointsField.GetValue(screen)!;
+        Vector2 snapshotAnchorDelta = state.HasSnapshotPointsSize
+            ? (points.Size - state.SnapshotPointsSize) * 0.5f
+            : Vector2.Zero;
+
         var dict = GetPointDictionary(screen);
         foreach (KeyValuePair<MapCoord, NMapPoint> kv in dict)
         {
@@ -455,7 +477,7 @@ internal static class FlatMapController
             if (!GodotObject.IsInstanceValid(node)) continue;
             if (state.Snapshots.TryGetValue(kv.Key, out NodeSnapshot? snap))
             {
-                node.Position = snap.VanillaPosition;
+                node.Position = snap.VanillaPosition + snapshotAnchorDelta;
                 node.Scale = snap.VanillaScale;
                 RestoreNodeMaterials(node, snap);
             }
@@ -1534,5 +1556,126 @@ internal static class NBossMapPoint_RefreshColorInstantly_Patch
             }
         }
         catch (Exception ex) { ModRuntime.Disable(nameof(NBossMapPoint_RefreshColorInstantly_Patch), ex); }
+    }
+}
+
+// --- Map Drawing Input Transform Fix (Transform2D.Inverse -> AffineInverse) ---------------
+// Godot's Transform2D.Inverse() assumes unit scale (transposes basis without inverting scale),
+// which collapses Drawings strokes by scale^2 when Drawings.Scale != Vector2.One in Flat mode.
+internal static class DrawingTransformTranspiler
+{
+    internal readonly struct Target
+    {
+        internal readonly Type DeclaringType;
+        internal readonly string MethodName;
+        internal readonly Type[] ParamTypes;
+        internal readonly int ExpectedCalls;
+
+        internal Target(Type declaringType, string methodName, Type[] paramTypes, int expectedCalls)
+        {
+            DeclaringType = declaringType;
+            MethodName = methodName;
+            ParamTypes = paramTypes;
+            ExpectedCalls = expectedCalls;
+        }
+
+        internal string Label => $"{DeclaringType.Name}.{MethodName}()";
+    }
+
+    internal static readonly Target[] Targets =
+    {
+        new(typeof(NMouseModeMapDrawingInput), "_Input", new[] { typeof(InputEvent) }, 1),
+        new(typeof(NMouseModeMapDrawingInput), "ProcessMouseDrawingEvent", new[] { typeof(InputEvent) }, 1),
+        new(typeof(NMouseHeldMapDrawingInput), "_Ready", Type.EmptyTypes, 1),
+        new(typeof(NMouseHeldMapDrawingInput), "_Input", new[] { typeof(InputEvent) }, 1),
+        new(typeof(NControllerMapDrawingInput), "_Process", new[] { typeof(double) }, 2),
+        new(typeof(NMapScreen), "ProcessMouseEvent", new[] { typeof(InputEvent) }, 1),
+    };
+
+    private static readonly MethodInfo? InverseMethod =
+        AccessTools.Method(typeof(Transform2D), nameof(Transform2D.Inverse), Type.EmptyTypes);
+
+    private static readonly MethodInfo? AffineInverseMethod =
+        AccessTools.Method(typeof(Transform2D), nameof(Transform2D.AffineInverse), Type.EmptyTypes);
+
+    private static readonly Dictionary<MethodBase, Target> TargetsByMethod = new();
+
+    internal static IReadOnlyList<string> FindMissing()
+    {
+        var missing = new List<string>();
+        if (InverseMethod == null) missing.Add("Transform2D.Inverse()");
+        if (AffineInverseMethod == null) missing.Add("Transform2D.AffineInverse()");
+        if (missing.Count > 0)
+            return missing;
+
+        foreach (Target target in Targets)
+        {
+            MethodInfo? method = AccessTools.Method(target.DeclaringType, target.MethodName, target.ParamTypes);
+            if (method == null)
+            {
+                missing.Add(target.Label);
+                continue;
+            }
+
+            int found = 0;
+            foreach (CodeInstruction inst in PatchProcessor.GetOriginalInstructions(method))
+            {
+                if ((inst.opcode == OpCodes.Call || inst.opcode == OpCodes.Callvirt)
+                    && inst.operand is MethodInfo callee
+                    && (callee == InverseMethod || callee == AffineInverseMethod))
+                {
+                    found++;
+                }
+            }
+            if (found != target.ExpectedCalls)
+                missing.Add($"{target.Label} Transform2D.Inverse count={found} (expected {target.ExpectedCalls})");
+        }
+        return missing;
+    }
+
+    internal static void ApplyAll(Harmony harmony)
+    {
+        if (InverseMethod == null || AffineInverseMethod == null)
+            throw new InvalidOperationException("[FlatMap] Transform2D.Inverse/AffineInverse missing");
+
+        TargetsByMethod.Clear();
+        var transpiler = new HarmonyMethod(typeof(DrawingTransformTranspiler), nameof(Transpile));
+        foreach (Target target in Targets)
+        {
+            MethodInfo method = AccessTools.Method(target.DeclaringType, target.MethodName, target.ParamTypes)
+                ?? throw new MissingMethodException(target.DeclaringType.FullName, target.MethodName);
+            TargetsByMethod[method] = target;
+            harmony.Patch(method, transpiler: transpiler);
+        }
+    }
+
+    private static IEnumerable<CodeInstruction> Transpile(
+        IEnumerable<CodeInstruction> instructions,
+        MethodBase original)
+    {
+        if (!TargetsByMethod.TryGetValue(original, out Target target))
+            throw new InvalidOperationException($"[FlatMap] No DrawingTransformTranspiler target for {original.DeclaringType?.Name}.{original.Name}");
+
+        int found = 0;
+        foreach (CodeInstruction inst in instructions)
+        {
+            if ((inst.opcode == OpCodes.Call || inst.opcode == OpCodes.Callvirt)
+                && inst.operand is MethodInfo callee)
+            {
+                if (callee == InverseMethod)
+                {
+                    inst.operand = AffineInverseMethod!;
+                    found++;
+                }
+                else if (callee == AffineInverseMethod)
+                {
+                    found++;
+                }
+            }
+            yield return inst;
+        }
+        if (found != target.ExpectedCalls)
+            throw new InvalidOperationException(
+                $"[FlatMap] {target.Label} matched {found} Transform2D.Inverse calls (expected {target.ExpectedCalls})");
     }
 }

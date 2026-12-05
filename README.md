@@ -18,7 +18,9 @@ none requires any other mods.
 
 **[Subscribe on Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3776618284)**
 
-![One-Page Map](docs/images/flat-map.png)
+![One-Page Map — Vanilla vs. Mod](docs/images/flat-map.png)
+
+![One-Page Map — Full Screen](docs/images/flat-map-full.png)
 
 ### What it does
 - **Whole act at a glance:** Fits every floor from the start room to the boss (including two-boss

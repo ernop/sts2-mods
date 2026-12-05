@@ -144,6 +144,12 @@ MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|RefreshAllPointVisuals
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|TravelToMapCoord
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetNetPositionFromScreenPosition
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetScreenPositionFromNetPosition
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|ProcessMouseEvent
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseModeMapDrawingInput|_Input
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseModeMapDrawingInput|ProcessMouseDrawingEvent
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseHeldMapDrawingInput|_Ready
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseHeldMapDrawingInput|_Input
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NControllerMapDrawingInput|_Process
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|IsOpen
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|IsTravelEnabled
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|Drawings
