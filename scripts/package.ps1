@@ -1,12 +1,19 @@
 # Build deterministic, user-installable archives for all mods (FlatMap, DeckView, Play Fast).
 [CmdletBinding()]
 param(
-    # CI-only: package prebuilt/stub DLLs (<id>\bin\<id>.dll) without
+    # CI-only: package prebuilt/stub DLLs (<id>/bin/<id>.dll) without
     # rebuilding (no game install needed).
     [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
+
+function Join-Segments([string]$Base, [string[]]$Segments) {
+    $p = $Base
+    foreach ($s in $Segments) { $p = Join-Path $p $s }
+    return $p
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"
 
@@ -20,9 +27,9 @@ if (-not $SkipBuild) {
 }
 
 $mods = @(
-    @{ Id = "flatmap";  Dll = Join-Path $root "flatmap\bin\flatmap.dll";   Manifest = Join-Path $root "flatmap\flatmap.json" }
-    @{ Id = "deckview"; Dll = Join-Path $root "deckview\bin\deckview.dll"; Manifest = Join-Path $root "deckview\deckview.json" }
-    @{ Id = "playfast"; Dll = Join-Path $root "playfast\bin\playfast.dll"; Manifest = Join-Path $root "playfast\playfast.json" }
+    @{ Id = "flatmap";  Dll = Join-Segments $root @("flatmap", "bin", "flatmap.dll");   Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
+    @{ Id = "deckview"; Dll = Join-Segments $root @("deckview", "bin", "deckview.dll"); Manifest = Join-Segments $root @("deckview", "deckview.json") }
+    @{ Id = "playfast"; Dll = Join-Segments $root @("playfast", "bin", "playfast.dll"); Manifest = Join-Segments $root @("playfast", "playfast.json") }
 )
 
 Add-Type -AssemblyName System.IO.Compression
@@ -35,7 +42,7 @@ foreach ($mod in $mods) {
     }
 
     $manifestText = [IO.File]::ReadAllText($mod.Manifest)
-    $workshopPath = Join-Path $root "workshop\content\$id.json"
+    $workshopPath = Join-Segments $root @("workshop", "content", "$id.json")
     $workshopText = [IO.File]::ReadAllText($workshopPath)
     if ($manifestText -ne $workshopText) {
         throw "Root and Workshop manifests differ for '$id'. Synchronize them before packaging."

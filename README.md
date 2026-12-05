@@ -155,14 +155,16 @@ the standard game UI intact until an updated build is released.
 
 ## For developers
 
-Requires the .NET 9 SDK and an installed copy of Slay the Spire 2. Build and install both mods into
-the local game directory with:
+Requires the .NET 9 SDK, PowerShell (`pwsh` on Linux or Windows PowerShell), and an installed copy of
+Slay the Spire 2:
 
 ```powershell
-.\scripts\build.ps1 -Install
+pwsh ./scripts/build.ps1 -Install
 ```
 
-See [`DEVELOPMENT.md`](DEVELOPMENT.md) for toolchain, decompilation, and safety checks,
+Run `scripts/verify-hooks.sh` to validate all game hooks and `sts2.dll` IL invariants, and
+`python3 scripts/verify-live.py` to run the live in-game verification harness against the active
+run. See [`DEVELOPMENT.md`](DEVELOPMENT.md) for toolchain and decompilation,
 [`docs/requirements.md`](docs/requirements.md) for the product specification, and
 [`PUBLISHING.md`](PUBLISHING.md) for release packaging.
 

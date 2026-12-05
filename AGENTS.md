@@ -16,26 +16,33 @@ Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 | [PUBLISHING.md](PUBLISHING.md) | Release gates, packaging, GitHub Release, Workshop upload |
 | [docs/screen-system.md](docs/screen-system.md), [docs/vanilla-parity.md](docs/vanilla-parity.md) | Game internals the map relies on |
 
-## Test
+## Test & verify
 
-From the repo root, the two gates CI runs (`.github/workflows/ci.yml`):
+### Fast pre-release gates (~4s, required before packaging/pushing)
 
-```powershell
+```bash
 dotnet run --project layout/layouttest.csproj --configuration Release   # last line: ALL GATES PASSED
-python scripts/check-metadata.py                                        # metadata OK: ...
+python3 scripts/check-metadata.py                                       # metadata OK: ...
+scripts/verify-hooks.sh                                                 # ALL HOOKS & INVARIANTS PASSED
 ```
 
-## Install into the local game (this project's restart step)
+`scripts/verify-hooks.sh` runs `scripts/verify-invariants.ps1`, which verifies every hook in `sts2.dll`,
+100% `HookCatalog` sync, every `Transform2D.Inverse()` caller in `Screens.Map` / `Cards`, `NGridCardHolder`
+inheritance invariants, and every PlayFast `WaitRule` IL wait count.
+
+**Invariant rule when mutating vanilla state:** Whenever mutating a vanilla Godot/STS2 node's transform
+(`Scale`, `Position`, `PivotOffset`), visibility, pooling reset, or async wait count, add both:
+1. A static `sts2.dll` consumer/invariant check in `scripts/verify-invariants.ps1`, and
+2. A live assertion in `tests/liveverify/LiveVerifyMod.cs`.
+
+## Install / clean local `mods/`
 
 Close Slay the Spire 2 first; the running game has the mod DLLs loaded.
 
 ```powershell
-.\scripts\build.ps1 -Install
+pwsh ./scripts/build.ps1 -Install      # build & copy into <game>/mods/<id>/
+pwsh ./scripts/build.ps1 -CleanLocal   # remove <game>/mods/<id>/ so Workshop builds load cleanly
 ```
-
-This builds all mods against the installed game's `sts2.dll` and copies each DLL and manifest
-into `<game>\mods\<id>\`. On the next launch, `%APPDATA%\SlayTheSpire2\logs\godot.log` must show
-`[FlatMap] loaded`, `[DeckView] loaded`, and `[PlayFast] loaded` with no `DISABLED` line.
 
 ### Playing the Workshop builds
 
@@ -65,8 +72,19 @@ preflight then turns that mod off with a `DISABLED` log line. (Before that check
 v0.113.0 changed `NHotkeyManager`'s hotkey methods and the v0.110.1 One-Page Map build left the
 map stuck open, 2026-11-12.) Then follow `PUBLISHING.md`, "Updating later".
 
-## Ship first (settled workflow, 2026-11-20)
+## Ship first + mandatory post-release live verification (updated 2026-12-05)
 
-Push, create GitHub Releases, and upload Steam Workshop updates directly once local build/test
-gates pass — do not pause to ask for permission first. Ernest checks things himself afterward and
-we fix anything quickly if needed.
+Push, create GitHub Releases, and upload Steam Workshop updates directly once the fast static
+gates (`layouttest`, `check-metadata.py`, `scripts/verify-hooks.sh`) pass — do not block
+releases on live game launches.
+
+**Immediately after releasing** (and cleaning any stale local `mods/` copies with
+`pwsh ./scripts/build.ps1 -CleanLocal`), run the live in-game verification suite so real
+interactive bugs are caught immediately against the shipped public DLLs:
+
+```bash
+python3 scripts/verify-live.py --use-built   # verifies the exact shipped DLLs immediately
+python3 scripts/verify-live.py               # verifies Workshop builds once Steam syncs
+```
+
+If any live check fails, treat it as an active ship-stopper and publish an immediate fix.

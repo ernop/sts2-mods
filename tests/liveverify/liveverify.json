@@ -1,0 +1,12 @@
+{
+  "id": "liveverify",
+  "name": "LiveVerify (Dev Harness)",
+  "author": "ernes",
+  "description": "Local-only post-release verification harness for FlatMap, DeckView, and Play Fast in Slay the Spire 2.",
+  "version": "0.0.1",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": false,
+  "min_game_version": "0.114.0"
+}

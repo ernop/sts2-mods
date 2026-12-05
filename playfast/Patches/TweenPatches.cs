@@ -78,9 +78,6 @@ internal static class TweenHelper_AwaitFinished_Patch
             {
                 switch (owner)
                 {
-                    case NTransition:
-                        TweenSpeedHelper.SpeedUp(tween, 8f);
-                        return;
                     case NMapScreen:
                         TweenSpeedHelper.SpeedUp(tween, 10f);
                         return;

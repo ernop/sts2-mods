@@ -1,34 +1,70 @@
 # Build all mods (FlatMap map + DeckView mini-cards + Play Fast pacing) and (optionally) install
-# them into the game's mods folder. Each mod is fully independent; this script builds them side by
-# side.
+# them into the game's mods folder. Works on both Linux (pwsh) and Windows (powershell/pwsh).
+# Each mod is fully independent; this script builds them side by side.
 #
-#   .\scripts\build.ps1            # build only -> <id>\bin\<id>.dll
-#   .\scripts\build.ps1 -Install   # build, then copy each mod's json + dll into <game>\mods\<id>\
-#   .\scripts\build.ps1 -Only flatmap    # limit to one mod (flatmap | deckview | playfast)
+#   pwsh ./scripts/build.ps1              # build only -> <id>/bin/<id>.dll
+#   pwsh ./scripts/build.ps1 -Install     # build, then copy each mod's json + dll into <game>/mods/<id>/
+#   pwsh ./scripts/build.ps1 -CleanLocal  # remove <game>/mods/<id>/ so Steam Workshop builds load instead
+#   pwsh ./scripts/build.ps1 -Only flatmap
+#   pwsh ./scripts/build.ps1 -Public      # build the PUBLIC release variant (reverts to vanilla with a
+#                                         # warning on failure, instead of the dev-default strict crash)
 #
 # Override the game path if it isn't the default Steam location:
-#   $env:STS2 = "D:\Games\Slay the Spire 2"
-#   .\scripts\build.ps1 -Public    # build the PUBLIC release variant (reverts to vanilla with a
-#                                  # warning on failure, instead of the dev-default strict crash)
+#   $env:STS2 = "/path/to/Slay the Spire 2"
 [CmdletBinding()]
-param([switch]$Install, [switch]$Public, [ValidateSet("flatmap", "deckview", "playfast")][string]$Only)
+param(
+    [switch]$Install,
+    [switch]$CleanLocal,
+    [switch]$Public,
+    [ValidateSet("flatmap", "deckview", "playfast")][string]$Only
+)
 
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
 
-$game = if ($env:STS2) { $env:STS2 } else { "C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2" }
-$data = Join-Path $game "data_sts2_windows_x86_64"
+function Join-Segments([string]$Base, [string[]]$Segments) {
+    $p = $Base
+    foreach ($s in $Segments) { $p = Join-Path $p $s }
+    return $p
+}
+
+$root = Split-Path -Parent $PSScriptRoot
+$onLinux = ($IsLinux -eq $true)
+
+$game = if ($env:STS2) {
+    $env:STS2
+} elseif ($onLinux) {
+    Join-Segments $HOME @(".local", "share", "Steam", "steamapps", "common", "Slay the Spire 2")
+} else {
+    "C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2"
+}
+
+$dataDirName = if ($onLinux) { "data_sts2_linuxbsd_x86_64" } else { "data_sts2_windows_x86_64" }
+$data = Join-Path $game $dataDirName
+
+$mods = @(
+    @{ Id = "flatmap";  Csproj = Join-Segments $root @("flatmap", "flatmap.csproj");   Out = Join-Segments $root @("flatmap", "bin");  Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
+    @{ Id = "deckview"; Csproj = Join-Segments $root @("deckview", "deckview.csproj"); Out = Join-Segments $root @("deckview", "bin"); Manifest = Join-Segments $root @("deckview", "deckview.json") }
+    @{ Id = "playfast"; Csproj = Join-Segments $root @("playfast", "playfast.csproj"); Out = Join-Segments $root @("playfast", "bin"); Manifest = Join-Segments $root @("playfast", "playfast.json") }
+)
+if ($Only) { $mods = @($mods | Where-Object { $_.Id -eq $Only }) }
+
+if ($CleanLocal) {
+    $modsRoot = Join-Path $game "mods"
+    foreach ($mod in $mods) {
+        $dest = Join-Path $modsRoot $mod.Id
+        if (Test-Path $dest) {
+            Remove-Item -Recurse -Force $dest
+            Write-Host "Removed local copy $dest"
+        } else {
+            Write-Host "No local copy at $dest"
+        }
+    }
+    return
+}
 
 if (-not (Test-Path (Join-Path $data "sts2.dll"))) {
     throw "Couldn't find sts2.dll under '$data'. Set `$env:STS2 to your Slay the Spire 2 install folder."
 }
-
-$mods = @(
-    @{ Id = "flatmap";  Csproj = Join-Path $root "flatmap\flatmap.csproj";   Out = Join-Path $root "flatmap\bin";  Manifest = Join-Path $root "flatmap\flatmap.json" }
-    @{ Id = "deckview"; Csproj = Join-Path $root "deckview\deckview.csproj"; Out = Join-Path $root "deckview\bin"; Manifest = Join-Path $root "deckview\deckview.json" }
-    @{ Id = "playfast"; Csproj = Join-Path $root "playfast\playfast.csproj"; Out = Join-Path $root "playfast\bin"; Manifest = Join-Path $root "playfast\playfast.json" }
-)
-if ($Only) { $mods = @($mods | Where-Object { $_.Id -eq $Only }) }
 
 $mode = if ($Public) { "PUBLIC (revert-to-vanilla on failure)" } else { "dev/STRICT (crash on failure)" }
 foreach ($mod in $mods) {
@@ -41,7 +77,7 @@ foreach ($mod in $mods) {
     Write-Host "Built $dll"
 
     if ($Install) {
-        $dest = Join-Path $game "mods\$($mod.Id)"
+        $dest = Join-Segments $game @("mods", $mod.Id)
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         Copy-Item $dll          -Destination $dest -Force
         Copy-Item $mod.Manifest -Destination $dest -Force

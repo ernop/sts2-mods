@@ -1,0 +1,363 @@
+﻿# Fast static verification of hooks and sts2.dll invariants (no game launch required).
+# Invoked automatically by scripts/verify-hooks.sh on Linux/macOS/Windows when pwsh and
+# ICSharpCode.Decompiler.dll are present.
+[CmdletBinding()]
+param(
+    [string]$DllPath
+)
+
+$ErrorActionPreference = "Stop"
+
+$scriptDir = $PSScriptRoot
+$root = Split-Path -Parent $scriptDir
+
+function Join-Segments([string]$Base, [string[]]$Segments) {
+    $p = $Base
+    foreach ($s in $Segments) { $p = Join-Path $p $s }
+    return $p
+}
+
+if (-not $DllPath) {
+    if ($env:STS2_DLL) {
+        $DllPath = $env:STS2_DLL
+    } elseif ($IsLinux -eq $true) {
+        $DllPath = Join-Path $HOME ".local/share/Steam/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/sts2.dll"
+    } else {
+        $DllPath = "C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\sts2.dll"
+    }
+}
+
+if (-not (Test-Path $DllPath)) {
+    throw "sts2.dll not found at '$DllPath'. Set STS2_DLL or pass -DllPath."
+}
+
+$decompilerDll = Get-ChildItem -Path (Join-Path $HOME ".nuget/packages/icsharpcode.decompiler") -Filter "ICSharpCode.Decompiler.dll" -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match "netstandard2\.0" } |
+    Sort-Object FullName -Descending |
+    Select-Object -First 1
+
+if (-not $decompilerDll) {
+    throw "ICSharpCode.Decompiler.dll not found under ~/.nuget/packages/icsharpcode.decompiler (run dotnet restore on any project first)."
+}
+
+Add-Type -Path $decompilerDll.FullName
+$dec = [ICSharpCode.Decompiler.CSharp.CSharpDecompiler]::new($DllPath, [ICSharpCode.Decompiler.DecompilerSettings]::new())
+$ts = $dec.TypeSystem
+$pe = [ICSharpCode.Decompiler.Metadata.PEFile]::new($DllPath)
+$md = $pe.Metadata
+
+$fail = 0
+
+# --- 1. Hook existence check against CHECKS in scripts/verify-hooks.sh ---
+$verifyShPath = Join-Path $scriptDir "verify-hooks.sh"
+$verifyShText = [IO.File]::ReadAllText($verifyShPath)
+if ($verifyShText -notmatch '(?ms)CHECKS="\s*(.*?)\s*"') {
+    throw "Could not parse CHECKS block from $verifyShPath"
+}
+$checkLines = $Matches[1] -split "`r?`n" | Where-Object { $_.Trim() -ne "" }
+
+$verifyPairs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$verifyShortPairs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+
+function Test-MemberExists([ICSharpCode.Decompiler.TypeSystem.ITypeDefinition]$td, [string]$memberName) {
+    $visited = [System.Collections.Generic.HashSet[string]]::new()
+    $queue = [System.Collections.Generic.Queue[ICSharpCode.Decompiler.TypeSystem.IType]]::new()
+    $queue.Enqueue($td)
+    while ($queue.Count -gt 0) {
+        $cur = $queue.Dequeue()
+        $curDef = $cur.GetDefinition()
+        if ($null -eq $curDef -or -not $visited.Add($curDef.FullName)) { continue }
+        foreach ($m in $curDef.Methods) { if ($m.Name -eq $memberName) { return $true } }
+        foreach ($f in $curDef.Fields) { if ($f.Name -eq $memberName) { return $true } }
+        foreach ($p in $curDef.Properties) { if ($p.Name -eq $memberName) { return $true } }
+        foreach ($bt in $curDef.DirectBaseTypes) { $queue.Enqueue($bt) }
+    }
+    return $false
+}
+
+Write-Host "=== 1. Hook existence ($($checkLines.Count) entries) ==="
+foreach ($line in $checkLines) {
+    $parts = $line.Trim().Split("|", 2)
+    $fullType = $parts[0].Trim()
+    $member = $parts[1].Trim()
+    [void]$verifyPairs.Add("$fullType|$member")
+    $shortType = $fullType.Split(".")[-1]
+    [void]$verifyShortPairs.Add("$shortType|$member")
+
+    $td = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new($fullType))
+    if ($null -eq $td) {
+        Write-Host ("FAIL  {0,-42} {1,-28} | type not found" -f $shortType, $member)
+        $fail = 1
+        continue
+    }
+    if (-not (Test-MemberExists $td $member)) {
+        Write-Host ("FAIL  {0,-42} {1,-28} | member NOT FOUND" -f $shortType, $member)
+        $fail = 1
+    }
+}
+if ($fail -eq 0) {
+    Write-Host "PASS  All $($checkLines.Count) hook members exist in sts2.dll"
+}
+
+# --- 2. HookCatalog <-> Mod source <-> verify-hooks.sh synchronization ---
+Write-Host "=== 2. HookCatalog & verify-hooks.sh sync ==="
+foreach ($modId in @("flatmap", "deckview", "playfast")) {
+    $modDir = Join-Path $root $modId
+    $rtPath = Join-Path (Join-Path $modDir "Runtime") "ModRuntime.cs"
+    $rtText = [IO.File]::ReadAllText($rtPath)
+
+    $catalog = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($m in [regex]::Matches($rtText, '\b(?:Method|Field|Property|PropertySetter)\(typeof\(([^)]+)\),\s*"([^"]+)"')) {
+        [void]$catalog.Add("$($m.Groups[1].Value.Trim())|$($m.Groups[2].Value.Trim())")
+    }
+
+    $csFiles = Get-ChildItem -Path $modDir -Filter "*.cs" -Recurse |
+        Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' -and $_.Name -ne "ModRuntime.cs" }
+
+    foreach ($file in $csFiles) {
+        $txt = [IO.File]::ReadAllText($file.FullName)
+        foreach ($m in [regex]::Matches($txt, '\[HarmonyPatch\(typeof\(([^)]+)\),\s*"([^"]+)"')) {
+            $pair = "$($m.Groups[1].Value.Trim())|$($m.Groups[2].Value.Trim())"
+            if (-not $catalog.Contains($pair)) {
+                Write-Host "FAIL  [$modId] $($file.Name): HarmonyPatch($pair) missing from HookCatalog"
+                $fail = 1
+            }
+            if (-not $verifyShortPairs.Contains($pair)) {
+                Write-Host "FAIL  [$modId] $($file.Name): HarmonyPatch($pair) missing from verify-hooks.sh"
+                $fail = 1
+            }
+        }
+        foreach ($m in [regex]::Matches($txt, 'Reflect\.(?:Field|Method|PropertyGetter|PropertySetter)\(typeof\(([^)]+)\),\s*"([^"]+)"')) {
+            $pair = "$($m.Groups[1].Value.Trim())|$($m.Groups[2].Value.Trim())"
+            if (-not $catalog.Contains($pair)) {
+                Write-Host "FAIL  [$modId] $($file.Name): Reflect($pair) missing from HookCatalog"
+                $fail = 1
+            }
+            if (-not $verifyShortPairs.Contains($pair)) {
+                Write-Host "FAIL  [$modId] $($file.Name): Reflect($pair) missing from verify-hooks.sh"
+                $fail = 1
+            }
+        }
+    }
+}
+if ($fail -eq 0) {
+    Write-Host "PASS  HookCatalog and verify-hooks.sh are 100% synchronized"
+}
+
+# --- 3. Map Transform2D.Inverse() consumer invariant ---
+Write-Host "=== 3. Map Transform2D.Inverse() consumer invariant ==="
+$inverseToks = [System.Collections.Generic.HashSet[int]]::new()
+foreach ($h in $md.MemberReferences) {
+    $mr = $md.GetMemberReference($h)
+    if ($md.GetString($mr.Name) -eq "Inverse" -and $mr.Parent.Kind -eq [System.Reflection.Metadata.HandleKind]::TypeReference) {
+        $tr = $md.GetTypeReference([System.Reflection.Metadata.TypeReferenceHandle]$mr.Parent)
+        $parentFull = "$($md.GetString($tr.Namespace)).$($md.GetString($tr.Name))"
+        if ($parentFull -eq "Godot.Transform2D") {
+            $tok = [System.Reflection.Metadata.Ecma335.MetadataTokens]::GetToken([System.Reflection.Metadata.EntityHandle]$h)
+            [void]$inverseToks.Add($tok)
+        }
+    }
+}
+
+$expectedMapInverse = @{
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen.GetNetPositionFromScreenPosition" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen.ProcessMouseEvent" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseModeMapDrawingInput._Input" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseModeMapDrawingInput.ProcessMouseDrawingEvent" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseHeldMapDrawingInput._Ready" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMouseHeldMapDrawingInput._Input" = 1
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NControllerMapDrawingInput._Process" = 2
+}
+$foundMapInverse = @{}
+$unexpectedInverse = [System.Collections.Generic.List[string]]::new()
+
+function CountTokenCalls([byte[]]$il, [System.Collections.Generic.HashSet[int]]$toks) {
+    $count = 0
+    for ($i = 0; $i -lt $il.Length - 4; $i++) {
+        if ($il[$i] -eq 0x28 -or $il[$i] -eq 0x6F) {
+            $tok = [BitConverter]::ToInt32($il, $i + 1)
+            if ($toks.Contains($tok)) { $count++ }
+        }
+    }
+    return $count
+}
+
+foreach ($th in $md.TypeDefinitions) {
+    $td = $md.GetTypeDefinition($th)
+    $ns = $md.GetString($td.Namespace)
+    if ($ns -ne "MegaCrit.Sts2.Core.Nodes.Screens.Map" -and $ns -notlike "MegaCrit.Sts2.Core.Nodes.Cards*") {
+        continue
+    }
+    $tName = "$ns.$($md.GetString($td.Name))"
+    foreach ($mh in $td.GetMethods()) {
+        $m = $md.GetMethodDefinition($mh)
+        if ($m.RelativeVirtualAddress -eq 0) { continue }
+        $il = $pe.GetMethodBody($m.RelativeVirtualAddress).GetILBytes()
+        $hits = CountTokenCalls $il $inverseToks
+        if ($hits -gt 0) {
+            $key = "$tName.$($md.GetString($m.Name))"
+            if ($expectedMapInverse.ContainsKey($key)) {
+                $foundMapInverse[$key] = ($foundMapInverse[$key] ?? 0) + $hits
+            } else {
+                [void]$unexpectedInverse.Add("$key ($hits call(s))")
+            }
+        }
+    }
+}
+
+foreach ($u in $unexpectedInverse) {
+    Write-Host "FAIL  Unhandled Transform2D.Inverse() caller: $u"
+    $fail = 1
+}
+foreach ($kv in $expectedMapInverse.GetEnumerator()) {
+    $actual = $foundMapInverse[$kv.Key] ?? 0
+    if ($actual -ne $kv.Value) {
+        Write-Host "FAIL  $($kv.Key): expected $($kv.Value) Transform2D.Inverse() call(s), found $actual"
+        $fail = 1
+    }
+}
+if ($unexpectedInverse.Count -eq 0 -and $fail -eq 0) {
+    Write-Host "PASS  All 8 Map Transform2D.Inverse() calls match FlatMap's patched set (0 unhandled in Map/Cards)"
+}
+
+# --- 4. NGridCardHolder override invariant ---
+Write-Host "=== 4. NGridCardHolder override invariant ==="
+$gridHolderTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder"))
+if ($null -eq $gridHolderTd) {
+    Write-Host "FAIL  NGridCardHolder not found"
+    $fail = 1
+} else {
+    $badSmall = $gridHolderTd.Properties | Where-Object { $_.Name -eq "SmallScale" }
+    $badUnfocus = $gridHolderTd.Methods | Where-Object { $_.Name -eq "OnUnfocus" }
+    if ($badSmall) { Write-Host "FAIL  NGridCardHolder overrides SmallScale"; $fail = 1 }
+    if ($badUnfocus) { Write-Host "FAIL  NGridCardHolder overrides OnUnfocus"; $fail = 1 }
+    if (-not $badSmall -and -not $badUnfocus) {
+        Write-Host "PASS  NGridCardHolder inherits SmallScale and OnUnfocus from NCardHolder"
+    }
+}
+
+# --- 5. PlayFast WaitRules IL call-count invariant ---
+Write-Host "=== 5. PlayFast WaitRules async IL call-count invariant ==="
+$cmdWaitToks = [System.Collections.Generic.HashSet[int]]::new()
+$cmdCustomToks = [System.Collections.Generic.HashSet[int]]::new()
+$cmdTypeTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Commands.Cmd"))
+if ($null -eq $cmdTypeTd) {
+    Write-Host "FAIL  Cmd type not found"
+    $fail = 1
+} else {
+    foreach ($cm in $cmdTypeTd.Methods) {
+        $tok = [System.Reflection.Metadata.Ecma335.MetadataTokens]::GetToken($cm.MetadataToken)
+        if ($cm.Name -eq "CustomScaledWait") { [void]$cmdCustomToks.Add($tok) }
+        elseif ($cm.Name -eq "Wait" -and ($cm.Parameters.Count -eq 2 -or $cm.Parameters.Count -eq 3)) { [void]$cmdWaitToks.Add($tok) }
+    }
+}
+
+$waitRulesText = [IO.File]::ReadAllText((Join-Segments $root @("playfast", "Patches", "WaitRules.cs")))
+$rulePattern = '(?ms)new WaitRule\(typeof\(([^)]+)\),\s*"([^"]+)",\s*([^,]+),\s*expectedCustomCount:\s*(\d+),\s*expectedWaitCount:\s*(\d+),\s*customReplacement:\s*([^,]+),\s*wait2Replacement:\s*([^,]+),\s*wait3Replacement:\s*([^)]+)\)'
+$ruleMatches = [regex]::Matches($waitRulesText, $rulePattern)
+$typesByShort = @{}
+foreach ($td in $ts.MainModule.TypeDefinitions) {
+    $sn = $td.Name
+    if (-not $typesByShort.ContainsKey($sn)) { $typesByShort[$sn] = @() }
+    $typesByShort[$sn] += $td
+}
+
+$checkedRules = 0
+foreach ($rm in $ruleMatches) {
+    $shortType = $rm.Groups[1].Value.Trim()
+    $methodName = $rm.Groups[2].Value.Trim()
+    $paramSpec = $rm.Groups[3].Value.Trim()
+    $expCustom = [int]$rm.Groups[4].Value
+    $expWait = [int]$rm.Groups[5].Value
+    $hasCustomRepl = $rm.Groups[6].Value.Trim() -ne "null"
+    $hasWaitRepl = ($rm.Groups[7].Value.Trim() -ne "null") -or ($rm.Groups[8].Value.Trim() -ne "null")
+
+    $cands = @($typesByShort[$shortType] | Where-Object { $_.Namespace -like "MegaCrit.Sts2.*" })
+    if ($cands.Count -ne 1) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): found $($cands.Count) candidate types"
+        $fail = 1; continue
+    }
+    $targetTd = $cands[0]
+    $paramCount = -1
+    $paramTypeNames = @()
+    if ($paramSpec -eq "Type.EmptyTypes") {
+        $paramCount = 0
+    } elseif ($paramSpec -match 'new\[\]\s*\{') {
+        $paramTypeMatches = [regex]::Matches($paramSpec, 'typeof\(([^)]+)\)')
+        $paramCount = $paramTypeMatches.Count
+        foreach ($pt in $paramTypeMatches) {
+            $raw = $pt.Groups[1].Value.Trim().Split('<')[0]
+            if ($raw -eq "decimal") { $raw = "Decimal" }
+            elseif ($raw -eq "bool") { $raw = "Boolean" }
+            elseif ($raw -eq "float") { $raw = "Single" }
+            elseif ($raw -eq "int") { $raw = "Int32" }
+            $paramTypeNames += $raw.Split('.')[-1]
+        }
+    }
+
+    $matchingMethods = @($targetTd.Methods | Where-Object {
+        if ($_.Name -ne $methodName -or $_.TypeParameters.Count -ne 0) { return $false }
+        if ($paramCount -lt 0) { return $true }
+        if ($_.Parameters.Count -ne $paramCount) { return $false }
+        for ($pi = 0; $pi -lt $paramCount; $pi++) {
+            if ($_.Parameters[$pi].Type.Name -ne $paramTypeNames[$pi]) { return $false }
+        }
+        return $true
+    })
+    if ($matchingMethods.Count -ne 1) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): matched $($matchingMethods.Count) overloads"
+        $fail = 1; continue
+    }
+    $asyncAttr = $matchingMethods[0].GetAttributes() | Where-Object { $_.AttributeType.Name -eq "AsyncStateMachineAttribute" } | Select-Object -First 1
+    if (-not $asyncAttr) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): missing [AsyncStateMachine]"
+        $fail = 1; continue
+    }
+    $smType = $asyncAttr.FixedArguments[0].Value
+    $smDef = $smType.GetDefinition()
+    $moveNext = $smDef.Methods | Where-Object { $_.Name -eq "MoveNext" } | Select-Object -First 1
+    if (-not $moveNext) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): MoveNext not found"
+        $fail = 1; continue
+    }
+    $mnDef = $md.GetMethodDefinition([System.Reflection.Metadata.MethodDefinitionHandle]$moveNext.MetadataToken)
+    $mnIl = $pe.GetMethodBody($mnDef.RelativeVirtualAddress).GetILBytes()
+    $actualCustom = CountTokenCalls $mnIl $cmdCustomToks
+    $actualWait = CountTokenCalls $mnIl $cmdWaitToks
+
+    if ($hasCustomRepl -and $actualCustom -ne $expCustom) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): CustomScaledWait count=$actualCustom (expected $expCustom)"
+        $fail = 1
+    }
+    if ($hasWaitRepl -and $actualWait -ne $expWait) {
+        Write-Host "FAIL  WaitRule $($shortType).$($methodName): Wait count=$actualWait (expected $expWait)"
+        $fail = 1
+    }
+    $checkedRules++
+}
+if ($fail -eq 0) {
+    Write-Host "PASS  All $checkedRules PlayFast WaitRules match exact MoveNext IL wait counts"
+}
+
+# --- 6. PlayFast CardPreview wait bridge invariant ---
+Write-Host "=== 6. PlayFast preview wait bridge invariant ==="
+$cardPileCode = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Commands.CardPileCmd"))
+$cardCmdCode = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Commands.CardCmd"))
+if ($cardPileCode -notmatch 'AddToCombatAndPreview[\s\S]*?Cmd\.Wait\(1f\)') {
+    Write-Host "FAIL  CardPileCmd.AddToCombatAndPreview no longer calls Cmd.Wait(1f)"
+    $fail = 1
+} elseif ($cardCmdCode -notmatch 'AfflictAndPreview[\s\S]*?Cmd\.Wait\(1\.25f\)') {
+    Write-Host "FAIL  CardCmd.AfflictAndPreview no longer calls Cmd.Wait(1.25f)"
+    $fail = 1
+} else {
+    Write-Host "PASS  Preview bridge wait targets (1f and 1.25f) intact"
+}
+
+Write-Host ""
+if ($fail -eq 0) {
+    Write-Host "ALL HOOKS & INVARIANTS PASSED"
+    exit 0
+} else {
+    Write-Host "HOOKS OR INVARIANTS FAILED — fix before shipping"
+    exit 1
+}

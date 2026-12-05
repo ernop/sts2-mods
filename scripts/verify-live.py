@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Run post-release live verification in Slay the Spire 2 using the temporary dev-only
+tests/liveverify harness against unmodified shipped mods.
+
+Usage:
+  python3 scripts/verify-live.py               # Verify Workshop (or currently installed) builds
+  python3 scripts/verify-live.py --use-built   # Temporarily stage <id>/bin/<id>.dll during run
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MOD_IDS = ("flatmap", "deckview", "playfast")
+STALE_LOCAL_MSG = "Disabling the Steam workshop version"
+
+
+def find_game_dir(override: str | None) -> Path:
+    candidates = []
+    if override:
+        candidates.append(Path(override))
+    if env := os.environ.get("STS2"):
+        candidates.append(Path(env))
+    candidates.append(Path.home() / ".local/share/Steam/steamapps/common/Slay the Spire 2")
+    for p in candidates:
+        if (p / "SlayTheSpire2").is_file():
+            return p
+    raise SystemExit(f"Could not locate SlayTheSpire2 in {[str(c) for c in candidates]}")
+
+
+def find_save_and_settings() -> tuple[Path | None, Path | None]:
+    steam_dir = Path.home() / ".local/share/SlayTheSpire2/steam"
+    if not steam_dir.is_dir():
+        return None, None
+    saves = sorted(steam_dir.glob("*/modded/profile1/saves/current_run.save"))
+    if not saves:
+        saves = sorted(steam_dir.glob("*/profile1/saves/current_run.save"))
+    settings = sorted(steam_dir.glob("*/settings.save"))
+    return (saves[0] if saves else None, settings[0] if settings else None)
+
+
+def sha256_file(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def strip_liveverify_from_settings(settings_path: Path | None) -> None:
+    if settings_path is None or not settings_path.is_file():
+        return
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    mod_settings = data.get("mod_settings")
+    if not isinstance(mod_settings, dict):
+        return
+    mod_list = mod_settings.get("mod_list")
+    if not isinstance(mod_list, list):
+        return
+    filtered = [m for m in mod_list if not (isinstance(m, dict) and m.get("id") == "liveverify")]
+    if len(filtered) != len(mod_list):
+        mod_settings["mod_list"] = filtered
+        settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sts2", help="Override Slay the Spire 2 install directory")
+    parser.add_argument(
+        "--use-built",
+        action="store_true",
+        help="Temporarily install <id>/bin/<id>.dll during verification (cleans up on exit)",
+    )
+    parser.add_argument("--timeout", type=int, default=65, help="Game timeout in seconds")
+    args = parser.parse_args()
+
+    # Check if STS2 is already running
+    pgrep = subprocess.run(["pgrep", "-x", "SlayTheSpire2"], capture_output=True, text=True)
+    if pgrep.returncode == 0 and pgrep.stdout.strip():
+        print("SlayTheSpire2 is already running; close it before running verify-live.py.", file=sys.stderr)
+        return 2
+
+    game_dir = find_game_dir(args.sts2)
+    sts2_data = game_dir / "data_sts2_linuxbsd_x86_64"
+    mods_root = game_dir / "mods"
+    user_dir = Path.home() / ".local/share/SlayTheSpire2"
+    godot_log = user_dir / "logs/godot.log"
+    save_path, settings_path = find_save_and_settings()
+
+    if save_path is None:
+        print("No active current_run.save found; LiveVerify needs a resumable run.", file=sys.stderr)
+        return 2
+
+    save_hash_before = sha256_file(save_path)
+    cfg_backups: dict[Path, bytes | None] = {}
+    for mod_id in MOD_IDS:
+        cfg = user_dir / f"{mod_id}.cfg"
+        cfg_backups[cfg] = cfg.read_bytes() if cfg.is_file() else None
+
+    # Build liveverify harness
+    liveverify_csproj = ROOT / "tests/liveverify/liveverify.csproj"
+    liveverify_out = ROOT / "tests/liveverify/bin"
+    print("Building LiveVerify test harness...")
+    build = subprocess.run(
+        [
+            "dotnet",
+            "build",
+            str(liveverify_csproj),
+            "-c",
+            "Release",
+            f"-p:Sts2Data={sts2_data}",
+            "-o",
+            str(liveverify_out),
+        ],
+        text=True,
+    )
+    if build.returncode != 0:
+        return build.returncode
+
+    mods_root.mkdir(parents=True, exist_ok=True)
+    liveverify_dest = mods_root / "liveverify"
+    temp_mod_dirs: list[Path] = []
+    proc: subprocess.Popen[bytes] | None = None
+    log_offset = godot_log.stat().st_size if godot_log.is_file() else 0
+
+    try:
+        # Install temporary liveverify harness
+        liveverify_dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(liveverify_out / "liveverify.dll", liveverify_dest / "liveverify.dll")
+        shutil.copy2(ROOT / "tests/liveverify/liveverify.json", liveverify_dest / "liveverify.json")
+
+        # Optionally stage freshly built public/local DLLs for immediate post-upload verification
+        if args.use_built:
+            for mod_id in MOD_IDS:
+                dll = ROOT / mod_id / "bin" / f"{mod_id}.dll"
+                manifest = ROOT / mod_id / f"{mod_id}.json"
+                if not dll.is_file():
+                    raise SystemExit(f"Missing built DLL {dll}; run pwsh ./scripts/build.ps1 first")
+                dest = mods_root / mod_id
+                if dest.exists():
+                    raise SystemExit(
+                        f"Local copy {dest} already exists; clean it with pwsh ./scripts/build.ps1 -CleanLocal first"
+                    )
+                dest.mkdir(parents=True, exist_ok=True)
+                temp_mod_dirs.append(dest)
+                shutil.copy2(dll, dest / f"{mod_id}.dll")
+                shutil.copy2(manifest, dest / f"{mod_id}.json")
+
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":0")
+        env["SteamAppId"] = "2868840"
+        env["SteamGameId"] = "2868840"
+
+        print("Launching Slay the Spire 2 for LiveVerify...")
+        proc = subprocess.Popen(
+            [str(game_dir / "SlayTheSpire2"), "--rendering-driver", "vulkan"],
+            cwd=str(game_dir),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        timed_out = False
+        try:
+            proc.wait(timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    finally:
+        # Clean up liveverify and temporary staged mods
+        if liveverify_dest.exists():
+            shutil.rmtree(liveverify_dest, ignore_errors=True)
+        for td in temp_mod_dirs:
+            if td.exists():
+                shutil.rmtree(td, ignore_errors=True)
+
+        # Restore cfg files verbatim
+        for cfg, content in cfg_backups.items():
+            if content is None:
+                cfg.unlink(missing_ok=True)
+            else:
+                cfg.write_bytes(content)
+
+        # Remove liveverify residue from settings.save if STS2 recorded it
+        strip_liveverify_from_settings(settings_path)
+
+    # Read log delta (or full log if rotated)
+    if not godot_log.is_file():
+        print(f"ERROR: godot.log missing at {godot_log}", file=sys.stderr)
+        return 1
+    log_bytes = godot_log.read_bytes()
+    if len(log_bytes) >= log_offset:
+        log_bytes = log_bytes[log_offset:]
+    log_text = log_bytes.decode("utf-8", errors="replace")
+
+    print("\n=== LiveVerify log summary ===")
+    for line in log_text.splitlines():
+        if any(tag in line for tag in ("[FlatMap]", "[DeckView]", "[PlayFast]", "[LiveVerify]", "DISABLED", STALE_LOCAL_MSG)):
+            print(line)
+
+    failures: list[str] = []
+    if timed_out:
+        failures.append(f"Game timed out after {args.timeout}s")
+
+    for tag in ("[FlatMap] loaded", "[DeckView] loaded", "[PlayFast] loaded"):
+        if tag not in log_text:
+            failures.append(f"Missing log line: {tag}")
+
+    if "[LiveVerify] ALL_CHECKS_PASSED" not in log_text:
+        failures.append("Missing [LiveVerify] ALL_CHECKS_PASSED")
+
+    for line in log_text.splitlines():
+        if "[LiveVerify] FAIL" in line or "DISABLED —" in line:
+            failures.append(f"Error in log: {line.strip()}")
+        if "is not the tested" in line:
+            failures.append(f"TestedGameVersion mismatch: {line.strip()}")
+        if not args.use_built and STALE_LOCAL_MSG in line:
+            failures.append(f"Stale local mod shadowing Workshop: {line.strip()}")
+
+    save_hash_after = sha256_file(save_path)
+    if save_hash_before != save_hash_after:
+        failures.append(f"current_run.save modified during test ({save_path})")
+
+    # Verify manifest versions match repo when testing Workshop/installed builds
+    if not args.use_built:
+        ws_root = Path.home() / ".local/share/Steam/steamapps/workshop/content/2868840"
+        ws_ids = {"flatmap": "3776618284", "deckview": "3776619975", "playfast": "3848440255"}
+        for mod_id, wid in ws_ids.items():
+            repo_ver = json.loads((ROOT / mod_id / f"{mod_id}.json").read_text())["version"]
+            ws_manifest = ws_root / wid / f"{mod_id}.json"
+            if ws_manifest.is_file():
+                ws_ver = json.loads(ws_manifest.read_text())["version"]
+                if ws_ver != repo_ver:
+                    print(f"NOTE: Steam Workshop {mod_id} local cache is {ws_ver} (repo is {repo_ver}; Steam CDN may still be syncing)")
+
+    print()
+    if failures:
+        print("LIVE VERIFICATION FAILED:", file=sys.stderr)
+        for f in failures:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+
+    print("LIVE VERIFICATION PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

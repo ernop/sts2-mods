@@ -103,6 +103,11 @@ map_source = (ROOT / "flatmap/FlatMapMod.cs").read_text(encoding="utf-8")
 if "DumpMinimapGraph = true" in map_source:
     fail("production map dumps are enabled")
 
+for forbidden_dir in (ROOT / "workshop", ROOT / "dist"):
+    if forbidden_dir.is_dir():
+        for match in forbidden_dir.rglob("*liveverify*"):
+            fail(f"dev test harness artifact '{match}' must never be packaged/uploaded")
+
 print(
     "metadata OK: "
     + " / ".join(f"{m['name']} {manifests[m['id']]['version']}" for m in MODS)

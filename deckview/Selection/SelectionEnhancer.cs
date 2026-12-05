@@ -219,7 +219,8 @@ internal static class SelectionEnhancer
 
         foreach (string overlayName in PreviewOverlayNames)
         {
-            Control? overlay = tracked.Screen.GetNodeOrNull<Control>(overlayName);
+            Control? overlay = tracked.Screen.GetNodeOrNull<Control>("%" + overlayName)
+                            ?? tracked.Screen.GetNodeOrNull<Control>(overlayName);
             if (overlay != null && GodotObject.IsInstanceValid(overlay))
             {
                 tracked.PreviewOverlays.Add(overlay);

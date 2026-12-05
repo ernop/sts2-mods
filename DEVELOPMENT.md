@@ -1,8 +1,8 @@
 # FlatMap & DeckView — development environment
 
 Everything here is about *inspecting the game* and *building the mod*. It is
-deliberately explicit so nobody has to rediscover it. This repo runs from WSL
-(Linux) but the toolchain is the Windows one under `/mnt/c`.
+deliberately explicit so nobody has to rediscover it. All scripts support both
+native Linux (`pwsh` / bash / python) and Windows (PowerShell).
 
 ## Compatibility policy: preflight, then enable all-or-nothing
 
@@ -70,28 +70,38 @@ Notes:
   `"/mnt/c/Program Files/dotnet/dotnet.exe" tool install --global ilspycmd --version 8.2.0.7535`
   (the bare `latest` package has a broken `DotnetToolSettings.xml`; pin the version).
 
-## Building
+## Building & verifying
 
-- Building the mod itself requires the Windows game assemblies. From WSL, use the
-  Windows SDK at `/mnt/c/Program Files/dotnet/dotnet.exe`. Public CI can use Linux
-  .NET for the game-independent layout tests.
-- Normal build is the PowerShell script (runs the Windows dotnet + installs both mods into
-  the game's `mods\flatmap\` and `mods\deckview\`):
+- Building the mod references `sts2.dll`, `GodotSharp.dll`, and `0Harmony.dll`
+  from the local Steam install (auto-detected on both Linux `data_sts2_linuxbsd_x86_64`
+  and Windows `data_sts2_windows_x86_64`; override via `-p:Sts2Data=...` or `STS2_DATA`).
+- Cross-platform PowerShell scripts (`pwsh` on Linux or `powershell`/`pwsh` on Windows):
 
 ```powershell
-# from a Windows shell, repo root:
-.\scripts\build.ps1 -Install
+# Build all three mods (<id>/bin/<id>.dll)
+pwsh ./scripts/build.ps1
+
+# Build and install into <game>/mods/<id>/ for local testing
+pwsh ./scripts/build.ps1 -Install
+
+# Remove local <game>/mods/<id>/ copies so Steam Workshop builds load instead
+pwsh ./scripts/build.ps1 -CleanLocal
+
+# Package public release archives in dist/
+pwsh ./scripts/package.ps1
 ```
 
-  From WSL you can drive the same thing via:
-  `"/mnt/c/Program Files/dotnet/dotnet.exe" build flatmap/flatmap.csproj -c Release -o flatmap/bin`
-  then copy each mod's DLL + manifest into
-  `…\Slay the Spire 2\mods\<id>\`.
-- The csproj resolves the game DLL folder from `-p:Sts2Data=…`, the `STS2_DATA`
-  env var, or the default install path (in that order).
-- After building: launch STS2 → Mods menu → enable the mod(s) → restart (Godot
-  compiles mods on startup). Launch with `--nomods` for a vanilla A/B comparison.
-- Package an in-game-tested DLL with `.\scripts\package.ps1`; see `PUBLISHING.md`.
+- Fast static + `sts2.dll` IL invariant verification (`scripts/verify-hooks.sh` ->
+  `scripts/verify-invariants.ps1` via `pwsh` + `ICSharpCode.Decompiler` or `ilspycmd`):
+  verifies all 250+ string hooks, 100% `HookCatalog` sync, all `Transform2D.Inverse()` callers
+  in `Screens.Map` / `Cards`, `NGridCardHolder` non-override invariants, and exact PlayFast
+  `WaitRules` IL call counts in ~3s.
+- Post-release live in-game verification (`python3 scripts/verify-live.py`, using dev-only
+  `tests/liveverify/`): launches STS2 cleanly (preserving `.cfg` and `current_run.save`),
+  exercises live drawing accuracy (`< 2px`), Flat/Classic toggling, DeckView sizing/toggling/sorting,
+  and Settings injection, then cleans up and checks `godot.log` for zero `DISABLED`, version-mismatch,
+  or Workshop-shadowing errors.
+- Launch with `--nomods` for a vanilla A/B comparison. See `PUBLISHING.md` for releases.
 
 ## Source organization
 

@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Ftue;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
@@ -81,6 +82,8 @@ internal sealed class FlatMapScreenState
     internal bool HasSavedClassicContainerPos;
     internal Vector2 VanillaMarkerPivot;
     internal bool HasVanillaMarkerPivot;
+    internal Vector2 VanillaDrawingsPivot;
+    internal bool HasVanillaDrawingsPivot;
     internal Vector2 SnapshotPointsSize;
     internal bool HasSnapshotPointsSize;
 }
@@ -132,6 +135,8 @@ internal static class FlatMapController
     internal static readonly FieldInfo BossPlaceholderOutlineField = Reflect.Field(typeof(NBossMapPoint), "_placeholderOutline");
 
     internal static readonly FieldInfo MarkerTweenField = Reflect.Field(typeof(NMapMarker), "_tween");
+    internal static readonly FieldInfo MarkerIsEnabledField = Reflect.Field(typeof(NMapMarker), "_isEnabled");
+    internal static readonly FieldInfo FtuePositionField = Reflect.Field(typeof(NMapSelectFtue), "_ftuePosition");
 
     private static readonly ConditionalWeakTable<NMapScreen, FlatMapScreenState> States = new();
     private static readonly List<WeakReference<NMapScreen>> LiveScreens = new();
@@ -443,6 +448,11 @@ internal static class FlatMapController
         // Apply exact affine transform to native NMapDrawings without touching Drawings.Size.
         if (GodotObject.IsInstanceValid(drawings))
         {
+            if (!state.HasVanillaDrawingsPivot)
+            {
+                state.VanillaDrawingsPivot = drawings.PivotOffset;
+                state.HasVanillaDrawingsPivot = true;
+            }
             drawings.PivotOffset = Vector2.Zero;
             drawings.Position = layout.DrawingsTransform.Position;
             drawings.Scale = layout.DrawingsTransform.Scale;
@@ -491,6 +501,8 @@ internal static class FlatMapController
         NMapDrawings drawings = screen.Drawings;
         if (GodotObject.IsInstanceValid(drawings))
         {
+            if (state.HasVanillaDrawingsPivot)
+                drawings.PivotOffset = state.VanillaDrawingsPivot;
             drawings.Scale = Vector2.One;
             drawings.RepositionBasedOnBackground(mapBg);
         }
@@ -1265,6 +1277,68 @@ internal static class NMapMarker_SetMapPoint_Patch
             }
         }
         catch (Exception ex) { ModRuntime.Disable(nameof(NMapMarker_SetMapPoint_Patch), ex); }
+    }
+}
+
+[HarmonyPatch(typeof(NMapMarker), "HideMapPoint")]
+internal static class NMapMarker_HideMapPoint_Patch
+{
+    private static bool Prefix(NMapMarker __instance)
+    {
+        if (!ModRuntime.Enabled) return true;
+        try
+        {
+            if (!FlatMapController.TryFindScreen(__instance, out _, out FlatMapScreenState state)
+                || !state.IsFlatApplied)
+                return true;
+
+            if ((bool)FlatMapController.MarkerIsEnabledField.GetValue(__instance)!)
+            {
+                if (FlatMapController.MarkerTweenField.GetValue(__instance) is Tween oldTween
+                    && GodotObject.IsInstanceValid(oldTween))
+                {
+                    oldTween.FastForwardToCompletion();
+                }
+                Tween tween = __instance.CreateTween();
+                tween.TweenProperty(__instance, "scale", Vector2.Zero, 0.20000000298023224).FromCurrent();
+                tween.TweenCallback(Callable.From(() =>
+                {
+                    if (GodotObject.IsInstanceValid(__instance))
+                        __instance.Visible = false;
+                }));
+                FlatMapController.MarkerTweenField.SetValue(__instance, tween);
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ModRuntime.Disable(nameof(NMapMarker_HideMapPoint_Patch), ex);
+            return true;
+        }
+    }
+}
+
+[HarmonyPatch(typeof(NMapSelectFtue), "Create", new[] { typeof(Control) })]
+internal static class NMapSelectFtue_Create_Patch
+{
+    private static void Postfix(Control roomNode, NMapSelectFtue? __result)
+    {
+        if (!ModRuntime.Enabled || __result == null || roomNode is not NMapPoint)
+            return;
+        try
+        {
+            if (FlatMapController.TryFindScreen(roomNode, out _, out FlatMapScreenState state)
+                && state.IsFlatApplied)
+            {
+                FlatMapController.FtuePositionField.SetValue(
+                    __result,
+                    roomNode.GetGlobalTransform() * (roomNode.Size * 0.5f));
+            }
+        }
+        catch (Exception ex)
+        {
+            ModRuntime.Disable(nameof(NMapSelectFtue_Create_Patch), ex);
+        }
     }
 }
 

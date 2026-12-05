@@ -55,13 +55,15 @@ internal static class TransitionState
     // Matches the unscaled Cmd.Wait(1f) in CardPileCmd.AddToCombatAndPreview<T> and
     // Cmd.Wait(1.25f) in CardCmd.AfflictAndPreview<T> immediately following CardCmd.PreviewInternal
     // without patching open generic methods or affecting NCardRewardSelectionScreen's 0.35s guard.
-    internal static bool ConsumeCardPreviewWait(float seconds)
+    internal static bool ConsumeCardPreviewWait(float seconds, bool ignoreCombatEnd)
     {
+        if (ignoreCombatEnd)
+            return false;
         if (Engine.GetProcessFrames() != _lastCardPreviewFrame)
             return false;
         if (!CombatManager.Instance.IsInProgress)
             return false;
-        if (seconds < 0.9f || seconds > 1.3f)
+        if (!Mathf.IsEqualApprox(seconds, 1f) && !Mathf.IsEqualApprox(seconds, 1.25f))
             return false;
         _lastCardPreviewFrame = ulong.MaxValue;
         return true;
@@ -178,12 +180,12 @@ internal static class CardCmd_PreviewInternal_Patch
 [HarmonyPatch(typeof(Cmd), "Wait", new[] { typeof(float), typeof(bool) })]
 internal static class Cmd_Wait_PreviewBridge_Patch
 {
-    private static void Prefix(ref float seconds)
+    private static void Prefix(ref float seconds, bool ignoreCombatEnd)
     {
         if (!ModRuntime.Enabled || !PlayFastConfig.FastCombat) return;
         try
         {
-            if (TransitionState.ConsumeCardPreviewWait(seconds))
+            if (TransitionState.ConsumeCardPreviewWait(seconds, ignoreCombatEnd))
                 seconds = 0.20f;
         }
         catch (Exception ex)

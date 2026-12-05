@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
 # Verify every game member DeckView, FlatMap, and Play Fast hook by *string* (Harmony patch targets +
-# AccessTools reflection) actually exists in the game's sts2.dll. The C# compiler already checks
-# members accessed through typed APIs; it CANNOT check these string-named ones, so this is where
-# a game update could move them. Each mod runs the same inventory as an in-game preflight and
-# safely disables itself when a member is absent. Run this after each game update for a readable
-# maintainer report before launching.
+# AccessTools reflection) AND sts2.dll consumer invariants actually hold in sts2.dll.
 #
 #   scripts/verify-hooks.sh
 #
-# Requires ilspycmd (see DEVELOPMENT.md). Exits non-zero if any member is missing.
+# Uses pwsh + ICSharpCode.Decompiler (verify-invariants.ps1) when available for a ~3s full static +
+# IL invariant check, or falls back to ilspycmd for standalone hook existence checks. Exits non-zero
+# if any member or invariant fails.
 set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -n "${STS2_DLL:-}" ]; then
+    DLL="$STS2_DLL"
+elif [ -f "$HOME/.local/share/Steam/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/sts2.dll" ]; then
+    DLL="$HOME/.local/share/Steam/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/sts2.dll"
+else
+    DLL="C:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\data_sts2_windows_x86_64\\sts2.dll"
+fi
+
+if [ -z "${ILSPY:-}" ] && command -v pwsh >/dev/null 2>&1; then
+    if ls "$HOME"/.nuget/packages/icsharpcode.decompiler/*/lib/netstandard2.0/ICSharpCode.Decompiler.dll >/dev/null 2>&1; then
+        exec pwsh -NoProfile -File "$SCRIPT_DIR/verify-invariants.ps1" -DllPath "$DLL"
+    fi
+fi
 
 if [ -n "${ILSPY:-}" ]; then
     ILSPY="$ILSPY"
@@ -18,13 +32,12 @@ elif command -v ilspycmd >/dev/null 2>&1; then
 else
     ILSPY="/mnt/c/Users/ernes/.dotnet/tools/ilspycmd.exe"
 fi
-DLL="${STS2_DLL:-C:\\Program Files (x86)\\Steam\\steamapps\\common\\Slay the Spire 2\\data_sts2_windows_x86_64\\sts2.dll}"
 
 if [ ! -x "$ILSPY" ]; then
-    printf 'ilspycmd not found at %s; set ILSPY to its executable path\n' "$ILSPY" >&2
+    printf 'Neither pwsh+ICSharpCode.Decompiler nor ilspycmd found (checked %s); set ILSPY or run dotnet restore.\n' "$ILSPY" >&2
     exit 2
 fi
-# rg is not installed in every WSL distro; fall back to grep (same -m1/-w semantics here).
+# rg is not installed in every distro; fall back to grep (same -m1/-w semantics here).
 if command -v rg >/dev/null 2>&1; then
     SEARCH() { rg -m1 -w "$1" "$2" 2>/dev/null; }
     SEARCH_Q() { rg -q "$1" "$2" 2>/dev/null; }
@@ -208,7 +221,11 @@ MegaCrit.Sts2.Core.Nodes.Screens.Map.NBossMapPoint|_mapColor
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NBossMapPoint|_placeholderImage
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NBossMapPoint|_placeholderOutline
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|SetMapPoint
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|HideMapPoint
+MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|_isEnabled
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|_tween
+MegaCrit.Sts2.Core.Nodes.Ftue.NMapSelectFtue|Create
+MegaCrit.Sts2.Core.Nodes.Ftue.NMapSelectFtue|_ftuePosition
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapShareButton|OnRelease
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapShareButton|IsTakingScreenshot
 MegaCrit.Sts2.Core.Map.MapPoint|coord

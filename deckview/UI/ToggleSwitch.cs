@@ -85,7 +85,7 @@ internal static class GameStyle
         Vector2 hostScale = Vector2.One;
         if (host != null && GodotObject.IsInstanceValid(host) && host.IsInsideTree())
         {
-            Vector2 s = host.GetGlobalTransformWithCanvas().Scale;
+            Vector2 s = host.GetGlobalTransform().Scale;
             hostScale = new Vector2(Mathf.Max(0.01f, Mathf.Abs(s.X)), Mathf.Max(0.01f, Mathf.Abs(s.Y)));
         }
 
@@ -93,7 +93,7 @@ internal static class GameStyle
         float measuredBox = 0f;
         float glyphRightLocal = float.NaN;
         Transform2D invHost = (host != null && GodotObject.IsInstanceValid(host) && host.IsInsideTree())
-            ? host.GetGlobalTransformWithCanvas().AffineInverse()
+            ? host.GetGlobalTransform().AffineInverse()
             : Transform2D.Identity;
         Control? glyph = checkboxVisuals != null && GodotObject.IsInstanceValid(checkboxVisuals)
             ? (checkboxVisuals.GetNodeOrNull<Control>("Ticked")
@@ -102,7 +102,7 @@ internal static class GameStyle
             : null;
         if (glyph != null && GodotObject.IsInstanceValid(glyph) && glyph.IsInsideTree())
         {
-            Vector2 gScale = glyph.GetGlobalTransformWithCanvas().Scale;
+            Vector2 gScale = glyph.GetGlobalTransform().Scale;
             float relX = Mathf.Abs(gScale.X) / hostScale.X;
             float relY = Mathf.Abs(gScale.Y) / hostScale.Y;
             measuredBox = Mathf.Max(glyph.Size.X * relX, glyph.Size.Y * relY);
@@ -125,7 +125,7 @@ internal static class GameStyle
                 : label.GetThemeFontSize("font_size");
             if (themed <= 0)
                 themed = label.GetThemeFontSize("font_size");
-            float relScaleY = Mathf.Abs(label.GetGlobalTransformWithCanvas().Scale.Y) / hostScale.Y;
+            float relScaleY = Mathf.Abs(label.GetGlobalTransform().Scale.Y) / hostScale.Y;
             measuredFont = Mathf.RoundToInt(themed * Mathf.Clamp(relScaleY, 0.25f, 2f));
 
             if (!float.IsNaN(glyphRightLocal))

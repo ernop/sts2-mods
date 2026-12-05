@@ -372,8 +372,10 @@ internal static class MiniCardsToggleRegistry
         int firstOverlayIndex = -1;
         foreach (string name in PreviewOverlayNames)
         {
-            Node? overlay = host.GetNodeOrNull(name);
-            if (overlay != null && overlay.GetParent() == host)
+            Node? overlay = host.GetNodeOrNull("%" + name) ?? host.GetNodeOrNull(name);
+            while (overlay != null && overlay.GetParent() != host)
+                overlay = overlay.GetParent();
+            if (overlay != null)
             {
                 int idx = overlay.GetIndex();
                 if (firstOverlayIndex < 0 || idx < firstOverlayIndex)
@@ -402,7 +404,7 @@ internal static class MiniCardsToggleRegistry
 
             if (anchor != null && GodotObject.IsInstanceValid(anchor) && anchor.IsVisibleInTree())
             {
-                Transform2D invHost = host.GetGlobalTransformWithCanvas().AffineInverse();
+                Transform2D invHost = host.GetGlobalTransform().AffineInverse();
                 Vector2 anchorLocal = invHost * anchor.GlobalPosition;
                 float maxX = Mathf.Max(EdgeMargin, host.Size.X - toggle.Size.X - EdgeMargin);
                 float maxY = Mathf.Max(EdgeMargin, host.Size.Y - toggle.Size.Y - EdgeMargin);
@@ -475,7 +477,7 @@ internal static class MiniCardsToggleRegistry
             RefreshLibraryMetrics();
             if (siblingTickbox != null && GodotObject.IsInstanceValid(siblingTickbox) && siblingTickbox.IsVisibleInTree())
             {
-                Vector2 local = host.GetGlobalTransformWithCanvas().AffineInverse() * siblingTickbox.GlobalPosition;
+                Vector2 local = host.GetGlobalTransform().AffineInverse() * siblingTickbox.GlobalPosition;
                 float y = local.Y + siblingTickbox.Size.Y + StackGap;
                 if (y + toggle.Size.Y > host.Size.Y - EdgeMargin)
                     y = Mathf.Max(EdgeMargin, local.Y - toggle.Size.Y - StackGap);

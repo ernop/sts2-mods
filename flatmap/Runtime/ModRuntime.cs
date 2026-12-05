@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Ftue;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
@@ -213,7 +214,12 @@ internal static class HookCatalog
         Field(typeof(NBossMapPoint), "_placeholderOutline", missing);
 
         Method(typeof(NMapMarker), "SetMapPoint", missing);
+        Method(typeof(NMapMarker), "HideMapPoint", missing, Type.EmptyTypes);
+        Field(typeof(NMapMarker), "_isEnabled", missing);
         Field(typeof(NMapMarker), "_tween", missing);
+
+        Method(typeof(NMapSelectFtue), "Create", missing, new[] { typeof(Godot.Control) });
+        Field(typeof(NMapSelectFtue), "_ftuePosition", missing);
 
         Method(typeof(NMapShareButton), "OnRelease", missing);
         Method(typeof(NMapShareButton), "IsTakingScreenshot", missing);

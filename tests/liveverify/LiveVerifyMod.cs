@@ -1,0 +1,636 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Screens;
+using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
+using MegaCrit.Sts2.Core.Nodes.TopBar;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace LiveVerify;
+
+[ModInitializer(nameof(Init))]
+public static class LiveVerifyMod
+{
+    public const string HarmonyId = "ernes.liveverify";
+    private static bool _started;
+
+    public static void Init()
+    {
+        var harmony = new Harmony(HarmonyId);
+        harmony.PatchAll(typeof(LiveVerifyMod).Assembly);
+        Log.Info("[LiveVerify] initialized");
+    }
+
+    internal static void OnMainMenuReady(NMainMenu menu)
+    {
+        if (_started) return;
+        _started = true;
+        TaskHelper.RunSafely(RunSuiteAsync(menu));
+    }
+
+    private static void Fail(List<string> failures, string message)
+    {
+        failures.Add(message);
+        Log.Error($"[LiveVerify] FAIL: {message}");
+    }
+
+    private static async Task AwaitFrames(Node node, int count)
+    {
+        SceneTree? tree = node.GetTree();
+        if (tree == null) return;
+        for (int i = 0; i < count; i++)
+            await node.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+    }
+
+    private static async Task RunSuiteAsync(NMainMenu menu)
+    {
+        var failures = new List<string>();
+        try
+        {
+            await ContinueActiveRunAsync(menu, failures);
+            NMapScreen? mapScreen = await WaitForMapScreenAsync(failures);
+            if (mapScreen != null)
+            {
+                await RunFlatMapChecksAsync(mapScreen, failures);
+                await RunDeckViewChecksAsync(mapScreen, failures);
+                await RunSettingsChecksAsync(mapScreen, failures);
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(failures, $"Unhandled suite exception: {ex}");
+        }
+        finally
+        {
+            if (failures.Count == 0)
+                Log.Info("[LiveVerify] ALL_CHECKS_PASSED");
+            else
+                Log.Error($"[LiveVerify] SUITE_FAILED ({failures.Count} failure(s))");
+
+            SceneTree? tree = NGame.Instance?.GetTree();
+            if (tree != null)
+                tree.Quit(0);
+        }
+    }
+
+    private static async Task ContinueActiveRunAsync(NMainMenu menu, List<string> failures)
+    {
+        FieldInfo continueBtnField = AccessTools.Field(typeof(NMainMenu), "_continueButton")
+            ?? throw new MissingFieldException(typeof(NMainMenu).FullName, "_continueButton");
+        MethodInfo onContinueMethod = AccessTools.Method(typeof(NMainMenu), "OnContinueButtonPressed", new[] { typeof(NButton) })
+            ?? throw new MissingMethodException(typeof(NMainMenu).FullName, "OnContinueButtonPressed");
+
+        for (int i = 0; i < 300; i++)
+        {
+            if (!GodotObject.IsInstanceValid(menu))
+            {
+                Fail(failures, "NMainMenu freed before Continue became ready");
+                return;
+            }
+            if (continueBtnField.GetValue(menu) is NButton btn
+                && GodotObject.IsInstanceValid(btn) && btn.Visible && btn.IsEnabled)
+            {
+                await AwaitFrames(menu, 10);
+                Log.Info("[LiveVerify] Continuing active run");
+                onContinueMethod.Invoke(menu, new object[] { btn });
+                return;
+            }
+            await Task.Delay(50);
+        }
+        Fail(failures, "Timed out waiting for Continue button (ensure current_run.save exists)");
+    }
+
+    private static async Task<NMapScreen?> WaitForMapScreenAsync(List<string> failures)
+    {
+        FieldInfo pointDictField = AccessTools.Field(typeof(NMapScreen), "_mapPointDictionary")
+            ?? throw new MissingFieldException(typeof(NMapScreen).FullName, "_mapPointDictionary");
+
+        for (int i = 0; i < 300; i++)
+        {
+            await Task.Delay(100);
+            NMapScreen? ms = NRun.Instance?.GlobalUi?.MapScreen;
+            if (ms != null && GodotObject.IsInstanceValid(ms))
+            {
+                if (pointDictField.GetValue(ms) is Dictionary<MapCoord, NMapPoint> dict && dict.Count > 0)
+                {
+                    bool inTrans = NGame.Instance?.Transition?.InTransition ?? false;
+                    if (!inTrans)
+                    {
+                        await AwaitFrames(ms, 10);
+                        return ms;
+                    }
+                }
+            }
+        }
+        Fail(failures, "Timed out waiting for NMapScreen to populate");
+        return null;
+    }
+
+    private static void ClickCustomToggle(Control toggle)
+    {
+        toggle.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton
+        {
+            ButtonIndex = MouseButton.Left,
+            Pressed = true,
+            GlobalPosition = toggle.GlobalPosition + toggle.Size * 0.5f,
+            Position = toggle.Size * 0.5f,
+        });
+    }
+
+    private static async Task RunFlatMapChecksAsync(NMapScreen screen, List<string> failures)
+    {
+        Log.Info("[LiveVerify] Running FlatMap checks...");
+        FieldInfo pointDictField = AccessTools.Field(typeof(NMapScreen), "_mapPointDictionary")!;
+        FieldInfo mapBgField = AccessTools.Field(typeof(NMapScreen), "_mapBgContainer")!;
+        FieldInfo drawingInputField = AccessTools.Field(typeof(NMapScreen), "_drawingInput")!;
+        FieldInfo markerField = AccessTools.Field(typeof(NMapScreen), "_marker")!;
+        FieldInfo markerTweenField = AccessTools.Field(typeof(NMapMarker), "_tween")!;
+        FieldInfo markerIsEnabledField = AccessTools.Field(typeof(NMapMarker), "_isEnabled")!;
+        MethodInfo onDrawBtn = AccessTools.Method(typeof(NMapScreen), "OnMapDrawingButtonPressed", new[] { typeof(NButton) })!;
+        MethodInfo guiInputMethod = AccessTools.Method(typeof(NMapScreen), "_GuiInput", new[] { typeof(InputEvent) })!;
+
+        if (!screen.IsOpen)
+            screen.Open(isOpenedFromTopBar: true);
+
+        await Task.Delay(600);
+        for (int i = 0; i < 80; i++)
+        {
+            if (!screen.GetChildren().OfType<NActBanner>().Any())
+                break;
+            await Task.Delay(50);
+        }
+        await AwaitFrames(screen, 10);
+
+        NMapDrawings drawings = screen.Drawings;
+        var mapBg = (Control)mapBgField.GetValue(screen)!;
+        Control? flatToggle = screen.FindChild("FlatMapToggle", recursive: true, owned: false) as Control;
+        if (flatToggle == null)
+        {
+            Fail(failures, "FlatMapToggle not found on NMapScreen");
+            return;
+        }
+
+        // Ensure Flat mode is active (click toggle if user cfg had flat=false).
+        if (drawings.Scale == Vector2.One || mapBg.Visible)
+        {
+            ClickCustomToggle(flatToggle);
+            await AwaitFrames(screen, 6);
+        }
+
+        if (drawings.Scale == Vector2.One || mapBg.Visible)
+        {
+            Fail(failures, $"Flat mode not active after toggle (scale={drawings.Scale}, mapBg.Visible={mapBg.Visible})");
+            return;
+        }
+        if (drawings.PivotOffset != Vector2.Zero)
+            Fail(failures, $"Expected Drawings.PivotOffset == Zero in Flat mode, got {drawings.PivotOffset}");
+
+        // 1A. NMouseModeMapDrawingInput accuracy test
+        drawings.ClearDrawnLinesLocal();
+        await AwaitFrames(screen, 4);
+
+        var dict = (Dictionary<MapCoord, NMapPoint>)pointDictField.GetValue(screen)!;
+        List<NMapPoint> ordered = dict
+            .Where(kv => GodotObject.IsInstanceValid(kv.Value))
+            .OrderBy(kv => kv.Key.row)
+            .ThenBy(kv => kv.Key.col)
+            .Select(kv => kv.Value)
+            .ToList();
+
+        static Vector2 VisualCenter(Control c) => c.GetGlobalTransform() * (c.Size * 0.5f);
+        NMapPoint startNode = ordered.First();
+        NMapPoint bossNode = ordered.Last();
+        NMapPoint row5 = ordered.Where(p => p.Point.coord.row == 5).FirstOrDefault() ?? ordered[ordered.Count / 3];
+        NMapPoint row10 = ordered.Where(p => p.Point.coord.row == 10).LastOrDefault() ?? ordered[(ordered.Count * 2) / 3];
+        Vector2[] waypoints = { VisualCenter(startNode), VisualCenter(row5), VisualCenter(row10), VisualCenter(bossNode) };
+
+        onDrawBtn.Invoke(screen, new object?[] { null });
+        await AwaitFrames(screen, 4);
+        var drawingInput = drawingInputField.GetValue(screen) as NMapDrawingInput;
+        if (drawingInput == null)
+        {
+            Fail(failures, "OnMapDrawingButtonPressed did not create NMouseModeMapDrawingInput");
+        }
+        else
+        {
+            drawingInput._Input(new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = true,
+                GlobalPosition = waypoints[0],
+                Position = waypoints[0],
+            });
+            var sentPts = new List<Vector2> { waypoints[0] };
+            for (int s = 0; s < waypoints.Length - 1; s++)
+            {
+                for (int k = 1; k <= 8; k++)
+                {
+                    Vector2 pt = waypoints[s].Lerp(waypoints[s + 1], k / 8f);
+                    sentPts.Add(pt);
+                    drawingInput._Input(new InputEventMouseMotion { GlobalPosition = pt, Position = pt });
+                }
+            }
+            drawingInput._Input(new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = false,
+                GlobalPosition = waypoints[^1],
+                Position = waypoints[^1],
+            });
+            drawingInput.StopDrawing();
+            await AwaitFrames(screen, 8);
+
+            List<Line2D> lines = GetAllLines(drawings);
+            if (lines.Count != 1)
+            {
+                Fail(failures, $"MouseMode drawing expected 1 Line2D, found {lines.Count}");
+            }
+            else
+            {
+                Transform2D gt = drawings.GetGlobalTransform();
+                float startErr = (gt * (lines[0].Points[0] * 2f)).DistanceTo(waypoints[0]);
+                float endErr = (gt * (lines[0].Points[^1] * 2f)).DistanceTo(waypoints[^1]);
+                float maxPolyErr = MaxPolylineErrorPx(lines[0].Points, 0, gt, sentPts);
+                Log.Info($"[LiveVerify] MouseMode drawing: startErr={startErr:F2}px endErr={endErr:F2}px maxPolyErr={maxPolyErr:F2}px");
+                if (startErr > 2.0f || endErr > 2.0f || maxPolyErr > 2.0f)
+                    Fail(failures, $"MouseMode drawing error > 2px: start={startErr:F2}, end={endErr:F2}, max={maxPolyErr:F2}");
+            }
+            drawings.ClearDrawnLinesLocal();
+            await AwaitFrames(screen, 4);
+        }
+
+        // 1B. NMouseHeldMapDrawingInput right-click draw & middle-click erase accuracy
+        Vector2 center = screen.Size * 0.5f;
+        Vector2 pLeft = center + new Vector2(-180f, -40f);
+        Vector2 pRight = center + new Vector2(180f, -40f);
+        Vector2 pTop = center + new Vector2(0f, -120f);
+        Vector2 pBot = center + new Vector2(0f, 80f);
+
+        guiInputMethod.Invoke(screen, new object[]
+        {
+            new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, GlobalPosition = pLeft, Position = pLeft }
+        });
+        await AwaitFrames(screen, 2);
+        var heldDraw = drawingInputField.GetValue(screen) as NMapDrawingInput;
+        var drawPts = new List<Vector2>();
+        if (heldDraw == null)
+        {
+            Fail(failures, "Right-click did not activate NMouseHeldMapDrawingInput");
+        }
+        else
+        {
+            for (int k = 0; k <= 8; k++)
+            {
+                Vector2 pt = pLeft.Lerp(pRight, k / 8f);
+                drawPts.Add(pt);
+                heldDraw._Input(new InputEventMouseMotion { GlobalPosition = pt, Position = pt });
+            }
+            heldDraw._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, GlobalPosition = pRight, Position = pRight });
+            await AwaitFrames(screen, 6);
+        }
+
+        guiInputMethod.Invoke(screen, new object[]
+        {
+            new InputEventMouseButton { ButtonIndex = MouseButton.Middle, Pressed = true, GlobalPosition = pTop, Position = pTop }
+        });
+        await AwaitFrames(screen, 2);
+        var heldErase = drawingInputField.GetValue(screen) as NMapDrawingInput;
+        var erasePts = new List<Vector2>();
+        if (heldErase == null)
+        {
+            Fail(failures, "Middle-click did not activate NMouseHeldMapDrawingInput");
+        }
+        else
+        {
+            for (int k = 0; k <= 8; k++)
+            {
+                Vector2 pt = pTop.Lerp(pBot, k / 8f);
+                erasePts.Add(pt);
+                heldErase._Input(new InputEventMouseMotion { GlobalPosition = pt, Position = pt });
+            }
+            heldErase._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Middle, Pressed = false, GlobalPosition = pBot, Position = pBot });
+            await AwaitFrames(screen, 8);
+        }
+
+        List<Line2D> heldLines = GetAllLines(drawings);
+        if (heldLines.Count != 2)
+        {
+            Fail(failures, $"Held draw/erase expected 2 Line2Ds, found {heldLines.Count}");
+        }
+        else
+        {
+            Transform2D gt = drawings.GetGlobalTransform();
+            float drawErr = MaxPolylineErrorPx(heldLines[0].Points, 2, gt, drawPts);
+            float eraseErr = MaxPolylineErrorPx(heldLines[1].Points, 2, gt, erasePts);
+            Log.Info($"[LiveVerify] Held draw/erase: drawErr={drawErr:F2}px eraseErr={eraseErr:F2}px");
+            if (drawErr > 2.0f || eraseErr > 2.0f)
+                Fail(failures, $"Held draw/erase error > 2px: draw={drawErr:F2}, erase={eraseErr:F2}");
+        }
+        drawings.ClearDrawnLinesLocal();
+        await AwaitFrames(screen, 4);
+
+        // 1C. Flat <-> Classic toggle round-trip
+        ClickCustomToggle(flatToggle);
+        await AwaitFrames(screen, 6);
+        if (drawings.Scale != Vector2.One || !mapBg.Visible)
+            Fail(failures, $"Classic mode did not restore cleanly (scale={drawings.Scale}, mapBg.Visible={mapBg.Visible})");
+
+        ClickCustomToggle(flatToggle);
+        await AwaitFrames(screen, 6);
+        if (drawings.Scale == Vector2.One || mapBg.Visible)
+            Fail(failures, $"Flat mode did not re-apply cleanly (scale={drawings.Scale}, mapBg.Visible={mapBg.Visible})");
+
+        // 1D. NMapMarker.HideMapPoint must not pop from 1.0x
+        if (markerField.GetValue(screen) is NMapMarker marker && GodotObject.IsInstanceValid(marker))
+        {
+            bool wasVisible = marker.Visible;
+            Vector2 origScale = marker.Scale;
+            bool origEnabled = (bool)markerIsEnabledField.GetValue(marker)!;
+            if (markerTweenField.GetValue(marker) is Tween oldT && GodotObject.IsInstanceValid(oldT))
+                oldT.Kill();
+
+            markerIsEnabledField.SetValue(marker, true);
+            marker.Visible = true;
+            marker.Scale = new Vector2(0.55f, 0.55f);
+            marker.HideMapPoint();
+            await AwaitFrames(screen, 2);
+            if (marker.Scale.X > 0.56f || marker.Scale.Y > 0.56f)
+                Fail(failures, $"NMapMarker.HideMapPoint popped scale to {marker.Scale} instead of shrinking from 0.55");
+            else
+                Log.Info($"[LiveVerify] NMapMarker.HideMapPoint scale after 2 frames: {marker.Scale} (OK)");
+
+            if (markerTweenField.GetValue(marker) is Tween curT && GodotObject.IsInstanceValid(curT))
+                curT.Kill();
+            markerIsEnabledField.SetValue(marker, origEnabled);
+            marker.Scale = origScale;
+            marker.Visible = wasVisible;
+        }
+        else
+        {
+            Fail(failures, "NMapMarker not found on NMapScreen");
+        }
+
+        // 1E. Close map cleanly
+        screen.Close();
+        await AwaitFrames(screen, 8);
+        if (screen.IsOpen)
+            Fail(failures, "NMapScreen did not close cleanly");
+    }
+
+    private static async Task RunDeckViewChecksAsync(Node contextNode, List<string> failures)
+    {
+        Log.Info("[LiveVerify] Running DeckView checks...");
+        NTopBarDeckButton? deckBtn = NRun.Instance?.GlobalUi?.TopBar?.Deck;
+        if (deckBtn == null)
+        {
+            Fail(failures, "TopBar.Deck not found");
+            return;
+        }
+
+        FieldInfo btnPlayerField = AccessTools.Field(typeof(NTopBarDeckButton), "_player")!;
+        var player = btnPlayerField.GetValue(deckBtn) as Player;
+        if (player == null)
+        {
+            Fail(failures, "TopBar.Deck._player is null");
+            return;
+        }
+
+        NDeckViewScreen.ShowScreen(player);
+        await AwaitFrames(contextNode, 14);
+
+        if (NCapstoneContainer.Instance?.CurrentCapstoneScreen is not NDeckViewScreen deckScreen || !GodotObject.IsInstanceValid(deckScreen))
+        {
+            Fail(failures, "NDeckViewScreen did not open");
+            return;
+        }
+
+        Control? miniToggle = deckScreen.GetNodeOrNull<Control>("MiniCardsToggle");
+        if (miniToggle == null || !miniToggle.IsVisibleInTree())
+        {
+            Fail(failures, "MiniCardsToggle missing or not visible on NDeckViewScreen");
+            NCapstoneContainer.Instance?.Close();
+            await AwaitFrames(contextNode, 6);
+            return;
+        }
+
+        FieldInfo viewGridField = AccessTools.Field(typeof(NCardsViewScreen), "_grid")!;
+        FieldInfo cardSizeField = AccessTools.Field(typeof(NCardGrid), "_cardSize")!;
+        FieldInfo cardRowsField = AccessTools.Field(typeof(NCardGrid), "_cardRows")!;
+        var grid = (NCardGrid)viewGridField.GetValue(deckScreen)!;
+
+        NGridCardHolder? FirstVisibleHolder()
+        {
+            if (cardRowsField.GetValue(grid) is not List<List<NGridCardHolder>> rows) return null;
+            return rows.SelectMany(r => r).FirstOrDefault(h => GodotObject.IsInstanceValid(h) && h.Visible);
+        }
+
+        // Ensure Mini mode is ON before measuring shrunk state.
+        NGridCardHolder? first = FirstVisibleHolder();
+        if (first == null)
+        {
+            Fail(failures, "No visible card holders in NDeckViewScreen");
+        }
+        else
+        {
+            if (first.SmallScale.X >= 0.7f)
+            {
+                ClickCustomToggle(miniToggle);
+                await AwaitFrames(contextNode, 14);
+                first = FirstVisibleHolder();
+            }
+
+            Vector2 miniCardSize = (Vector2)cardSizeField.GetValue(grid)!;
+            if (first == null || first.SmallScale.X >= 0.7f || first.Scale.X >= 0.7f)
+            {
+                Fail(failures, $"Expected shrunk SmallScale/Scale < 0.7 in mini mode, got SmallScale={first?.SmallScale} Scale={first?.Scale}");
+            }
+            else
+            {
+                Log.Info($"[LiveVerify] DeckView mini active: SmallScale={first.SmallScale}, Scale={first.Scale}, cardSize={miniCardSize}");
+            }
+
+            // Sort buttons + badges check
+            string[] sorterFields = { "_obtainedSorter", "_typeSorter", "_costSorter", "_alphabetSorter" };
+            NCardViewSortButton? costBtn = null;
+            NCardViewSortButton? alphaBtn = null;
+            foreach (string sf in sorterFields)
+            {
+                var btn = AccessTools.Field(typeof(NDeckViewScreen), sf)!.GetValue(deckScreen) as NCardViewSortButton;
+                if (btn == null || btn.GetNodeOrNull("DeckViewSortBadge") == null)
+                    Fail(failures, $"Sort button {sf} missing DeckViewSortBadge");
+                if (sf == "_costSorter") costBtn = btn;
+                if (sf == "_alphabetSorter") alphaBtn = btn;
+            }
+
+            MethodInfo onPress = AccessTools.Method(typeof(NClickableControl), "OnPressHandler")!;
+            MethodInfo onRelease = AccessTools.Method(typeof(NClickableControl), "OnReleaseHandler")!;
+            if (costBtn != null)
+            {
+                onPress.Invoke(costBtn, null);
+                onRelease.Invoke(costBtn, null);
+                await AwaitFrames(contextNode, 10);
+            }
+            if (alphaBtn != null)
+            {
+                onPress.Invoke(alphaBtn, null);
+                onRelease.Invoke(alphaBtn, null);
+                await AwaitFrames(contextNode, 10);
+            }
+            if (FirstVisibleHolder() == null)
+                Fail(failures, "DeckView grid empty after clicking sort buttons");
+
+            // Optional pointer hover check when OS allows mouse warping
+            Viewport? vp = grid.GetViewport();
+            NGridCardHolder? hoverCandidate = FirstVisibleHolder();
+            if (vp != null && hoverCandidate != null)
+            {
+                Vector2 targetPt = hoverCandidate.GetGlobalTransformWithCanvas() * (hoverCandidate.Size * 0.5f);
+                vp.WarpMouse(targetPt);
+                await AwaitFrames(contextNode, 4);
+                if (vp.GetMousePosition().DistanceTo(targetPt) < 12f)
+                {
+                    if (hoverCandidate.Scale.X < 0.9f)
+                        Fail(failures, $"Mini-card did not pop up to HoverScale on pointer hover (scale={hoverCandidate.Scale})");
+                    vp.WarpMouse(new Vector2(4f, 4f));
+                    await AwaitFrames(contextNode, 4);
+                    if (hoverCandidate.Scale.X >= 0.7f)
+                        Fail(failures, $"Mini-card stayed enlarged after pointer left (scale={hoverCandidate.Scale})");
+                    Log.Info("[LiveVerify] DeckView GridHoverGate hover/unhover verified");
+                }
+                else
+                {
+                    Log.Info("[LiveVerify] SKIP GridHoverGate WarpMouse check (compositor ignored WarpMouse)");
+                }
+            }
+
+            // Toggle Mini-cards OFF -> large, then back ON -> mini
+            ClickCustomToggle(miniToggle);
+            await AwaitFrames(contextNode, 14);
+            Vector2 largeCardSize = (Vector2)cardSizeField.GetValue(grid)!;
+            NGridCardHolder? largeHolder = FirstVisibleHolder();
+            if (largeCardSize.X <= miniCardSize.X * 1.4f || largeHolder == null || largeHolder.SmallScale.X < 0.75f)
+                Fail(failures, $"Toggle Mini-cards OFF failed: largeCardSize={largeCardSize}, SmallScale={largeHolder?.SmallScale}");
+
+            ClickCustomToggle(miniToggle);
+            await AwaitFrames(contextNode, 14);
+            Vector2 restoredCardSize = (Vector2)cardSizeField.GetValue(grid)!;
+            NGridCardHolder? miniAgain = FirstVisibleHolder();
+            if (!Mathf.IsEqualApprox(restoredCardSize.X, miniCardSize.X) || miniAgain == null || miniAgain.SmallScale.X >= 0.7f)
+                Fail(failures, $"Toggle Mini-cards back ON failed: restoredCardSize={restoredCardSize}, SmallScale={miniAgain?.SmallScale}");
+        }
+
+        NCapstoneContainer.Instance?.Close();
+        await AwaitFrames(contextNode, 8);
+        if (NCapstoneContainer.Instance?.CurrentCapstoneScreen != null)
+            Fail(failures, "DeckView did not close cleanly");
+    }
+
+    private static async Task RunSettingsChecksAsync(Node contextNode, List<string> failures)
+    {
+        Log.Info("[LiveVerify] Running Settings -> General checks (DeckView + PlayFast)...");
+        NGlobalUi? globalUi = NRun.Instance?.GlobalUi;
+        NTopBarPauseButton? pauseBtn = globalUi?.TopBar?.Pause;
+        if (globalUi == null || pauseBtn == null)
+        {
+            Fail(failures, "GlobalUi or TopBar.Pause not found");
+            return;
+        }
+
+        FieldInfo pauseRunStateField = AccessTools.Field(typeof(NTopBarPauseButton), "_runState")!;
+        var runState = pauseRunStateField.GetValue(pauseBtn) as IRunState;
+        if (runState == null)
+        {
+            Fail(failures, "TopBar.Pause._runState is null");
+            return;
+        }
+
+        var pauseMenu = (NPauseMenu)globalUi.SubmenuStack.ShowScreen(CapstoneSubmenuType.PauseMenu);
+        pauseMenu.Initialize(runState);
+        await AwaitFrames(contextNode, 4);
+
+        var settingsScreen = globalUi.SubmenuStack.Stack.PushSubmenuType<NSettingsScreen>();
+        await AwaitFrames(contextNode, 10);
+
+        NSettingsPanel? generalPanel = settingsScreen.GetNodeOrNull<NSettingsPanel>("%GeneralSettings");
+        VBoxContainer? content = generalPanel?.Content;
+        if (content == null)
+        {
+            Fail(failures, "Settings %GeneralSettings.Content not found");
+        }
+        else
+        {
+            string[] expectedRows =
+            {
+                "DeckViewEnhancedSelection",
+                "DeckViewEnhancedSort",
+                "PlayFastCombat",
+                "PlayFastGameOver",
+                "PlayFastRooms",
+            };
+            foreach (string rowName in expectedRows)
+            {
+                Control? row = content.GetNodeOrNull<Control>(rowName);
+                if (row == null || !row.Visible)
+                    Fail(failures, $"Settings row missing or hidden: {rowName}");
+            }
+            Log.Info("[LiveVerify] Verified all 5 DeckView + PlayFast Settings -> General rows");
+        }
+
+        NCapstoneContainer.Instance?.Close();
+        await AwaitFrames(contextNode, 8);
+    }
+
+    private static List<Line2D> GetAllLines(NMapDrawings drawings)
+    {
+        var lines = new List<Line2D>();
+        foreach (Node child in drawings.GetChildren())
+        {
+            SubViewport? vp = child.GetNodeOrNull<SubViewport>("DrawViewport");
+            if (vp == null) continue;
+            lines.AddRange(vp.GetChildren().OfType<Line2D>());
+        }
+        return lines;
+    }
+
+    private static float MaxPolylineErrorPx(Vector2[] linePoints, int startIndex, Transform2D gt, IReadOnlyList<Vector2> targetPts)
+    {
+        float maxDist = 0f;
+        for (int i = startIndex; i < linePoints.Length; i++)
+        {
+            Vector2 screenPt = gt * (linePoints[i] * 2f);
+            float best = float.PositiveInfinity;
+            for (int j = 0; j < targetPts.Count - 1; j++)
+            {
+                Vector2 closest = Geometry2D.GetClosestPointToSegment(screenPt, targetPts[j], targetPts[j + 1]);
+                float d = screenPt.DistanceTo(closest);
+                if (d < best) best = d;
+            }
+            if (best > maxDist) maxDist = best;
+        }
+        return maxDist;
+    }
+}
+
+[HarmonyPatch(typeof(NMainMenu), "_Ready")]
+internal static class LiveVerify_MainMenu_Patch
+{
+    private static void Postfix(NMainMenu __instance) => LiveVerifyMod.OnMainMenuReady(__instance);
+}
