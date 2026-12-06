@@ -39,13 +39,13 @@ def find_game_dir(override: str | None) -> Path:
     raise SystemExit(f"Could not locate SlayTheSpire2 in {[str(c) for c in candidates]}")
 
 
-def find_save_and_settings() -> tuple[Path | None, Path | None]:
+def find_saves_dir_and_settings() -> tuple[Path | None, Path | None]:
     steam_dir = Path.home() / ".local/share/SlayTheSpire2/steam"
     if not steam_dir.is_dir():
         return None, None
-    saves = sorted(steam_dir.glob("*/modded/profile1/saves/current_run.save"))
+    saves = sorted(steam_dir.glob("*/modded/profile1/saves"))
     if not saves:
-        saves = sorted(steam_dir.glob("*/profile1/saves/current_run.save"))
+        saves = sorted(steam_dir.glob("*/profile1/saves"))
     settings = sorted(steam_dir.glob("*/settings.save"))
     return (saves[0] if saves else None, settings[0] if settings else None)
 
@@ -54,6 +54,12 @@ def sha256_file(path: Path | None) -> str | None:
     if path is None or not path.is_file():
         return None
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def dir_entries(path: Path | None) -> set[str] | None:
+    if path is None or not path.is_dir():
+        return None
+    return {p.name for p in path.iterdir()}
 
 
 def strip_liveverify_from_settings(settings_path: Path | None) -> None:
@@ -97,13 +103,20 @@ def main() -> int:
     mods_root = game_dir / "mods"
     user_dir = Path.home() / ".local/share/SlayTheSpire2"
     godot_log = user_dir / "logs/godot.log"
-    save_path, settings_path = find_save_and_settings()
+    saves_dir, settings_path = find_saves_dir_and_settings()
 
-    if save_path is None:
-        print("No active current_run.save found; LiveVerify needs a resumable run.", file=sys.stderr)
-        return 2
+    tracked_files = (
+        ("current_run.save", saves_dir / "current_run.save" if saves_dir else None),
+        ("progress.save", saves_dir / "progress.save" if saves_dir else None),
+        ("prefs.save", saves_dir / "prefs.save" if saves_dir else None),
+    )
+    file_hashes_before = {name: sha256_file(path) for name, path in tracked_files}
+    tracked_dirs = (
+        ("history", saves_dir / "history" if saves_dir else None),
+        ("runitback", saves_dir / "runitback" if saves_dir else None),
+    )
+    dir_entries_before = {name: dir_entries(path) for name, path in tracked_dirs}
 
-    save_hash_before = sha256_file(save_path)
     cfg_backups: dict[Path, bytes | None] = {}
     for mod_id in MOD_IDS:
         cfg = user_dir / f"{mod_id}.cfg"
@@ -133,7 +146,13 @@ def main() -> int:
     liveverify_dest = mods_root / "liveverify"
     temp_mod_dirs: list[Path] = []
     proc: subprocess.Popen[bytes] | None = None
-    log_offset = godot_log.stat().st_size if godot_log.is_file() else 0
+    if godot_log.is_file():
+        old_bytes = godot_log.read_bytes()
+        log_offset = len(old_bytes)
+        log_prefix_before = old_bytes[:256]
+    else:
+        log_offset = 0
+        log_prefix_before = b""
 
     try:
         # Install temporary liveverify harness
@@ -202,12 +221,12 @@ def main() -> int:
         # Remove liveverify residue from settings.save if STS2 recorded it
         strip_liveverify_from_settings(settings_path)
 
-    # Read log delta (or full log if rotated)
+    # Read log delta (or full log if rotated/replaced on startup)
     if not godot_log.is_file():
         print(f"ERROR: godot.log missing at {godot_log}", file=sys.stderr)
         return 1
     log_bytes = godot_log.read_bytes()
-    if len(log_bytes) >= log_offset:
+    if log_offset > 0 and len(log_bytes) >= log_offset and log_bytes[:len(log_prefix_before)] == log_prefix_before:
         log_bytes = log_bytes[log_offset:]
     log_text = log_bytes.decode("utf-8", errors="replace")
 
@@ -235,9 +254,15 @@ def main() -> int:
         if not args.use_built and STALE_LOCAL_MSG in line:
             failures.append(f"Stale local mod shadowing Workshop: {line.strip()}")
 
-    save_hash_after = sha256_file(save_path)
-    if save_hash_before != save_hash_after:
-        failures.append(f"current_run.save modified during test ({save_path})")
+    for name, path in tracked_files:
+        after = sha256_file(path)
+        if file_hashes_before[name] != after:
+            failures.append(f"{name} modified during test ({path})")
+
+    for name, path in tracked_dirs:
+        after_entries = dir_entries(path)
+        if dir_entries_before[name] != after_entries:
+            failures.append(f"{name}/ modified during test ({path})")
 
     # Verify manifest versions match repo when testing Workshop/installed builds
     if not args.use_built:

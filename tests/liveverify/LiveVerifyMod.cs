@@ -10,6 +10,9 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
@@ -22,7 +25,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Nodes.TopBar;
+using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Unlocks;
 
 namespace LiveVerify;
 
@@ -65,7 +72,7 @@ public static class LiveVerifyMod
         var failures = new List<string>();
         try
         {
-            await ContinueActiveRunAsync(menu, failures);
+            await StartEphemeralRunAsync(menu, failures);
             NMapScreen? mapScreen = await WaitForMapScreenAsync(failures);
             if (mapScreen != null)
             {
@@ -91,31 +98,39 @@ public static class LiveVerifyMod
         }
     }
 
-    private static async Task ContinueActiveRunAsync(NMainMenu menu, List<string> failures)
+    private static async Task StartEphemeralRunAsync(NMainMenu menu, List<string> failures)
     {
-        FieldInfo continueBtnField = AccessTools.Field(typeof(NMainMenu), "_continueButton")
-            ?? throw new MissingFieldException(typeof(NMainMenu).FullName, "_continueButton");
-        MethodInfo onContinueMethod = AccessTools.Method(typeof(NMainMenu), "OnContinueButtonPressed", new[] { typeof(NButton) })
-            ?? throw new MissingMethodException(typeof(NMainMenu).FullName, "OnContinueButtonPressed");
-
-        for (int i = 0; i < 300; i++)
-        {
-            if (!GodotObject.IsInstanceValid(menu))
-            {
-                Fail(failures, "NMainMenu freed before Continue became ready");
-                return;
-            }
-            if (continueBtnField.GetValue(menu) is NButton btn
-                && GodotObject.IsInstanceValid(btn) && btn.Visible && btn.IsEnabled)
-            {
-                await AwaitFrames(menu, 10);
-                Log.Info("[LiveVerify] Continuing active run");
-                onContinueMethod.Invoke(menu, new object[] { btn });
-                return;
-            }
+        for (int i = 0; i < 100 && (NGame.Instance?.Transition?.InTransition ?? false); i++)
             await Task.Delay(50);
+
+        if (!GodotObject.IsInstanceValid(menu))
+        {
+            Fail(failures, "NMainMenu freed before starting ephemeral run");
+            return;
         }
-        Fail(failures, "Timed out waiting for Continue button (ensure current_run.save exists)");
+
+        await AwaitFrames(menu, 10);
+
+        NGame? game = NGame.Instance;
+        if (game == null || !GodotObject.IsInstanceValid(game))
+        {
+            Fail(failures, "NGame.Instance is null on main menu");
+            return;
+        }
+
+        var rng = new Rng(1UL, "liveverify_acts");
+        List<ActModel> acts = ActModel.GetRandomList(rng, UnlockState.all, isMultiplayer: true).ToList();
+        Player player = Player.CreateForNewRun<Ironclad>(UnlockState.all, (ulong)NetSingleplayerGameService.defaultNetId);
+        Log.Info("[LiveVerify] Starting ephemeral non-saving singleplayer run (shouldSave: false)");
+        await game.StartNewSingleplayerRun(
+            player,
+            shouldSave: false,
+            acts,
+            Array.Empty<ModifierModel>(),
+            "LIVEVERIFY1",
+            GameMode.Standard,
+            isCustomGame: false,
+            ascensionLevel: 0);
     }
 
     private static async Task<NMapScreen?> WaitForMapScreenAsync(List<string> failures)
@@ -502,14 +517,22 @@ public static class LiveVerifyMod
             NGridCardHolder? hoverCandidate = FirstVisibleHolder();
             if (vp != null && hoverCandidate != null)
             {
-                Vector2 targetPt = hoverCandidate.GetGlobalTransformWithCanvas() * (hoverCandidate.Size * 0.5f);
+                NClickableControl? hb = hoverCandidate.Hitbox;
+                Vector2 targetPt = hb != null
+                    ? hb.GetGlobalTransformWithCanvas() * (hb.Size * 0.5f)
+                    : hoverCandidate.GetGlobalTransformWithCanvas() * (hoverCandidate.Size * 0.5f);
                 vp.WarpMouse(targetPt);
+                vp.PushInput(new InputEventMouseMotion { Position = targetPt, GlobalPosition = targetPt });
                 await AwaitFrames(contextNode, 4);
-                if (vp.GetMousePosition().DistanceTo(targetPt) < 12f)
+                Control? guiHovered = vp.GuiGetHoveredControl();
+                if (vp.GetMousePosition().DistanceTo(targetPt) < 12f
+                    && guiHovered != null && (guiHovered == grid || grid.IsAncestorOf(guiHovered)))
                 {
                     if (hoverCandidate.Scale.X < 0.9f)
                         Fail(failures, $"Mini-card did not pop up to HoverScale on pointer hover (scale={hoverCandidate.Scale})");
-                    vp.WarpMouse(new Vector2(4f, 4f));
+                    var awayPt = new Vector2(4f, 4f);
+                    vp.WarpMouse(awayPt);
+                    vp.PushInput(new InputEventMouseMotion { Position = awayPt, GlobalPosition = awayPt });
                     await AwaitFrames(contextNode, 4);
                     if (hoverCandidate.Scale.X >= 0.7f)
                         Fail(failures, $"Mini-card stayed enlarged after pointer left (scale={hoverCandidate.Scale})");
@@ -517,7 +540,7 @@ public static class LiveVerifyMod
                 }
                 else
                 {
-                    Log.Info("[LiveVerify] SKIP GridHoverGate WarpMouse check (compositor ignored WarpMouse)");
+                    Log.Info($"[LiveVerify] SKIP GridHoverGate pointer check (winFocus={vp.GetWindow()?.HasFocus()}, guiHovered={guiHovered?.Name}, mouseDist={vp.GetMousePosition().DistanceTo(targetPt):F1})");
                 }
             }
 
@@ -633,4 +656,26 @@ public static class LiveVerifyMod
 internal static class LiveVerify_MainMenu_Patch
 {
     private static void Postfix(NMainMenu __instance) => LiveVerifyMod.OnMainMenuReady(__instance);
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveRun), new[] { typeof(AbstractRoom), typeof(bool) })]
+internal static class LiveVerify_SaveRun_Patch
+{
+    private static bool Prefix(ref Task __result)
+    {
+        __result = Task.CompletedTask;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveProgressFile))]
+internal static class LiveVerify_SaveProgressFile_Patch
+{
+    private static bool Prefix() => false;
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SavePrefsFile))]
+internal static class LiveVerify_SavePrefsFile_Patch
+{
+    private static bool Prefix() => false;
 }
