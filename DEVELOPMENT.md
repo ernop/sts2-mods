@@ -100,10 +100,14 @@ pwsh ./scripts/package.ps1
   in `Screens.Map` / `Cards`, `NGridCardHolder` non-override invariants, exact PlayFast
   `WaitRules` IL call counts, and Training Mode RNG/queue & `GeneratedGuideData.cs` invariants in ~4s.
 - Post-release live in-game verification (`python3 scripts/verify-live.py`, using dev-only
-  `tests/liveverify/`): launches STS2 cleanly (preserving `.cfg` and `current_run.save`),
-  exercises live drawing accuracy (`< 2px`), Flat/Classic toggling, DeckView sizing/toggling/sorting,
-  and Settings injection, then cleans up and checks `godot.log` for zero `DISABLED`, version-mismatch,
-  or Workshop-shadowing errors.
+  `tests/liveverify/` and reusable `LiveVerifyContext`): launches STS2 cleanly (preserving `.cfg`
+  and `current_run.save`), exercises live drawing accuracy (`< 2px`), Flat/Classic toggling,
+  DeckView sizing/toggling/sorting, Settings injection, and Training Mode UI flows
+  (`NStagingScreen` / `NWhatIfPanel` `IOverlayScreen` focus, scene-tree `CanvasLayer` occlusion
+  checks via `AssertNotOccludedAt`, `RelicCmd`/`CardPileCmd` execution inside sandbox, map hover
+  positioning, and normalized `SerializableRun` save invariance), then cleans up and checks
+  `godot.log` for zero `DISABLED`, version-mismatch, or Workshop-shadowing errors. Pass
+  `--screenshots <dir>` to capture UI screenshots during a run.
 - Launch with `--nomods` for a vanilla A/B comparison. See `PUBLISHING.md` for releases.
 
 ## Source organization

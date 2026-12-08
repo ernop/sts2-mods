@@ -1,22 +1,23 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
-using HarmonyLib;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rewards;
-using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
 using TrainMode.Guides;
@@ -24,9 +25,14 @@ using TrainMode.Sandbox;
 
 namespace TrainMode.WhatIf;
 
-internal static class WhatIfUiHelper
+/// <summary>
+/// Listens to STS2's native ActiveScreenContext.Instance.Updated event rather than patching
+/// individual screen _Ready methods, showing a single reusable "Simulate Fight..." launcher
+/// inside NGlobalUi whenever a supported singleplayer decision screen is active.
+/// </summary>
+internal static class WhatIfHost
 {
-    private const string ButtonMeta = "trainmode_whatif_btn";
+    private const string ButtonName = "TrainModeWhatIfButton";
 
     private static readonly FieldInfo CardRewardOptionsField =
         Reflect.Field(typeof(NCardRewardSelectionScreen), "_options");
@@ -34,30 +40,92 @@ internal static class WhatIfUiHelper
     private static readonly FieldInfo RewardsSetField =
         Reflect.Field(typeof(NRewardsScreen), "_rewardsSet");
 
-    private static readonly FieldInfo EventModelField =
-        Reflect.Field(typeof(NEventRoom), "_event");
-
     private static readonly ConditionalWeakTable<object, AltSeedSession> Sessions = new();
 
-    internal static void AttachButton(Control host, string buttonName, Func<WhatIfDecisionSession?> sessionFactory)
+    private static bool _initialized;
+    private static Button? _button;
+    private static IScreenContext? _currentTarget;
+
+    internal static void Initialize()
+    {
+        if (_initialized) return;
+        _initialized = true;
+
+        ActiveScreenContext.Instance.Updated += OnActiveScreenChanged;
+        TrainModeConfig.Changed += OnActiveScreenChanged;
+        ModRuntime.Disabled += Cleanup;
+    }
+
+    internal static void Cleanup()
+    {
+        _currentTarget = null;
+        if (NWhatIfPanel.ActivePanel != null && GodotObject.IsInstanceValid(NWhatIfPanel.ActivePanel))
+            NOverlayStack.Instance?.Remove(NWhatIfPanel.ActivePanel);
+        if (_button != null && GodotObject.IsInstanceValid(_button))
+        {
+            _button.GetParent()?.RemoveChild(_button);
+            _button.QueueFree();
+        }
+        _button = null;
+    }
+
+    internal static void OnActiveScreenChanged()
     {
         if (!ModRuntime.Enabled || !TrainModeConfig.WhatIfSimEnabled || SandboxSession.IsInSandbox)
+        {
+            HideButton();
+            return;
+        }
+
+        RunManager? rm = RunManager.Instance;
+        NRun? nRun = NRun.Instance;
+        RunState? state = rm?.DebugOnlyGetState();
+        if (rm == null || nRun == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+        {
+            HideButton();
+            return;
+        }
+
+        IScreenContext? current = ActiveScreenContext.Instance.GetCurrentScreen();
+        if (!IsSupportedDecisionScreen(current))
+        {
+            HideButton();
+            return;
+        }
+
+        _currentTarget = current;
+        EnsureButtonMounted(nRun.GlobalUi);
+        if (_button != null && GodotObject.IsInstanceValid(_button))
+        {
+            _button.Visible = true;
+            _button.MoveToFront();
+        }
+    }
+
+    private static bool IsSupportedDecisionScreen(IScreenContext? screen) =>
+        screen is NCardRewardSelectionScreen or NRewardsScreen or NMerchantInventory or NRestSiteRoom or NEventRoom;
+
+    private static void HideButton()
+    {
+        _currentTarget = null;
+        if (_button != null && GodotObject.IsInstanceValid(_button))
+            _button.Visible = false;
+    }
+
+    private static void EnsureButtonMounted(NGlobalUi globalUi)
+    {
+        if (_button != null && GodotObject.IsInstanceValid(_button) && _button.GetParent() == globalUi)
             return;
 
-        if (!RunManager.Instance.IsSingleplayerOrFakeMultiplayer)
-            return;
-
-        RunState? state = RunManager.Instance.DebugOnlyGetState();
-        if (state == null || state.Players.Count != 1)
-            return;
-
-        if (host.HasMeta(ButtonMeta))
-            return;
-        host.SetMeta(ButtonMeta, true);
+        if (_button != null && GodotObject.IsInstanceValid(_button))
+        {
+            _button.GetParent()?.RemoveChild(_button);
+            _button.QueueFree();
+        }
 
         var btn = new Button
         {
-            Name = buttonName,
+            Name = ButtonName,
             Text = "Simulate Fight...",
             CustomMinimumSize = new Vector2(170f, 38f),
             AnchorLeft = 1f,
@@ -69,18 +137,35 @@ internal static class WhatIfUiHelper
             OffsetTop = 104f,
             OffsetBottom = 142f,
             ZIndex = 50,
+            Visible = false,
         };
         btn.AddThemeColorOverride("font_color", new Color(0.98f, 0.88f, 0.56f));
-        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnSimulateButtonPressed));
+        globalUi.AddChild(btn);
+        _button = btn;
+    }
+
+    private static void OnSimulateButtonPressed()
+    {
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _currentTarget == null)
+            return;
+
+        RunState? liveState = RunManager.Instance.DebugOnlyGetState();
+        if (liveState == null)
+            return;
+
+        WhatIfDecisionSession? session = _currentTarget switch
         {
-            if (!ModRuntime.Enabled || SandboxSession.IsInSandbox) return;
-            RunState? liveState = RunManager.Instance.DebugOnlyGetState();
-            if (liveState == null) return;
-            WhatIfDecisionSession? session = sessionFactory();
-            if (session != null)
-                NWhatIfPanel.OpenForSession(session, liveState);
-        }));
-        host.AddChild(btn);
+            NCardRewardSelectionScreen cr => BuildForCardReward(cr),
+            NRewardsScreen rs => BuildForRewardsScreen(rs),
+            NMerchantInventory mi => BuildForMerchant(mi),
+            NRestSiteRoom rr => BuildForRestSite(rr),
+            NEventRoom er => BuildForEventRoom(er),
+            _ => null,
+        };
+
+        if (session != null)
+            NWhatIfPanel.OpenForSession(session, liveState);
     }
 
     internal static WhatIfDecisionSession? BuildForCardReward(NCardRewardSelectionScreen screen)
@@ -270,7 +355,9 @@ internal static class WhatIfUiHelper
         Player? me = state != null ? LocalContext.GetMe(state) : null;
         if (state == null || me == null) return null;
 
-        EventModel? ev = EventModelField.GetValue(screen) as EventModel;
+        EventModel? ev = RunManager.Instance.EventSynchronizer.Events.Count > 0
+            ? RunManager.Instance.EventSynchronizer.GetLocalEvent()
+            : null;
         string evTitle = ev != null ? GuideResolver.SafeLocText(ev.Title, ev.Id.Entry) : "Event";
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
@@ -279,80 +366,5 @@ internal static class WhatIfUiHelper
             altSeeds,
             new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Baseline") },
             me.Creature.CurrentHp);
-    }
-}
-
-[HarmonyPatch(typeof(NCardRewardSelectionScreen), "_Ready")]
-internal static class NCardRewardSelectionScreen_WhatIfPatch
-{
-    private static void Postfix(NCardRewardSelectionScreen __instance)
-    {
-        if (!ModRuntime.Enabled) return;
-        try
-        {
-            WhatIfUiHelper.AttachButton(__instance, "TrainModeCardRewardWhatIf",
-                () => WhatIfUiHelper.BuildForCardReward(__instance));
-        }
-        catch (Exception ex) { ModRuntime.Disable(nameof(NCardRewardSelectionScreen_WhatIfPatch), ex); }
-    }
-}
-
-[HarmonyPatch(typeof(NRewardsScreen), "_Ready")]
-internal static class NRewardsScreen_WhatIfPatch
-{
-    private static void Postfix(NRewardsScreen __instance)
-    {
-        if (!ModRuntime.Enabled) return;
-        try
-        {
-            WhatIfUiHelper.AttachButton(__instance, "TrainModeRewardsWhatIf",
-                () => WhatIfUiHelper.BuildForRewardsScreen(__instance));
-        }
-        catch (Exception ex) { ModRuntime.Disable(nameof(NRewardsScreen_WhatIfPatch), ex); }
-    }
-}
-
-[HarmonyPatch(typeof(NMerchantInventory), "_Ready")]
-internal static class NMerchantInventory_WhatIfPatch
-{
-    private static void Postfix(NMerchantInventory __instance)
-    {
-        if (!ModRuntime.Enabled) return;
-        try
-        {
-            WhatIfUiHelper.AttachButton(__instance, "TrainModeShopWhatIf",
-                () => WhatIfUiHelper.BuildForMerchant(__instance));
-        }
-        catch (Exception ex) { ModRuntime.Disable(nameof(NMerchantInventory_WhatIfPatch), ex); }
-    }
-}
-
-[HarmonyPatch(typeof(NRestSiteRoom), "_Ready")]
-internal static class NRestSiteRoom_WhatIfPatch
-{
-    private static void Postfix(NRestSiteRoom __instance)
-    {
-        if (!ModRuntime.Enabled) return;
-        try
-        {
-            WhatIfUiHelper.AttachButton(__instance, "TrainModeRestWhatIf",
-                () => WhatIfUiHelper.BuildForRestSite(__instance));
-        }
-        catch (Exception ex) { ModRuntime.Disable(nameof(NRestSiteRoom_WhatIfPatch), ex); }
-    }
-}
-
-[HarmonyPatch(typeof(NEventRoom), "_Ready")]
-internal static class NEventRoom_WhatIfPatch
-{
-    private static void Postfix(NEventRoom __instance)
-    {
-        if (!ModRuntime.Enabled) return;
-        try
-        {
-            WhatIfUiHelper.AttachButton(__instance, "TrainModeEventWhatIf",
-                () => WhatIfUiHelper.BuildForEventRoom(__instance));
-        }
-        catch (Exception ex) { ModRuntime.Disable(nameof(NEventRoom_WhatIfPatch), ex); }
     }
 }

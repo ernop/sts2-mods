@@ -33,9 +33,12 @@ scripts/verify-hooks.sh                                                 # ALL HO
 `RunRngType`/`PlayerRngType`/`RoomSet`/`RelicGrabBag` & `GeneratedGuideData.cs` coverage invariants.
 
 **Invariant rule when mutating vanilla state:** Whenever mutating a vanilla Godot/STS2 node's transform
-(`Scale`, `Position`, `PivotOffset`), visibility, pooling reset, or async wait count, add both:
-1. A static `sts2.dll` consumer/invariant check in `scripts/verify-invariants.ps1`, and
-2. A live assertion in `tests/liveverify/LiveVerifyMod.cs`.
+(`Scale`, `Position`, `PivotOffset`), visibility, pooling reset, or async wait count — or adding a UI
+overlay or sandboxed state swap — add both:
+1. A static `sts2.dll` consumer/invariant/hygiene check in `scripts/verify-invariants.ps1`, and
+2. A live assertion/scenario in `tests/liveverify/` using `LiveVerifyContext` (`AssertNotOccludedAt`, `AssertActiveScreen`, `AssertGameStateUnchanged`, real button clicks).
+
+Prefer STS2's public lifecycle, overlay (`IOverlayScreen`/`NOverlayStack`), screen-context (`ActiveScreenContext`), and `Cmd` APIs over private reflection so mods survive game updates cleanly.
 
 ## Install / clean local `mods/`
 

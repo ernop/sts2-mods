@@ -1,0 +1,429 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace LiveVerify;
+
+/// <summary>
+/// Full UI-driven live verification suite for Training Mode:
+///   1. Runtime check
+///   2. Map Hover Predictor UI positioning, MouseFilter, & probability normalization
+///   3. Native What-If IOverlayScreen + unoccluded sandbox combat + real RelicCmd (Strawberry) + save invariance
+///   4. Real Staging IOverlayScreen -> Practice Fight -> Unoccluded Sandbox -> End Test -> Enter Real
+/// </summary>
+internal static class TrainModeLiveScenario
+{
+    private const BindingFlags AllStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    private const BindingFlags AllInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    internal static async Task RunAsync(LiveVerifyContext ctx, NMapScreen mapScreen, Assembly trainModeAsm)
+    {
+        ctx.LogInfo("TrainingMode 1/4: Runtime enabled check");
+        Type modRuntimeType = trainModeAsm.GetType("TrainMode.ModRuntime")
+            ?? throw new MissingMemberException("TrainMode.ModRuntime");
+        if (!ctx.Assert((bool)modRuntimeType.GetProperty("Enabled", AllStatic)!.GetValue(null)!, "TrainMode.ModRuntime.Enabled is false"))
+            return;
+
+        RunManager? rm = RunManager.Instance;
+        RunState? state = rm?.DebugOnlyGetState();
+        Player? me = state != null ? LocalContext.GetMe(state) : null;
+        if (rm == null || state == null || me == null)
+        {
+            ctx.Fail("RunManager/RunState/Player unavailable during TrainingMode checks");
+            return;
+        }
+
+        string baselineJson = LiveVerifyContext.SnapshotGameStateJson(rm);
+        int baselineDeckCount = PileType.Deck.GetPile(me).Cards.Count;
+        int baselineMaxHp = me.Creature.MaxHp;
+
+        Type sessionType = trainModeAsm.GetType("TrainMode.Sandbox.SandboxSession")!;
+        PropertyInfo isInSandboxProp = sessionType.GetProperty("IsInSandbox", AllStatic)!;
+        bool IsSandbox() => (bool)isInSandboxProp.GetValue(null)!;
+
+        // 2. Map Hover Predictor UI + Distribution check
+        await VerifyMapPredictorUiAsync(ctx, rm, state, mapScreen, trainModeAsm, baselineJson);
+
+        // 3. What-If UI Overlay + Occlusion + Strawberry RelicCmd check
+        await VerifyWhatIfUiAndRelicCmdAsync(
+            ctx, rm, state, me, mapScreen, trainModeAsm,
+            IsSandbox, baselineDeckCount, baselineMaxHp, baselineJson);
+
+        // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
+        await VerifyStagingUiFlowAsync(
+            ctx, rm, state, mapScreen, IsSandbox, baselineJson);
+
+        ctx.LogInfo("TrainingMode checks passed");
+    }
+
+    private static async Task VerifyMapPredictorUiAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state,
+        NMapScreen mapScreen,
+        Assembly trainModeAsm,
+        string baselineJson)
+    {
+        ctx.LogInfo("TrainingMode 2/4: Map hover predictor UI & ex-seed distributions");
+        if (!mapScreen.IsOpen)
+            mapScreen.Open(isOpenedFromTopBar: true);
+        await LiveVerifyContext.AwaitFrames(mapScreen, 6);
+
+        var pointDictField = AccessTools.Field(typeof(NMapScreen), "_mapPointDictionary")!;
+        var dict = (Dictionary<MapCoord, NMapPoint>)pointDictField.GetValue(mapScreen)!;
+
+        NMapPoint? monsterPt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Monster && p.Point.coord.row >= 0);
+        NMapPoint? elitePt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Elite);
+        NMapPoint? unknownPt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Unknown);
+
+        Control? panel = mapScreen.GetNodeOrNull<Control>("TrainModeMapPredictorPanel");
+        if (ctx.Assert(panel != null, "TrainModeMapPredictorPanel missing on NMapScreen"))
+        {
+            ctx.Assert(panel!.MouseFilter == Control.MouseFilterEnum.Ignore,
+                $"Predictor panel MouseFilter expected Ignore, got {panel.MouseFilter}");
+
+            Type predictorType = trainModeAsm.GetType("TrainMode.MapPredictor.MapNodePredictor")!;
+            MethodInfo predictMethod = predictorType.GetMethod("Predict", AllStatic)!;
+            Vector2 vpSize = mapScreen.GetViewportRect().Size;
+
+            foreach (NMapPoint? pt in new[] { monsterPt, elitePt, unknownPt })
+            {
+                if (pt == null) continue;
+                pt.EmitSignal(Control.SignalName.MouseEntered);
+                await LiveVerifyContext.AwaitFrames(mapScreen, 2);
+
+                if (ctx.Assert(panel.Visible, $"Predictor panel did not appear on hover ({pt.Point.PointType})"))
+                {
+                    Rect2 r = panel.GetGlobalRect();
+                    ctx.Assert(r.Position.Y >= 88f && r.End.Y <= vpSize.Y - 80f,
+                        $"Predictor panel Y bounds [{r.Position.Y:F1}, {r.End.Y:F1}] intrude on TopBar or bottom controls (vpY={vpSize.Y:F1})");
+                }
+
+                object pred = predictMethod.Invoke(null, new object[] { state, pt.Point })!;
+                ValidatePredictionDistribution(ctx, pt.Point.PointType, pred);
+
+                pt.EmitSignal(Control.SignalName.MouseExited);
+                await LiveVerifyContext.AwaitFrames(mapScreen, 2);
+                ctx.Assert(!panel.Visible, $"Predictor panel remained visible after MouseExited ({pt.Point.PointType})");
+            }
+        }
+
+        ctx.SaveDebugScreenshot(mapScreen, "map_predictor");
+        mapScreen.Close();
+        await LiveVerifyContext.AwaitFrames(mapScreen, 6);
+        if (panel != null && GodotObject.IsInstanceValid(panel))
+            ctx.Assert(!panel.Visible, "Predictor panel still visible after NMapScreen.Close");
+
+        ctx.AssertGameStateUnchanged(rm, baselineJson, "MapNodePredictor UI hover");
+    }
+
+    private static void ValidatePredictionDistribution(LiveVerifyContext ctx, MapPointType ptType, object pred)
+    {
+        static double SumProb(object list)
+        {
+            double sum = 0.0;
+            PropertyInfo? prop = null;
+            foreach (object item in (IEnumerable)list)
+            {
+                prop ??= item.GetType().GetProperty("Probability", AllInst)!;
+                sum += (double)prop.GetValue(item)!;
+            }
+            return sum;
+        }
+
+        if (ptType == MapPointType.Monster)
+        {
+            object list = pred.GetType().GetProperty("MonsterDistribution", AllInst)!.GetValue(pred)!;
+            int cnt = ((ICollection)list).Count;
+            double sum = SumProb(list);
+            ctx.Assert(cnt > 0 && Math.Abs(sum - 1.0) <= 1e-3, $"MonsterDistribution invalid (count={cnt}, sum={sum:F5})");
+        }
+        else if (ptType == MapPointType.Elite)
+        {
+            object list = pred.GetType().GetProperty("EliteDistribution", AllInst)!.GetValue(pred)!;
+            int cnt = ((ICollection)list).Count;
+            double sum = SumProb(list);
+            ctx.Assert(cnt > 0 && Math.Abs(sum - 1.0) <= 1e-3, $"EliteDistribution invalid (count={cnt}, sum={sum:F5})");
+        }
+        else if (ptType == MapPointType.Unknown)
+        {
+            object? uo = pred.GetType().GetProperty("UnknownRoomOdds", AllInst)!.GetValue(pred);
+            if (ctx.Assert(uo != null, "UnknownRoomOdds was null for Unknown map node"))
+            {
+                double sum =
+                    (double)uo!.GetType().GetProperty("Event", AllInst)!.GetValue(uo)! +
+                    (double)uo.GetType().GetProperty("Monster", AllInst)!.GetValue(uo)! +
+                    (double)uo.GetType().GetProperty("Shop", AllInst)!.GetValue(uo)! +
+                    (double)uo.GetType().GetProperty("Treasure", AllInst)!.GetValue(uo)! +
+                    (double)uo.GetType().GetProperty("Elite", AllInst)!.GetValue(uo)!;
+                ctx.Assert(Math.Abs(sum - 1.0) <= 1e-3, $"UnknownRoomOdds sum={sum:F5} != 1.0");
+            }
+        }
+    }
+
+    private static async Task VerifyWhatIfUiAndRelicCmdAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state,
+        Player me,
+        NMapScreen mapScreen,
+        Assembly trainModeAsm,
+        Func<bool> isSandbox,
+        int baselineDeckCount,
+        int baselineMaxHp,
+        string baselineJson)
+    {
+        ctx.LogInfo("TrainingMode 3/4: Native What-If IOverlayScreen, occlusion, and Strawberry RelicCmd");
+
+        // Part A: Real NCardRewardSelectionScreen -> TrainModeWhatIfButton -> NWhatIfPanel -> Simulate -> Sandbox Combat -> End -> Close
+        CardModel optCard = ModelDb.AllCards.First(c => c.CanonicalInstance.Rarity == CardRarity.Common).CanonicalInstance.ToMutable();
+        optCard.Owner = me;
+        NCardRewardSelectionScreen? rewardScreen = NCardRewardSelectionScreen.ShowScreen(
+            new[] { new CardCreationResult(optCard) },
+            Array.Empty<CardRewardAlternative>());
+
+        if (!ctx.Assert(rewardScreen != null, "NCardRewardSelectionScreen.ShowScreen returned null"))
+            return;
+
+        await LiveVerifyContext.AwaitFrames(rewardScreen!, 3);
+        NRun? realNRun = NRun.Instance;
+        Button? whatIfBtn = LiveVerifyContext.FindVisibleButtonByName(realNRun?.GlobalUi, "TrainModeWhatIfButton");
+        if (ctx.Assert(whatIfBtn != null, "WhatIfHost did not display TrainModeWhatIfButton on NCardRewardSelectionScreen"))
+        {
+            ctx.ClickButton(whatIfBtn, "TrainModeWhatIfButton");
+            await LiveVerifyContext.AwaitFrames(realNRun!, 3);
+
+            Control? panel = null;
+            bool opened = await ctx.WaitUntilAsync(() =>
+            {
+                panel = NOverlayStack.Instance?.Peek() as Control;
+                return panel != null && panel.Name == "TrainModeWhatIfPanel";
+            }, 3000, "NWhatIfPanel to become top of NOverlayStack");
+
+            if (opened && panel != null)
+            {
+                ctx.AssertActiveScreen(s => s == (IScreenContext)panel, "NWhatIfPanel overlay");
+                ctx.SaveDebugScreenshot(panel, "whatif_panel");
+
+                Button? simBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
+                ctx.ClickButton(simBtn, "TrainModeWhatIfSimFresh");
+
+                bool enteredCombat = await ctx.WaitUntilAsync(
+                    () => isSandbox() && CombatManager.Instance.IsInProgress,
+                    12000,
+                    "What-If sandbox combat to begin");
+
+                if (enteredCombat)
+                {
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                    Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+                    ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "What-If sandbox combat");
+                    ctx.SaveDebugScreenshot(NRun.Instance!, "whatif_sandbox_combat");
+
+                    RunState? sbState = rm.DebugOnlyGetState();
+                    Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+                    ctx.Assert(sbState != null && sbState.Rng.StringSeed != state.Rng.StringSeed,
+                        $"Sandbox RNG seed matched real seed ({sbState?.Rng.StringSeed})");
+                    ctx.Assert(sbMe != null && PileType.Deck.GetPile(sbMe).Cards.Count == baselineDeckCount + 1,
+                        $"What-If +Card deck count expected {baselineDeckCount + 1}, got {(sbMe != null ? PileType.Deck.GetPile(sbMe).Cards.Count : -1)}");
+
+                    Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+                    ctx.ClickButton(endBtn, "TrainModeEndSandboxButton");
+                }
+
+                bool restoredToPanel = await ctx.WaitUntilAsync(
+                    () => !isSandbox() && GodotObject.IsInstanceValid(panel) && NOverlayStack.Instance?.Peek() == (IOverlayScreen)panel && panel.Visible,
+                    10000,
+                    "What-If sandbox to restore back to visible NWhatIfPanel");
+
+                if (restoredToPanel)
+                {
+                    await LiveVerifyContext.AwaitFrames(panel, 2);
+                    RichTextLabel? scLabel = FindFirstRichTextLabel(panel);
+                    ctx.Assert(scLabel != null && scLabel.Text.Contains("1x", StringComparison.Ordinal),
+                        $"NWhatIfPanel scorecard missing '1x' trial result: '{scLabel?.Text}'");
+
+                    Button? closeBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfClose");
+                    ctx.ClickButton(closeBtn, "TrainModeWhatIfClose");
+                    await LiveVerifyContext.AwaitFrames(realNRun!, 4);
+                }
+            }
+        }
+
+        if (GodotObject.IsInstanceValid(rewardScreen))
+            NOverlayStack.Instance?.Remove(rewardScreen!);
+        await LiveVerifyContext.AwaitFrames(mapScreen, 3);
+        ctx.AssertGameStateUnchanged(rm, baselineJson, "What-If CardReward UI simulation");
+
+        // Part B: Verify real RelicCmd.Obtain (Strawberry +7 Max HP) executes inside sandbox without leaking to real run
+        Type scenarioType = trainModeAsm.GetType("TrainMode.Sandbox.SandboxScenario")!;
+        Type roomKindEnum = trainModeAsm.GetType("TrainMode.Sandbox.SandboxRoomKind")!;
+        Type mutKindEnum = trainModeAsm.GetType("TrainMode.Sandbox.HypotheticalMutationKind")!;
+        Type mutType = trainModeAsm.GetType("TrainMode.Sandbox.HypotheticalMutation")!;
+        Type runnerType = trainModeAsm.GetType("TrainMode.Sandbox.DetachedSandboxRunner")!;
+        MethodInfo runSandboxAsync = runnerType.GetMethod("RunAsync", AllStatic)!;
+
+        RelicModel strawberry = ModelDb.AllRelics.First(r => string.Equals(r.Id.Entry, "STRAWBERRY", StringComparison.Ordinal)).CanonicalInstance;
+        object relicMut = Activator.CreateInstance(
+            mutType,
+            new object?[] { Enum.Parse(mutKindEnum, "ObtainRelic"), "Strawberry", null, false, -1, strawberry, null, 0 })!;
+        Array mutArray = Array.CreateInstance(mutType, 1);
+        mutArray.SetValue(relicMut, 0);
+
+        EncounterModel firstWeak = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance;
+        object scenario = Activator.CreateInstance(scenarioType)!;
+        scenarioType.GetProperty("RoomKind")!.SetValue(scenario, Enum.Parse(roomKindEnum, "Combat"));
+        scenarioType.GetProperty("CanonicalEncounter")!.SetValue(scenario, firstWeak);
+        scenarioType.GetProperty("AltSeed")!.SetValue(scenario, "LIVERELIC1");
+        scenarioType.GetProperty("CandidateLabel")!.SetValue(scenario, "+Strawberry");
+        scenarioType.GetProperty("TargetName")!.SetValue(scenario, "Relic Cmd Test");
+        scenarioType.GetProperty("Mutations")!.SetValue(scenario, mutArray);
+
+        var runTask = (Task)runSandboxAsync.Invoke(null, new[] { scenario })!;
+        bool enteredRelicCombat = await ctx.WaitUntilAsync(
+            () => isSandbox() && CombatManager.Instance.IsInProgress,
+            12000,
+            "Strawberry sandbox combat to begin");
+
+        if (enteredRelicCombat)
+        {
+            RunState? sbState = rm.DebugOnlyGetState();
+            Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+            ctx.Assert(sbMe != null && sbMe.Creature.MaxHp == baselineMaxHp + 7,
+                $"Strawberry RelicCmd.Obtain expected sandbox MaxHp={baselineMaxHp + 7}, got {sbMe?.Creature.MaxHp}");
+
+            Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+            ctx.ClickButton(endBtn, "TrainModeEndSandboxButton (Strawberry)");
+        }
+
+        await ctx.WaitUntilAsync(() => runTask.IsCompleted, 10000, "Strawberry sandbox task to complete");
+        if (runTask.IsCompleted)
+            await runTask;
+
+        ctx.Assert(me.Creature.MaxHp == baselineMaxHp, $"Real player MaxHp mutated after Strawberry sandbox ({me.Creature.MaxHp} != {baselineMaxHp})");
+        ctx.AssertGameStateUnchanged(rm, baselineJson, "Strawberry RelicCmd What-If sandbox");
+
+        Control? postSandboxPredictor = mapScreen.GetNodeOrNull<Control>("TrainModeMapPredictorPanel");
+        ctx.Assert(postSandboxPredictor != null && GodotObject.IsInstanceValid(postSandboxPredictor),
+            "TrainModeMapPredictorPanel was freed or missing on real NMapScreen after sandbox exit");
+    }
+
+    private static async Task VerifyStagingUiFlowAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state,
+        NMapScreen mapScreen,
+        Func<bool> isSandbox,
+        string baselineJson)
+    {
+        ctx.LogInfo("TrainingMode 4/4: Real Staging IOverlayScreen -> Practice Fight -> End Test -> Enter Real");
+        EncounterModel firstWeak = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance;
+        EncounterModel mutWeak = firstWeak.ToMutable();
+        var combatRoom = new CombatRoom(mutWeak, state);
+
+        Task enterTask = rm.EnterRoom(combatRoom);
+        Control? stagingScreen = null;
+        bool staged = await ctx.WaitUntilAsync(() =>
+        {
+            IOverlayScreen? top = NOverlayStack.Instance?.Peek();
+            if (top is Control c && c.Name == "TrainModeStagingScreen")
+            {
+                stagingScreen = c;
+                return true;
+            }
+            return false;
+        }, 10000, "NStagingScreen to open on NOverlayStack");
+
+        if (!staged || stagingScreen == null)
+            return;
+
+        ctx.AssertActiveScreen(s => s == (IScreenContext)stagingScreen, "NStagingScreen overlay");
+        ctx.Assert(!mutWeak.HaveMonstersBeenGenerated, "Monsters generated BEFORE clicking Enter Real!");
+        ctx.AssertGameStateUnchanged(rm, baselineJson, "Parked on NStagingScreen");
+        ctx.SaveDebugScreenshot(stagingScreen, "staging_screen");
+        ctx.LogInfo("4/4: Staging screen opened & validated");
+
+        // Click Practice Fight button on NStagingScreen -> unoccluded sandbox -> click End Test & Return
+        Button? practiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingPracticeBtn");
+        ctx.ClickButton(practiceBtn, "TrainModeStagingPracticeBtn");
+
+        bool practiceStarted = await ctx.WaitUntilAsync(
+            () => isSandbox() && CombatManager.Instance.IsInProgress,
+            12000,
+            "Staging practice alt-seed combat to begin");
+
+        if (practiceStarted)
+        {
+            ctx.LogInfo("4/4: Practice combat started");
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+            Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+            ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "Staging practice combat");
+            ctx.SaveDebugScreenshot(NRun.Instance!, "staging_practice_combat");
+
+            RunState? sbState = rm.DebugOnlyGetState();
+            ctx.Assert(sbState != null && sbState.Rng.StringSeed != state.Rng.StringSeed,
+                $"Staging practice seed matched real seed ({sbState?.Rng.StringSeed})");
+
+            Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+            ctx.LogInfo("4/4: Practice combat unoccluded, clicking End Test & Return");
+            ctx.ClickButton(endBtn, "TrainModeEndSandboxButton (Staging)");
+        }
+
+        bool restoredStaging = await ctx.WaitUntilAsync(
+            () => !isSandbox() && GodotObject.IsInstanceValid(stagingScreen) && NOverlayStack.Instance?.Peek() == (IOverlayScreen)stagingScreen && stagingScreen.Visible,
+            10000,
+            "Staging screen to restore cleanly after practice fight");
+
+        if (restoredStaging)
+        {
+            await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
+            ctx.Assert(!mutWeak.HaveMonstersBeenGenerated, "Monsters generated during alt-seed staging practice!");
+            ctx.AssertGameStateUnchanged(rm, baselineJson, "Staging returned after alt-seed practice");
+
+            Button? enterRealBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
+            ctx.LogInfo("4/4: Restored to NStagingScreen, clicking Enter Real");
+            ctx.ClickButton(enterRealBtn, "TrainModeStagingEnterRealBtn");
+        }
+
+        await ctx.WaitUntilAsync(() => enterTask.IsCompleted, 12000, "EnterRoom to complete after confirming Enter Real");
+        if (enterTask.IsCompleted)
+        {
+            await enterTask;
+            ctx.Assert(mutWeak.HaveMonstersBeenGenerated, "Monsters were not generated after clicking Enter Real");
+            ctx.LogInfo("4/4: Enter Real completed & monsters generated");
+        }
+    }
+
+    private static RichTextLabel? FindFirstRichTextLabel(Node root)
+    {
+        RichTextLabel? last = null;
+        void Walk(Node n)
+        {
+            if (n is RichTextLabel rtl)
+                last = rtl;
+            foreach (Node ch in n.GetChildren())
+                Walk(ch);
+        }
+        Walk(root);
+        return last;
+    }
+}

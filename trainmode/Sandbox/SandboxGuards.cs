@@ -120,6 +120,17 @@ internal static class SaveManager_SaveRunHistory_SandboxGuard
     private static bool Prefix() => !(ModRuntime.Enabled && SandboxSession.IsInSandbox);
 }
 
+[HarmonyPatch(typeof(SaveManager), "IncrementNumReloads")]
+internal static class SaveManager_IncrementNumReloads_SandboxGuard
+{
+    private static bool Prefix(ref Task __result)
+    {
+        if (!ModRuntime.Enabled || !SandboxSession.IsInSandbox) return true;
+        __result = Task.CompletedTask;
+        return false;
+    }
+}
+
 [HarmonyPatch(typeof(AchievementsHelper), "CheckForDefeatedAllEnemiesAchievement")]
 internal static class AchievementsHelper_DefeatedEnemies_SandboxGuard
 {

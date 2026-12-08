@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
@@ -14,11 +17,35 @@ namespace TrainMode.Staging;
 
 /// <summary>
 /// Pre-entry staging UI displayed after committing to a map node / event fight and before any
-/// real-seed room/combat/event RNG executes. Shows DLL-extracted guides and odds, allows
-/// unlimited alt-seed sandbox runs with diff summaries, and grants one-time entry to the real room.
+/// real-seed room/combat/event RNG executes. Implements STS2's IOverlayScreen and integrates with
+/// NOverlayStack / ActiveScreenContext while leaving TopBar interactive.
 /// </summary>
-internal sealed partial class NStagingScreen : Control
+internal sealed partial class NStagingScreen : Control, IOverlayScreen
 {
+    public NetScreenType ScreenType => NetScreenType.None;
+    public bool UseSharedBackstop => true;
+    public Control? DefaultFocusedControl => _enterRealBtn;
+
+    public void AfterOverlayOpened() { }
+
+    public void AfterOverlayShown()
+    {
+        Visible = true;
+        ProcessMode = ProcessModeEnum.Inherit;
+    }
+
+    public void AfterOverlayHidden()
+    {
+        Visible = false;
+        ProcessMode = ProcessModeEnum.Disabled;
+    }
+
+    public void AfterOverlayClosed()
+    {
+        Visible = false;
+        ProcessMode = ProcessModeEnum.Disabled;
+        this.QueueFreeSafely();
+    }
     private readonly AbstractRoom _room;
     private readonly RunState _runState;
     private readonly AltSeedSession _altSeeds;
@@ -159,6 +186,7 @@ internal sealed partial class NStagingScreen : Control
 
         _practiceBtn = new Button
         {
+            Name = "TrainModeStagingPracticeBtn",
             Text = GetPracticeButtonText(_room),
             CustomMinimumSize = new Vector2(0f, 44f),
         };
@@ -167,6 +195,7 @@ internal sealed partial class NStagingScreen : Control
 
         _replayBtn = new Button
         {
+            Name = "TrainModeStagingReplayBtn",
             Text = "Replay Last Alt Seed",
             CustomMinimumSize = new Vector2(0f, 36f),
             Visible = false,
@@ -176,6 +205,7 @@ internal sealed partial class NStagingScreen : Control
 
         _enterRealBtn = new Button
         {
+            Name = "TrainModeStagingEnterRealBtn",
             Text = $"Enter Real {roomBadge} (One-Time, Real Seed)",
             CustomMinimumSize = new Vector2(0f, 48f),
         };

@@ -412,6 +412,43 @@ if (-not (Test-Path $genGuidePath)) {
     }
 }
 
+# --- 8. Mod interface hygiene & forward-compatibility guard ---
+Write-Host "=== 8. Mod interface hygiene & forward-compatibility guard ==="
+$tmFiles = Get-ChildItem -Path (Join-Path $root "trainmode") -Filter "*.cs" -Recurse |
+    Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }
+
+$forbiddenPatterns = @(
+    @{ Name = "Superseded RunManager reflection"; Pattern = 'typeof\(RunManager\)[^;\n]*("<State>k__BackingField"|"InitializeShared"|"InitializeRunLobby")' },
+    @{ Name = "Superseded NMapPoint._runState reflection"; Pattern = 'typeof\(NMapPoint\)[^;\n]*"_runState"' },
+    @{ Name = "Superseded NEventRoom._event reflection"; Pattern = 'typeof\(NEventRoom\)[^;\n]*"_event"' },
+    @{ Name = "Hardcoded CombatManager internals"; Pattern = 'typeof\(CombatManager\)[^;\n]*("_turnState"|"_turnLoopTask"|"<StateTracker>k__BackingField"|"<History>k__BackingField"|"_cardOrPotionEffectDepth"|"_playerActionsDisabled"|"<IsPaused>k__BackingField"|"CombatSetUp"|"CombatBegan"|"CombatEnded"|"CombatWon"|"CreaturesChanged"|"TurnStarted"|"TurnEnded"|"PlayerEndedTurn"|"PlayerUnendedTurn"|"AboutToSwitchToEnemyTurn"|"PlayerActionsDisabledChanged")' }
+)
+
+foreach ($file in $tmFiles) {
+    $txt = [IO.File]::ReadAllText($file.FullName)
+    foreach ($rule in $forbiddenPatterns) {
+        if ($txt -match $rule.Pattern) {
+            Write-Host "FAIL  [trainmode] $($file.Name): $($rule.Name) (use public STS2 lifecycle/API instead)"
+            $fail = 1
+        }
+    }
+    if ($file.FullName -match '[/\\](Staging|WhatIf)[/\\]' -and $txt -match 'new\s+CanvasLayer\b') {
+        Write-Host "FAIL  [trainmode] $($file.Name): constructs CanvasLayer in Staging/WhatIf (implement IOverlayScreen and push to NOverlayStack)"
+        $fail = 1
+    }
+}
+
+$hookCounts = @()
+foreach ($modId in @("flatmap", "deckview", "playfast", "trainmode")) {
+    $rtPath = Join-Path (Join-Path (Join-Path $root $modId) "Runtime") "ModRuntime.cs"
+    $rtText = [IO.File]::ReadAllText($rtPath)
+    $cnt = ([regex]::Matches($rtText, '\b(?:Method|Field|Property|PropertyGetter|PropertySetter)\(typeof\(')).Count
+    $hookCounts += "${modId}=$cnt"
+}
+if ($fail -eq 0) {
+    Write-Host "PASS  Interface hygiene clean (no superseded reflection or overlay CanvasLayers); hooks per mod: $($hookCounts -join ', ')"
+}
+
 Write-Host ""
 if ($fail -eq 0) {
     Write-Host "ALL HOOKS & INVARIANTS PASSED"

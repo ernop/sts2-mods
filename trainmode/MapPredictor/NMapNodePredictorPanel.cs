@@ -8,7 +8,7 @@ namespace TrainMode.MapPredictor;
 /// Non-interactive floating HUD card attached to NMapScreen that displays ex-seed room-type
 /// and encounter/event probabilities for any hovered map node in both Classic Map and FlatMap.
 /// </summary>
-internal sealed partial class NMapNodePredictorPanel : PanelContainer
+internal sealed partial class NMapNodePredictorPanel : Panel
 {
     private const float PanelWidth = 390f;
     private const float MinPanelHeight = 140f;
@@ -27,7 +27,13 @@ internal sealed partial class NMapNodePredictorPanel : PanelContainer
         MouseFilter = MouseFilterEnum.Ignore;
         Visible = false;
         ZIndex = 60;
+        ClipContents = true;
+        AnchorLeft = 0f;
+        AnchorTop = 0f;
+        AnchorRight = 0f;
+        AnchorBottom = 0f;
         CustomMinimumSize = new Vector2(PanelWidth, MinPanelHeight);
+        Size = new Vector2(PanelWidth, MinPanelHeight);
 
         var style = new StyleBoxFlat
         {
@@ -41,25 +47,39 @@ internal sealed partial class NMapNodePredictorPanel : PanelContainer
             BorderWidthTop = 2,
             BorderWidthRight = 2,
             BorderWidthBottom = 2,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 10,
-            ContentMarginBottom = 10,
         };
         AddThemeStyleboxOverride("panel", style);
+
+        var margin = new MarginContainer
+        {
+            MouseFilter = MouseFilterEnum.Ignore,
+            AnchorLeft = 0f,
+            AnchorTop = 0f,
+            AnchorRight = 1f,
+            AnchorBottom = 1f,
+        };
+        margin.AddThemeConstantOverride("margin_left", 12);
+        margin.AddThemeConstantOverride("margin_right", 12);
+        margin.AddThemeConstantOverride("margin_top", 10);
+        margin.AddThemeConstantOverride("margin_bottom", 10);
+        AddChild(margin);
 
         var vbox = new VBoxContainer
         {
             MouseFilter = MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
         };
         vbox.AddThemeConstantOverride("separation", 6);
-        AddChild(vbox);
+        margin.AddChild(vbox);
 
         _titleLabel = new Label
         {
             MouseFilter = MouseFilterEnum.Ignore,
             Text = "Training Mode — Ex-Seed Odds",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(PanelWidth - 28f, 0f),
         };
         _titleLabel.AddThemeFontSizeOverride("font_size", 15);
         _titleLabel.AddThemeColorOverride("font_color", new Color(0.97f, 0.85f, 0.52f));
@@ -68,11 +88,14 @@ internal sealed partial class NMapNodePredictorPanel : PanelContainer
         _bodyLabel = new RichTextLabel
         {
             MouseFilter = MouseFilterEnum.Ignore,
-            FitContent = true,
+            FitContent = false,
             ScrollActive = false,
+            ClipContents = true,
             BbcodeEnabled = false,
             SelectionEnabled = false,
-            CustomMinimumSize = new Vector2(PanelWidth - 28f, 80f),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            CustomMinimumSize = Vector2.Zero,
         };
         _bodyLabel.AddThemeFontSizeOverride("normal_font_size", 13);
         _bodyLabel.AddThemeColorOverride("default_color", new Color(0.88f, 0.92f, 0.98f));
@@ -87,13 +110,36 @@ internal sealed partial class NMapNodePredictorPanel : PanelContainer
         Visible = true;
         MoveToFront();
 
-        ResetSize();
-        Vector2 desired = GetCombinedMinimumSize();
-        float width = Math.Clamp(desired.X, PanelWidth, PanelWidth + 40f);
-        float height = Math.Clamp(desired.Y, MinPanelHeight, MaxPanelHeight);
-        Size = new Vector2(width, height);
+        Vector2 vpSize = GetViewportRect().Size;
+        float maxHeight = vpSize.Y > 0f
+            ? Math.Min(MaxPanelHeight, Math.Max(MinPanelHeight, vpSize.Y - TopSafeMargin - BottomSafeMargin))
+            : MaxPanelHeight;
 
-        PositionBesideNode(anchorControl, width, height);
+        float innerWidth = PanelWidth - 28f;
+        float titleHeight = EstimateWrappedHeight(result.Headline, innerWidth, 15f);
+        float bodyHeight = EstimateWrappedHeight(result.FormattedText, innerWidth, 13f);
+        float height = Math.Clamp(titleHeight + bodyHeight + 44f, MinPanelHeight, maxHeight);
+
+        CustomMinimumSize = new Vector2(PanelWidth, height);
+        Size = new Vector2(PanelWidth, height);
+
+        PositionBesideNode(anchorControl, PanelWidth, height);
+    }
+
+    private static float EstimateWrappedHeight(string text, float innerWidth, float fontSizePx)
+    {
+        if (string.IsNullOrEmpty(text))
+            return fontSizePx * 1.45f;
+
+        int charsPerLine = Math.Max(12, (int)Math.Floor(innerWidth / (fontSizePx * 0.54f)));
+        int totalLines = 0;
+        foreach (string rawLine in text.Replace("\r", string.Empty, StringComparison.Ordinal).Split('\n'))
+        {
+            totalLines += rawLine.Length == 0
+                ? 1
+                : Math.Max(1, (int)Math.Ceiling(rawLine.Length / (double)charsPerLine));
+        }
+        return totalLines * (fontSizePx * 1.45f);
     }
 
     internal void HideIfCoord(MapCoord coord)

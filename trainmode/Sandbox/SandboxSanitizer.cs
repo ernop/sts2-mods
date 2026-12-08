@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -9,6 +11,7 @@ using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
@@ -20,6 +23,7 @@ namespace TrainMode.Sandbox;
 
 internal sealed record SandboxPreparedState(
     RunState SandboxState,
+    SerializableRun ClonedSave,
     Player SandboxPlayer,
     EncounterModel? PreparedEncounter,
     EventModel? PreparedEvent,
@@ -29,7 +33,22 @@ internal sealed record SandboxPreparedState(
     int PreStartGold,
     IReadOnlyList<string> PreStartPotions,
     IReadOnlyDictionary<string, int> PreStartDeckCounts,
-    IReadOnlyDictionary<string, int> PreStartRelicAmounts);
+    IReadOnlyDictionary<string, int> PreStartRelicAmounts)
+{
+    public SandboxPreparedState WithPostMutationBaseline(IReadOnlyList<string> notes)
+    {
+        return this with
+        {
+            AppliedMutationNotes = notes,
+            PreStartHp = SandboxPlayer.Creature.CurrentHp,
+            PreStartMaxHp = SandboxPlayer.Creature.MaxHp,
+            PreStartGold = SandboxPlayer.Gold,
+            PreStartPotions = SandboxPlayer.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList(),
+            PreStartDeckCounts = SandboxSanitizer.CountDeckEntries(SandboxPlayer),
+            PreStartRelicAmounts = SandboxSanitizer.CaptureRelicAmounts(SandboxPlayer),
+        };
+    }
+}
 
 /// <summary>
 /// Builds a completely isolated sandbox RunState from an in-memory SerializableRun snapshot,
@@ -97,24 +116,10 @@ internal static class SandboxSanitizer
 
         Player me = LocalContext.GetMe(sandboxState) ?? sandboxState.Players[0];
 
-        // 5. Apply What-If hypothetical mutations strictly on the sandbox copy.
-        var appliedNotes = new List<string>();
-        foreach (HypotheticalMutation mut in scenario.Mutations)
-        {
-            ApplySyncMutation(sandboxState, me, mut, appliedNotes);
-        }
-
-        if (scenario.OverrideStartHp.HasValue)
-        {
-            int targetHp = Math.Clamp(scenario.OverrideStartHp.Value, 1, me.Creature.MaxHp);
-            me.Creature.SetCurrentHpInternal(targetHp);
-            appliedNotes.Add($"HP set to {targetHp}/{me.Creature.MaxHp}");
-        }
-
         // Ensure CurrentMapPointHistoryEntry has a room entry before StartCombat logs MonsterIds.
         EnsureHistoryRoomEntry(sandboxState, scenario);
 
-        // 6. Prepare EncounterModel / EventModel with alt-seed RNG so variable encounters roll fresh.
+        // 5. Prepare EncounterModel / EventModel with alt-seed RNG so variable encounters roll fresh.
         EncounterModel? preparedEncounter = null;
         if (scenario.RoomKind == SandboxRoomKind.Combat)
         {
@@ -133,22 +138,50 @@ internal static class SandboxSanitizer
             preparedEvent = scenario.CanonicalEvent.CanonicalInstance;
         }
 
+        var emptyNotes = Array.Empty<string>();
         var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
         var preDeckCounts = CountDeckEntries(me);
         var preRelics = CaptureRelicAmounts(me);
 
         return new SandboxPreparedState(
             sandboxState,
+            cloned.SaveData,
             me,
             preparedEncounter,
             preparedEvent,
-            appliedNotes,
+            emptyNotes,
             me.Creature.CurrentHp,
             me.Creature.MaxHp,
             me.Gold,
             prePotions,
             preDeckCounts,
             preRelics);
+    }
+
+    /// <summary>
+    /// Executes hypothetical What-If mutations inside the already-swapped isolated sandbox using
+    /// STS2's real Cmd pipelines (RelicCmd, CardPileCmd, CardCmd, PotionCmd, PlayerCmd, CreatureCmd)
+    /// so obtain hooks, Max HP gains (e.g. Strawberry), Eggs, and counters trigger accurately.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>> ApplyMutationsAsync(
+        RunState sandboxState,
+        Player player,
+        SandboxScenario scenario)
+    {
+        var notes = new List<string>();
+        foreach (HypotheticalMutation mut in scenario.Mutations)
+        {
+            await ApplyCmdMutationAsync(sandboxState, player, mut, notes);
+        }
+
+        if (scenario.OverrideStartHp.HasValue)
+        {
+            int targetHp = Math.Clamp(scenario.OverrideStartHp.Value, 1, player.Creature.MaxHp);
+            player.Creature.SetCurrentHpInternal(targetHp);
+            notes.Add($"HP set to {targetHp}/{player.Creature.MaxHp}");
+        }
+
+        return notes;
     }
 
     private static void ReshuffleGrabBag(RelicGrabBag bag, Rng rng)
@@ -191,19 +224,20 @@ internal static class SandboxSanitizer
         fresh.bossEncountersVisited = bossVisited;
     }
 
-    private static void ApplySyncMutation(RunState sandboxState, Player player, HypotheticalMutation mut, List<string> notes)
+    private static async Task ApplyCmdMutationAsync(
+        RunState sandboxState,
+        Player player,
+        HypotheticalMutation mut,
+        List<string> notes)
     {
         switch (mut.Kind)
         {
             case HypotheticalMutationKind.AddCard when mut.Card != null:
             {
                 CardModel card = sandboxState.CreateCard(mut.Card.CanonicalInstance, player);
+                await CardPileCmd.Add(card, PileType.Deck, CardPilePosition.Bottom, null, skipVisuals: true);
                 if (mut.Upgraded && card.IsUpgradable)
-                {
-                    card.UpgradeInternal(silent: true);
-                    card.FinalizeUpgradeInternal();
-                }
-                player.Deck.AddInternal(card, -1, silent: true);
+                    CardCmd.Upgrade(card, CardPreviewStyle.None);
                 notes.Add($"+Card: {card.Title}");
                 break;
             }
@@ -212,8 +246,7 @@ internal static class SandboxSanitizer
                 CardModel card = player.Deck.Cards[mut.DeckCardIndex];
                 if (card.IsUpgradable)
                 {
-                    card.UpgradeInternal(silent: true);
-                    card.FinalizeUpgradeInternal();
+                    CardCmd.Upgrade(card, CardPreviewStyle.None);
                     notes.Add($"Upgrade: {card.Title}");
                 }
                 break;
@@ -222,36 +255,35 @@ internal static class SandboxSanitizer
             {
                 CardModel card = player.Deck.Cards[mut.DeckCardIndex];
                 string title = card.Title;
-                player.Deck.RemoveInternal(card, silent: true);
-                sandboxState.RemoveCard(card);
+                await CardPileCmd.RemoveFromDeck(card, showPreview: false);
                 notes.Add($"-Card: {title}");
                 break;
             }
             case HypotheticalMutationKind.ObtainRelic when mut.Relic != null:
             {
                 RelicModel relic = mut.Relic.CanonicalInstance.ToMutable();
-                player.AddRelicInternal(relic, -1, silent: true);
+                await RelicCmd.Obtain(relic, player);
                 notes.Add($"+Relic: {relic.Title}");
                 break;
             }
             case HypotheticalMutationKind.ProcurePotion when mut.Potion != null:
             {
                 PotionModel potion = mut.Potion.CanonicalInstance.ToMutable();
-                player.AddPotionInternal(potion, -1, silent: true);
+                await PotionCmd.TryToProcure(potion, player);
                 notes.Add($"+Potion: {potion.Title}");
                 break;
             }
             case HypotheticalMutationKind.SpendGold when mut.Amount > 0:
             {
-                player.Gold = Math.Max(0, player.Gold - mut.Amount);
+                await PlayerCmd.LoseGold(mut.Amount, player);
                 notes.Add($"-{mut.Amount}g");
                 break;
             }
             case HypotheticalMutationKind.HealHp when mut.Amount > 0:
             {
-                int newHp = Math.Min(player.Creature.MaxHp, player.Creature.CurrentHp + mut.Amount);
-                player.Creature.SetCurrentHpInternal(newHp);
-                notes.Add($"Heal +{mut.Amount} -> {newHp}/{player.Creature.MaxHp}");
+                int before = player.Creature.CurrentHp;
+                await CreatureCmd.Heal(player.Creature, mut.Amount, playAnim: false);
+                notes.Add($"Heal +{player.Creature.CurrentHp - before} -> {player.Creature.CurrentHp}/{player.Creature.MaxHp}");
                 break;
             }
             case HypotheticalMutationKind.SetHp:

@@ -25,6 +25,8 @@ public static class TrainModeMod
         if (!ModRuntime.TryEnable(typeof(TrainModeMod).Assembly))
             return;
 
+        WhatIf.WhatIfHost.Initialize();
+
         string? gameVersion = ReleaseInfoManager.Instance.ReleaseInfo?.Version;
         string versionNote = gameVersion == TestedGameVersion
             ? ""

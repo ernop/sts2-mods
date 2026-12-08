@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
@@ -17,16 +18,13 @@ namespace TrainMode.Staging;
 
 /// <summary>
 /// Intercepts singleplayer room entry right before any room-internal RNG runs, presents
-/// NStagingScreen with DLL-extracted guides and unlimited detached alt-seed practice,
-/// and releases control to vanilla EnterRoomInternal once the player clicks Enter Real Room.
+/// NStagingScreen via NOverlayStack with DLL-extracted guides and unlimited detached alt-seed
+/// practice, and releases control to vanilla EnterRoomInternal once the player confirms.
 /// </summary>
 internal static class StagingController
 {
     private static readonly MethodInfo EnterRoomInternalMethod =
         Reflect.Method(typeof(RunManager), "EnterRoomInternal", new[] { typeof(AbstractRoom), typeof(bool) });
-
-    private static readonly FieldInfo RunManagerStateField =
-        Reflect.Field(typeof(RunManager), "<State>k__BackingField");
 
     private static readonly HashSet<AbstractRoom> ApprovedRooms = new();
     private static NStagingScreen? _activeScreen;
@@ -49,7 +47,7 @@ internal static class StagingController
             return false;
         if (!rm.IsSingleplayerOrFakeMultiplayer)
             return false;
-        RunState? state = RunManagerStateField.GetValue(rm) as RunState;
+        RunState? state = rm.DebugOnlyGetState();
         if (state == null || state.Players.Count != 1)
             return false;
         if (!TrainModeConfig.StageUtilityRooms && room is MerchantRoom or TreasureRoom or RestSiteRoom)
@@ -59,9 +57,9 @@ internal static class StagingController
 
     internal static async Task RunStagingGateAsync(RunManager rm, AbstractRoom room, bool isRestoringRoomStackBase)
     {
-        RunState state = (RunState)RunManagerStateField.GetValue(rm)!;
-        NRun? nRun = NRun.Instance;
-        if (nRun == null)
+        RunState? state = rm.DebugOnlyGetState();
+        NOverlayStack? overlayStack = NOverlayStack.Instance;
+        if (state == null || NRun.Instance == null || overlayStack == null)
         {
             await ApproveAndEnter(rm, room, isRestoringRoomStackBase);
             return;
@@ -91,10 +89,7 @@ internal static class StagingController
             });
 
         _activeScreen = screen;
-        nRun.AddChild(screen);
-        // Place just beneath GlobalUi so TopBar (Deck, Map, Settings, Potions) stays visible & clickable.
-        int globalUiIdx = nRun.GlobalUi.GetIndex();
-        nRun.MoveChild(screen, Math.Max(0, globalUiIdx));
+        overlayStack.Push(screen);
 
         try
         {
@@ -110,10 +105,7 @@ internal static class StagingController
         {
             _activeScreen = null;
             if (GodotObject.IsInstanceValid(screen))
-            {
-                screen.GetParent()?.RemoveChild(screen);
-                screen.QueueFree();
-            }
+                NOverlayStack.Instance?.Remove(screen);
         }
 
         rm.ActionExecutor.Pause();

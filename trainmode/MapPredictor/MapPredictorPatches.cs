@@ -1,7 +1,7 @@
 using System;
-using System.Reflection;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Sandbox;
@@ -10,12 +10,6 @@ namespace TrainMode.MapPredictor;
 
 internal static class MapPredictorHost
 {
-    private static readonly FieldInfo MapPointRunStateField =
-        Reflect.Field(typeof(NMapPoint), "_runState");
-
-    private static readonly FieldInfo RunManagerStateField =
-        Reflect.Field(typeof(RunManager), "<State>k__BackingField");
-
     private const string WiredMetaKey = "TrainModeHoverWired";
 
     private static NMapNodePredictorPanel? _panel;
@@ -27,7 +21,7 @@ internal static class MapPredictorHost
 
     internal static void AttachToScreen(NMapScreen screen)
     {
-        if (!ModRuntime.Enabled)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
 
         try
@@ -46,7 +40,7 @@ internal static class MapPredictorHost
 
     internal static void WirePointSignals(NMapPoint point)
     {
-        if (!ModRuntime.Enabled)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
 
         try
@@ -75,10 +69,16 @@ internal static class MapPredictorHost
 
         try
         {
-            RunState? state = (MapPointRunStateField.GetValue(point) as RunState)
-                ?? (RunManager.Instance != null ? RunManagerStateField.GetValue(RunManager.Instance) as RunState : null);
+            RunState? state = RunManager.Instance?.DebugOnlyGetState();
             if (state == null || point.Point == null)
                 return;
+
+            // Leave visited non-current nodes exclusively to vanilla NMapPointHistoryHoverTip.
+            if (point.State == MapPointState.Traveled && state.CurrentMapCoord != point.Point.coord)
+            {
+                _panel.HideIfCoord(point.Point.coord);
+                return;
+            }
 
             MapPredictionResult result = MapNodePredictor.Predict(state, point.Point);
             _panel.ShowPrediction(point, result);
@@ -117,6 +117,8 @@ internal static class NMapScreen_Close_PredictorPatch
 {
     private static void Postfix()
     {
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
+            return;
         MapPredictorHost.Hide();
     }
 }

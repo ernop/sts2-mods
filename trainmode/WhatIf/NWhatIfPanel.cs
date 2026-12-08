@@ -5,9 +5,11 @@ using System.Security.Cryptography;
 using System.Text;
 using Godot;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
 using TrainMode.Guides;
@@ -16,12 +18,16 @@ using TrainMode.Sandbox;
 namespace TrainMode.WhatIf;
 
 /// <summary>
-/// Modal overlay launched from decision screens (Card Rewards, Rewards, Shop, Rest Site, Events)
-/// letting the player pit any candidate choice against the Act Boss or any public-legal Elite/Hallway
-/// on fresh randomized alternative seeds and inspect a grouped Comparison Scorecard.
+/// Native IOverlayScreen launched via NOverlayStack from decision screens (Card Rewards, Rewards,
+/// Shop, Rest Site, Events) letting the player test hypothetical choices against public-legal
+/// encounters on alternative seeds without obscuring sandboxed NRun visuals or leaking state.
 /// </summary>
-internal sealed partial class NWhatIfPanel : Control
+internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 {
+    public NetScreenType ScreenType => NetScreenType.None;
+    public bool UseSharedBackstop => true;
+    public Control? DefaultFocusedControl => _simFreshBtn;
+
     private readonly WhatIfDecisionSession _session;
     private readonly RunState _runState;
     private readonly List<WhatIfTarget> _targets;
@@ -38,38 +44,51 @@ internal sealed partial class NWhatIfPanel : Control
     private Button _closeBtn = null!;
     private RichTextLabel _scorecardLabel = null!;
     private bool _busy;
+    private bool _closed;
 
     internal static NWhatIfPanel? ActivePanel { get; private set; }
+
+    public void AfterOverlayOpened() { }
+
+    public void AfterOverlayShown()
+    {
+        Visible = true;
+        ProcessMode = ProcessModeEnum.Inherit;
+    }
+
+    public void AfterOverlayHidden()
+    {
+        Visible = false;
+        ProcessMode = ProcessModeEnum.Disabled;
+    }
+
+    public void AfterOverlayClosed()
+    {
+        _closed = true;
+        Visible = false;
+        ProcessMode = ProcessModeEnum.Disabled;
+        if (ActivePanel == this)
+            ActivePanel = null;
+        this.QueueFreeSafely();
+    }
 
     internal static void OpenForSession(WhatIfDecisionSession session, RunState runState)
     {
         if (ActivePanel != null && GodotObject.IsInstanceValid(ActivePanel))
             return;
 
-        NRun? nRun = NRun.Instance;
-        if (nRun == null) return;
-
-        var layer = new CanvasLayer
-        {
-            Name = "TrainModeWhatIfLayer",
-            Layer = 115,
-        };
+        NOverlayStack? stack = NOverlayStack.Instance;
+        if (stack == null) return;
 
         NWhatIfPanel? panel = null;
         panel = new NWhatIfPanel(session, runState, () =>
         {
-            if (GodotObject.IsInstanceValid(layer))
-            {
-                layer.GetParent()?.RemoveChild(layer);
-                layer.QueueFree();
-            }
-            if (ActivePanel == panel)
-                ActivePanel = null;
+            if (panel != null && !panel._closed && GodotObject.IsInstanceValid(panel))
+                NOverlayStack.Instance?.Remove(panel);
         });
 
         ActivePanel = panel;
-        layer.AddChild(panel);
-        nRun.AddChild(layer);
+        stack.Push(panel);
     }
 
     private NWhatIfPanel(WhatIfDecisionSession session, RunState runState, Action onClosed)
@@ -84,6 +103,7 @@ internal sealed partial class NWhatIfPanel : Control
         AnchorTop = 0f;
         AnchorRight = 1f;
         AnchorBottom = 1f;
+        OffsetTop = 88f; // Keep TopBar interactive (Deck, Map, Settings, Potions, Relics).
         MouseFilter = MouseFilterEnum.Stop;
 
         BuildLayout();
@@ -222,6 +242,7 @@ internal sealed partial class NWhatIfPanel : Control
 
         _closeBtn = new Button
         {
+            Name = "TrainModeWhatIfClose",
             Text = "Close & Return",
             CustomMinimumSize = new Vector2(150f, 36f),
         };
@@ -326,6 +347,7 @@ internal sealed partial class NWhatIfPanel : Control
         var col3 = CreateSectionVBox(columns, "3. Simulate & Compare", 0.36f);
         _simFreshBtn = new Button
         {
+            Name = "TrainModeWhatIfSimFresh",
             Text = "Simulate (Fresh Alt Seed)",
             CustomMinimumSize = new Vector2(0f, 42f),
         };

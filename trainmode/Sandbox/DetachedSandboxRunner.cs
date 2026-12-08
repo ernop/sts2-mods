@@ -33,12 +33,18 @@ internal static class DetachedSandboxRunner
         SandboxSession.Begin();
         try
         {
-            saved = RunContextSwapper.EnterSandbox(prep.SandboxState, prep.SandboxPlayer);
+            saved = await RunContextSwapper.EnterSandboxAsync(prep.SandboxState, prep.ClonedSave, prep.SandboxPlayer);
 
             // Safety-net subscription directly on sandbox CombatManager in case NCombatUi didn't fire OnCombatWon.
             CombatManager.Instance.CombatWon += OnSandboxCombatWon;
 
             hudLayer = MountSandboxBanner(saved.SandboxNRun!, scenario);
+
+            // Execute hypothetical What-If mutations via STS2 Cmd pipelines inside the isolated sandbox.
+            RunManager.Instance.ActionExecutor.Unpause();
+            IReadOnlyList<string> appliedNotes = await SandboxSanitizer.ApplyMutationsAsync(
+                prep.SandboxState, prep.SandboxPlayer, scenario);
+            prep = prep.WithPostMutationBaseline(appliedNotes);
 
             AbstractRoom room = CreateSandboxRoom(prep, scenario);
             await RunManager.Instance.EnterRoom(room);
@@ -130,6 +136,7 @@ internal static class DetachedSandboxRunner
 
         var endBtn = new Button
         {
+            Name = "TrainModeEndSandboxButton",
             Text = "End Test & Return",
             CustomMinimumSize = new Vector2(160f, 30f),
         };

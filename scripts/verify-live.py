@@ -93,6 +93,10 @@ def main() -> int:
         help="Temporarily install <id>/bin/<id>.dll during verification (cleans up on exit)",
     )
     parser.add_argument("--timeout", type=int, default=150, help="Game timeout in seconds")
+    parser.add_argument(
+        "--screenshots",
+        help="Optional directory where LiveVerifyContext saves debug screenshots during live checks",
+    )
     args = parser.parse_args()
 
     # Check if STS2 is already running
@@ -182,6 +186,10 @@ def main() -> int:
         env.setdefault("DISPLAY", ":0")
         env["SteamAppId"] = "2868840"
         env["SteamGameId"] = "2868840"
+        if args.screenshots:
+            shot_dir = Path(args.screenshots).expanduser().resolve()
+            shot_dir.mkdir(parents=True, exist_ok=True)
+            env["LIVEVERIFY_SCREENSHOT_DIR"] = str(shot_dir)
 
         print("Launching Slay the Spire 2 for LiveVerify...")
         proc = subprocess.Popen(

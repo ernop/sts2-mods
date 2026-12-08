@@ -8,24 +8,19 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Achievements;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
-using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
-using MegaCrit.Sts2.Core.Multiplayer.Game;
-using MegaCrit.Sts2.Core.Multiplayer.Game.PeerInput;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
-using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
-using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -173,39 +168,13 @@ internal static class HookCatalog
         Field(typeof(NSceneContainer), "_currentScene", missing);
         Field(typeof(ActiveScreenContext), "Updated", missing);
 
-        Field(typeof(RunManager), "<State>k__BackingField", missing);
-        Method(typeof(RunManager), "InitializeShared", missing, new[]
-        {
-            typeof(INetGameService), typeof(PeerInputSynchronizer), typeof(bool),
-            typeof(DateTimeOffset?), typeof(long), typeof(long), typeof(long), typeof(int)
-        });
-        Method(typeof(RunManager), "InitializeRunLobby", missing);
-
-        Field(typeof(CombatManager), "<StateTracker>k__BackingField", missing);
-        Field(typeof(CombatManager), "<History>k__BackingField", missing);
-        Field(typeof(CombatManager), "_turnState", missing);
-        Field(typeof(CombatManager), "_turnLoopTask", missing);
-        Field(typeof(CombatManager), "_cardOrPotionEffectDepth", missing);
-        Field(typeof(CombatManager), "_playerActionsDisabled", missing);
-        Field(typeof(CombatManager), "<IsPaused>k__BackingField", missing);
-        Field(typeof(CombatManager), "CombatSetUp", missing);
-        Field(typeof(CombatManager), "CombatBegan", missing);
-        Field(typeof(CombatManager), "CombatEnded", missing);
-        Field(typeof(CombatManager), "CombatWon", missing);
-        Field(typeof(CombatManager), "CreaturesChanged", missing);
-        Field(typeof(CombatManager), "TurnStarted", missing);
-        Field(typeof(CombatManager), "TurnEnded", missing);
-        Field(typeof(CombatManager), "PlayerEndedTurn", missing);
-        Field(typeof(CombatManager), "PlayerUnendedTurn", missing);
-        Field(typeof(CombatManager), "AboutToSwitchToEnemyTurn", missing);
-        Field(typeof(CombatManager), "PlayerActionsDisabledChanged", missing);
-
         // SandboxGuards patches
         Method(typeof(SaveManager), "SaveRun", missing);
         Method(typeof(SaveManager), "SaveProgressFile", missing);
         Method(typeof(SaveManager), "UpdateProgressAfterCombatWon", missing);
         Method(typeof(SaveManager), "DeleteCurrentRun", missing);
         Method(typeof(SaveManager), "SaveRunHistory", missing);
+        Method(typeof(SaveManager), "IncrementNumReloads", missing);
         Method(typeof(AchievementsHelper), "CheckForDefeatedAllEnemiesAchievement", missing);
         Method(typeof(AchievementsHelper), "AfterBossDefeated", missing);
         Method(typeof(RunManager), "WriteReplay", missing);
@@ -223,19 +192,12 @@ internal static class HookCatalog
         // StagingPatches
         Method(typeof(RunManager), "EnterRoomInternal", missing, new[] { typeof(AbstractRoom), typeof(bool) });
 
-        // PublicPoolReader & WhatIfPatches
+        // PublicPoolReader & WhatIfHost
         PropertyGetter(typeof(ActModel), "NumberOfWeakEncounters", missing);
         Field(typeof(NCardRewardSelectionScreen), "_options", missing);
-        Method(typeof(NCardRewardSelectionScreen), "_Ready", missing);
         Field(typeof(NRewardsScreen), "_rewardsSet", missing);
-        Method(typeof(NRewardsScreen), "_Ready", missing);
-        Method(typeof(NMerchantInventory), "_Ready", missing);
-        Method(typeof(NRestSiteRoom), "_Ready", missing);
-        Field(typeof(NEventRoom), "_event", missing);
-        Method(typeof(NEventRoom), "_Ready", missing);
 
         // MapPredictor
-        Field(typeof(NMapPoint), "_runState", missing);
         Method(typeof(NMapScreen), "_Ready", missing);
         Method(typeof(NMapScreen), "Close", missing);
         Method(typeof(NMapPoint), "ConnectSignals", missing);
