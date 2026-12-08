@@ -421,7 +421,8 @@ $forbiddenPatterns = @(
     @{ Name = "Superseded RunManager reflection"; Pattern = 'typeof\(RunManager\)[^;\n]*("<State>k__BackingField"|"InitializeShared"|"InitializeRunLobby")' },
     @{ Name = "Superseded NMapPoint._runState reflection"; Pattern = 'typeof\(NMapPoint\)[^;\n]*"_runState"' },
     @{ Name = "Superseded NEventRoom._event reflection"; Pattern = 'typeof\(NEventRoom\)[^;\n]*"_event"' },
-    @{ Name = "Hardcoded CombatManager internals"; Pattern = 'typeof\(CombatManager\)[^;\n]*("_turnState"|"_turnLoopTask"|"<StateTracker>k__BackingField"|"<History>k__BackingField"|"_cardOrPotionEffectDepth"|"_playerActionsDisabled"|"<IsPaused>k__BackingField"|"CombatSetUp"|"CombatBegan"|"CombatEnded"|"CombatWon"|"CreaturesChanged"|"TurnStarted"|"TurnEnded"|"PlayerEndedTurn"|"PlayerUnendedTurn"|"AboutToSwitchToEnemyTurn"|"PlayerActionsDisabledChanged")' }
+    @{ Name = "Hardcoded CombatManager internals"; Pattern = 'typeof\(CombatManager\)[^;\n]*("_turnState"|"_turnLoopTask"|"<StateTracker>k__BackingField"|"<History>k__BackingField"|"_cardOrPotionEffectDepth"|"_playerActionsDisabled"|"<IsPaused>k__BackingField"|"CombatSetUp"|"CombatBegan"|"CombatEnded"|"CombatWon"|"CreaturesChanged"|"TurnStarted"|"TurnEnded"|"PlayerEndedTurn"|"PlayerUnendedTurn"|"AboutToSwitchToEnemyTurn"|"PlayerActionsDisabledChanged")' },
+    @{ Name = "Unsafe EventModel.InitialDescription access (crashes on ownerless Act 2/3 Ancients)"; Pattern = '\.InitialDescription\b' }
 )
 
 foreach ($file in $tmFiles) {

@@ -300,6 +300,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 ? $" | Cyan diamond = REAL ({TrialTableLogic.FormatOutcome(realOverlay.Outcome)}, {TrialTableLogic.FormatHpDelta(realOverlay)} HP, {realOverlay.TurnsTaken}t)"
                 : "";
             TooltipText = $"Outcome spread (left = 0 HP lost, right = {maxScale} HP lost{(history.Any(x => x.Outcome == SandboxOutcome.Defeat) ? " / Death" : "")}; gold line = median {TrainModeStyle.FormatCompactNumber(stats.MedianHpLost)}){realTip}.";
+            CustomMinimumSize = new Vector2(0f, realOverlay != null ? 42f : 28f);
             QueueRedraw();
         }
 
@@ -313,7 +314,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             const float leftPad = 8f;
             const float rightPad = 14f;
             float usableW = Math.Max(12f, w - leftPad - rightPad);
-            float trackY = 10f;
+            float trackY = _realOverlay != null ? 22f : 10f;
 
             int scaleMax = ComputeScaleMax(_items, _realOverlay);
             bool anyDefeats = _items.Any(s => s.Outcome == SandboxOutcome.Defeat) || _realOverlay?.Outcome == SandboxOutcome.Defeat;
@@ -394,8 +395,9 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                     new Color(0.03f, 0.08f, 0.14f), 1.6f, antialiased: true);
                 if (font != null)
                 {
-                    float tagX = rx + 9f + 28f <= w - 4f ? rx + 9f : Math.Max(leftPad + 36f, rx - 34f);
-                    DrawString(font, new Vector2(tagX, h - 2f), "REAL", HorizontalAlignment.Left, -1, 10, TrainModeStyle.HealAqua);
+                    float realW = font.GetStringSize("REAL", HorizontalAlignment.Left, -1, 10).X;
+                    float tagX = Math.Clamp(rx - realW * 0.5f, leftPad, Math.Max(leftPad, leftPad + usableW - realW));
+                    DrawString(font, new Vector2(tagX, 10f), "REAL", HorizontalAlignment.Left, -1, 10, TrainModeStyle.HealAqua);
                 }
             }
 

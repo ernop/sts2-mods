@@ -80,6 +80,9 @@ internal static class TrainModeLiveScenario
         setOverrideDirMethod.Invoke(null, new object?[] { tempStoreDir });
         try
         {
+            // Exhaustive in-run guide sweep (every Event, Ancient incl. Tezcatara, & Encounter while IsInProgress == true)
+            VerifyGuideResolverExhaustive(ctx, state, trainModeAsm);
+
             // 2. Map Hover Predictor UI + Distribution check
             await VerifyMapPredictorUiAsync(ctx, rm, state, mapScreen, trainModeAsm, baselineJson);
 
@@ -100,6 +103,47 @@ internal static class TrainModeLiveScenario
         }
 
         ctx.LogInfo("TrainingMode checks passed");
+    }
+
+    private static void VerifyGuideResolverExhaustive(
+        LiveVerifyContext ctx,
+        RunState state,
+        Assembly trainModeAsm)
+    {
+        Type guideResolverType = trainModeAsm.GetType("TrainMode.Guides.GuideResolver")
+            ?? throw new MissingMemberException("TrainMode.Guides.GuideResolver");
+        MethodInfo buildEvent = guideResolverType.GetMethod("BuildEventGuide", AllStatic)
+            ?? throw new MissingMemberException("GuideResolver.BuildEventGuide");
+        MethodInfo buildCombat = guideResolverType.GetMethod("BuildCombatGuide", AllStatic)
+            ?? throw new MissingMemberException("GuideResolver.BuildCombatGuide");
+
+        int eventCount = 0;
+        bool sawTezcatara = false;
+        bool sawWuppy = false;
+        foreach (EventModel ev in ModelDb.AllEvents.Concat(ModelDb.AllAncients).GroupBy(e => e.Id.Entry).Select(g => g.First()))
+        {
+            object? guide = buildEvent.Invoke(null, new object?[] { ev.CanonicalInstance, state });
+            string? text = guide?.GetType().GetMethod("FormatRichSummary", AllInst)?.Invoke(guide, null) as string;
+            ctx.Assert(!string.IsNullOrWhiteSpace(text), $"BuildEventGuide returned empty summary for {ev.Id.Entry}");
+            eventCount++;
+            if (string.Equals(ev.Id.Entry, "TEZCATARA", StringComparison.Ordinal))
+                sawTezcatara = true;
+            if (string.Equals(ev.Id.Entry, "WUPPY_IN_TROUBLE", StringComparison.Ordinal))
+                sawWuppy = true;
+        }
+        ctx.Assert(sawTezcatara, "Exhaustive guide sweep missed TEZCATARA");
+        ctx.Assert(sawWuppy, "Exhaustive guide sweep missed WUPPY_IN_TROUBLE");
+
+        int encounterCount = 0;
+        foreach (EncounterModel enc in ModelDb.AllEncounters)
+        {
+            object? guide = buildCombat.Invoke(null, new object?[] { enc.CanonicalInstance, state });
+            string? text = guide?.GetType().GetMethod("FormatRichSummary", AllInst)?.Invoke(guide, null) as string;
+            ctx.Assert(!string.IsNullOrWhiteSpace(text), $"BuildCombatGuide returned empty summary for {enc.Id.Entry}");
+            encounterCount++;
+        }
+
+        ctx.LogInfo($"TrainingMode: Verified guides cleanly across {eventCount} events/ancients and {encounterCount} encounters while RunManager.IsInProgress=true");
     }
 
     private static async Task VerifyMapPredictorUiAsync(
@@ -895,6 +939,7 @@ internal static class TrainModeLiveScenario
                 await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
                 List<Creature> enemiesToKill = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Where(e => e.IsAlive).ToList();
                 await CreatureCmd.Kill(enemiesToKill, force: true);
+                await CombatManager.Instance.CheckWinCondition();
 
                 Control? rewardsOverlay = null;
                 bool gotRewards = await ctx.WaitUntilAsync(() =>

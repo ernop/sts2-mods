@@ -49,6 +49,14 @@ $mods = @(
 )
 if ($Only) { $mods = @($mods | Where-Object { $_.Id -eq $Only }) }
 
+if ($CleanLocal -or $Install) {
+    $running = @(Get-Process -Name "SlayTheSpire2" -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) {
+        $pids = ($running | Select-Object -ExpandProperty Id) -join ", "
+        throw "Refusing to modify '$game/mods' while SlayTheSpire2 is running (PID: $pids). Close Slay the Spire 2 first."
+    }
+}
+
 if ($CleanLocal) {
     $modsRoot = Join-Path $game "mods"
     foreach ($mod in $mods) {

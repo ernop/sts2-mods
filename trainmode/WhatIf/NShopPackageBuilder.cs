@@ -240,9 +240,9 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AddTile(
                     relicGrid,
                     name: $"TrainModeShopRelic_{i}",
-                    size: new Vector2(0f, 94f),
+                    size: new Vector2(0f, 108f),
                     texture: relic.Icon,
-                    iconSize: new Vector2(44f, 44f),
+                    iconSize: new Vector2(40f, 40f),
                     title: title,
                     topTag: relic.Rarity.ToString(),
                     topTagColor: TrainModeStyle.LightSlate,
@@ -278,7 +278,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AddTile(
                     potionGrid,
                     name: $"TrainModeShopPotion_{i}",
-                    size: new Vector2(0f, 92f),
+                    size: new Vector2(0f, 108f),
                     texture: potion.Image,
                     iconSize: new Vector2(40f, 40f),
                     title: title,

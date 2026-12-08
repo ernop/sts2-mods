@@ -172,7 +172,12 @@ internal static class GuideResolver
     {
         EventModel canonical = eventModel.CanonicalInstance;
         string title = SafeLocText(canonical.Title, canonical.Id.Entry);
-        string desc = SafeLocText(canonical.InitialDescription, "");
+        // Never invoke CanonicalInstance InitialDescription getter directly: AncientEventModel and
+        // several Act 2/3 events dereference Owner.RunState when RunManager.IsInProgress is true.
+        var initialDescLoc = new LocString(
+            canonical is AncientEventModel ? "ancients" : "events",
+            $"{canonical.Id.Entry}.pages.INITIAL.description");
+        string desc = SafeLocText(initialDescLoc, "");
 
         GeneratedGuideData.Events.TryGetValue(canonical.GetType().Name, out EventStaticGuide? staticGuide);
         string allowedNote = staticGuide?.IsAllowedSummary ?? "";
