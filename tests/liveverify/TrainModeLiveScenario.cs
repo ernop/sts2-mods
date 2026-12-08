@@ -109,13 +109,21 @@ internal static class TrainModeLiveScenario
             {
                 if (pt == null) continue;
                 pt.EmitSignal(Control.SignalName.MouseEntered);
-                await LiveVerifyContext.AwaitFrames(mapScreen, 2);
+                await LiveVerifyContext.AwaitFrames(mapScreen, 3);
 
                 if (ctx.Assert(panel.Visible, $"Predictor panel did not appear on hover ({pt.Point.PointType})"))
                 {
                     Rect2 r = panel.GetGlobalRect();
                     ctx.Assert(r.Position.Y >= 88f && r.End.Y <= vpSize.Y - 80f,
                         $"Predictor panel Y bounds [{r.Position.Y:F1}, {r.End.Y:F1}] intrude on TopBar or bottom controls (vpY={vpSize.Y:F1})");
+                    if (pt.Point.PointType is MapPointType.Monster or MapPointType.Elite)
+                    {
+                        int visualCount = CountDescendantCreatureVisuals(panel);
+                        ctx.Assert(visualCount > 0,
+                            $"Predictor panel rendered {visualCount} NCreatureVisuals for {pt.Point.PointType} (expected >= 1)");
+                    }
+                    if (pt == monsterPt)
+                        ctx.SaveDebugScreenshot(mapScreen, "map_predictor");
                 }
 
                 object pred = predictMethod.Invoke(null, new object[] { state, pt.Point })!;
@@ -127,7 +135,6 @@ internal static class TrainModeLiveScenario
             }
         }
 
-        ctx.SaveDebugScreenshot(mapScreen, "map_predictor");
         mapScreen.Close();
         await LiveVerifyContext.AwaitFrames(mapScreen, 6);
         if (panel != null && GodotObject.IsInstanceValid(panel))
@@ -136,8 +143,26 @@ internal static class TrainModeLiveScenario
         ctx.AssertGameStateUnchanged(rm, baselineJson, "MapNodePredictor UI hover");
     }
 
+    private static int CountDescendantCreatureVisuals(Node root)
+    {
+        int count = 0;
+        foreach (Node child in root.GetChildren())
+        {
+            if (child is MegaCrit.Sts2.Core.Nodes.Combat.NCreatureVisuals)
+                count++;
+            count += CountDescendantCreatureVisuals(child);
+        }
+        return count;
+    }
+
     private static void ValidatePredictionDistribution(LiveVerifyContext ctx, MapPointType ptType, object pred)
     {
+        string formatted = (string)(pred.GetType().GetProperty("FormattedText", AllInst)!.GetValue(pred) ?? "");
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(formatted, @"(\d+(?:\.\d+)?)%"))
+        {
+            if (double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out double pct))
+                ctx.Assert(pct <= 100.0 + 1e-6, $"Invalid percentage >100% in predictor FormattedText: {m.Value}");
+        }
         static double SumProb(object list)
         {
             double sum = 0.0;

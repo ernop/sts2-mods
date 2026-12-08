@@ -19,6 +19,19 @@ using TrainMode.Guides;
 
 namespace TrainMode.MapPredictor;
 
+internal sealed record EncounterPreviewRow(
+    string EncounterId,
+    string PercentLabel,
+    string DisplayName,
+    string? SecondaryLabel,
+    bool ExcludedByLastTag,
+    IReadOnlyList<MonsterModel> PreviewMonsters);
+
+internal sealed record EncounterPreviewSection(
+    string Header,
+    IReadOnlyList<EncounterPreviewRow> Rows,
+    int OverflowCount);
+
 internal sealed record MapPredictionResult(
     MapCoord Coord,
     int PredictedRunFloor,
@@ -32,7 +45,9 @@ internal sealed record MapPredictionResult(
     IReadOnlyList<EncounterProbability> MonsterDistribution,
     IReadOnlyList<EncounterProbability> EliteDistribution,
     IReadOnlyList<string> EligibleEventNames,
-    string FormattedText);
+    string FormattedText,
+    string SummaryText,
+    IReadOnlyList<EncounterPreviewSection> EncounterSections);
 
 /// <summary>
 /// Computes ex-seed probability distributions for any map node using ONLY canonical Act pools,
@@ -187,7 +202,9 @@ internal static class MapNodePredictor
             minHallwaysBefore,
             maxHallwaysBefore,
             minElitesBefore,
-            maxElitesBefore);
+            maxElitesBefore,
+            out string summaryText,
+            out IReadOnlyList<EncounterPreviewSection> encounterSections);
 
         return new MapPredictionResult(
             targetPoint.coord,
@@ -202,7 +219,9 @@ internal static class MapNodePredictor
             monsterDist,
             eliteDist,
             eventNames,
-            text);
+            text,
+            summaryText,
+            encounterSections);
     }
 
     private static MapPredictionResult BuildVisitedPrediction(
@@ -227,6 +246,7 @@ internal static class MapNodePredictor
             }
         }
 
+        string visitedText = sb.ToString().TrimEnd();
         return new MapPredictionResult(
             targetPoint.coord,
             floor,
@@ -240,7 +260,9 @@ internal static class MapNodePredictor
             Array.Empty<EncounterProbability>(),
             Array.Empty<EncounterProbability>(),
             Array.Empty<string>(),
-            sb.ToString().TrimEnd());
+            visitedText,
+            visitedText,
+            Array.Empty<EncounterPreviewSection>());
     }
 
     private static List<IReadOnlyList<MapPathStep>> EnumeratePaths(
@@ -443,40 +465,59 @@ internal static class MapNodePredictor
         int minHallwaysBefore,
         int maxHallwaysBefore,
         int minElitesBefore,
-        int maxElitesBefore)
+        int maxElitesBefore,
+        out string summaryText,
+        out IReadOnlyList<EncounterPreviewSection> encounterSections)
     {
         var sb = new StringBuilder();
+        var summarySb = new StringBuilder();
+        var sections = new List<EncounterPreviewSection>();
 
         if (targetPoint.PointType == MapPointType.Unknown && unknownOdds != null)
         {
             sb.AppendLine("Room Type Distribution (ex-seed):");
+            summarySb.AppendLine("Room Type Distribution (ex-seed):");
             AppendOddsLine(sb, "Event", unknownOdds.Event);
+            AppendOddsLine(summarySb, "Event", unknownOdds.Event);
             AppendOddsLine(sb, "Monster (Hallway)", unknownOdds.Monster);
+            AppendOddsLine(summarySb, "Monster (Hallway)", unknownOdds.Monster);
             AppendOddsLine(sb, "Shop", unknownOdds.Shop);
+            AppendOddsLine(summarySb, "Shop", unknownOdds.Shop);
             AppendOddsLine(sb, "Treasure", unknownOdds.Treasure);
+            AppendOddsLine(summarySb, "Treasure", unknownOdds.Treasure);
             AppendOddsLine(sb, "Elite", unknownOdds.Elite);
+            AppendOddsLine(summarySb, "Elite", unknownOdds.Elite);
 
             if (unknownOdds.Blacklisted.Count > 0)
-                sb.AppendLine($"  Excluded here: {string.Join(", ", unknownOdds.Blacklisted)}");
+            {
+                string blLine = $"  Excluded here: {string.Join(", ", unknownOdds.Blacklisted)}";
+                sb.AppendLine(blLine);
+                summarySb.AppendLine(blLine);
+            }
 
             if (monsterDist.Count > 0 && unknownOdds.Monster > 0.001)
             {
                 sb.AppendLine();
                 string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore, immediate);
-                sb.AppendLine($"If Monster ({poolLabel}):");
+                string header = $"If Monster ({poolLabel}):";
+                sb.AppendLine(header);
                 AppendTopEncounters(sb, monsterDist, marginalScale: unknownOdds.Monster, maxLines: 6);
+                sections.Add(BuildEncounterSection(state.Act, header, monsterDist, marginalScale: unknownOdds.Monster, maxLines: 5));
             }
 
             if (eventNames.Count > 0 && unknownOdds.Event > 0.001)
             {
                 sb.AppendLine();
-                double eachPct = 100.0 / eventNames.Count;
-                sb.AppendLine($"Eligible Events ({eventNames.Count} remaining, ~{eachPct:0.#}% each):");
+                summarySb.AppendLine();
+                string evHeader = $"Eligible Events ({eventNames.Count} remaining, ~{PublicDistributionMath.FormatPercent(1.0 / eventNames.Count)} each):";
+                sb.AppendLine(evHeader);
+                summarySb.AppendLine(evHeader);
                 int showCount = Math.Min(6, eventNames.Count);
                 string preview = string.Join(", ", eventNames.Take(showCount));
                 if (eventNames.Count > showCount)
                     preview += $", +{eventNames.Count - showCount} more";
                 sb.AppendLine($"  {preview}");
+                summarySb.AppendLine($"  {preview}");
             }
 
             if (eliteDist.Count > 0 && unknownOdds.Elite > 0.001)
@@ -484,33 +525,54 @@ internal static class MapNodePredictor
                 sb.AppendLine();
                 sb.AppendLine("If Elite:");
                 AppendTopEncounters(sb, eliteDist, marginalScale: unknownOdds.Elite, maxLines: 4);
+                sections.Add(BuildEncounterSection(state.Act, "If Elite:", eliteDist, marginalScale: unknownOdds.Elite, maxLines: 4));
             }
         }
         else if (targetPoint.PointType == MapPointType.Monster)
         {
             string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore, immediate);
-            sb.AppendLine($"Hallway Pool ({poolLabel}):");
+            string header = $"Hallway Pool ({poolLabel}):";
+            sb.AppendLine(header);
             AppendTopEncounters(sb, monsterDist, marginalScale: null, maxLines: 10);
+            sections.Add(BuildEncounterSection(state.Act, header, monsterDist, marginalScale: null, maxLines: 10));
         }
         else if (targetPoint.PointType == MapPointType.Elite)
         {
             string eliteProgress = minElitesBefore == maxElitesBefore
                 ? $"Prior Elites: {minElitesBefore}"
                 : $"Prior Elites along paths: {minElitesBefore}-{maxElitesBefore}";
-            sb.AppendLine($"Elite Pool ({eliteProgress}):");
+            string header = $"Elite Pool ({eliteProgress}):";
+            sb.AppendLine(header);
             AppendTopEncounters(sb, eliteDist, marginalScale: null, maxLines: 6);
+            sections.Add(BuildEncounterSection(state.Act, header, eliteDist, marginalScale: null, maxLines: 6));
         }
         else if (targetPoint.PointType == MapPointType.Boss)
         {
             bool isSecondBoss = state.Map.SecondBossMapPoint == targetPoint && state.Act.HasSecondBoss && state.Act.SecondBossEncounter != null;
             EncounterModel bossEnc = (isSecondBoss ? state.Act.SecondBossEncounter! : state.Act.BossEncounter).CanonicalInstance;
-            sb.AppendLine($"Act Boss (public map icon): {GuideResolver.SafeLocText(bossEnc.Title, bossEnc.Id.Entry)}");
+            string bossTitle = GuideResolver.SafeLocText(bossEnc.Title, bossEnc.Id.Entry);
+            sb.AppendLine($"Act Boss (public map icon): {bossTitle}");
             CombatGuide guide = GuideResolver.BuildCombatGuide(bossEnc, state);
+            var hpParts = new List<string>(guide.Monsters.Count);
             foreach (MonsterGuide mg in guide.Monsters)
             {
                 string hpText = mg.MinHp == mg.MaxHp ? $"{mg.MinHp}" : $"{mg.MinHp}-{mg.MaxHp}";
                 sb.AppendLine($"  {mg.Name} ({hpText} HP)");
+                hpParts.Add($"{mg.Name} ({hpText} HP)");
             }
+            sections.Add(new EncounterPreviewSection(
+                "Act Boss (public map icon):",
+                new[]
+                {
+                    new EncounterPreviewRow(
+                        bossEnc.Id.Entry,
+                        "100%",
+                        bossTitle,
+                        hpParts.Count > 0 ? string.Join(" · ", hpParts) : null,
+                        ExcludedByLastTag: false,
+                        GetPreviewMonsters(bossEnc))
+                },
+                OverflowCount: 0));
             if (!immediate && paths.Count > 0)
             {
                 static string Range(int min, int max) => min == max ? $"{min}" : $"{min}-{max}";
@@ -522,14 +584,18 @@ internal static class MapNodePredictor
                 int maxR = paths.Max(p => p.Count(s => s.MapPointType == "RestSite"));
                 int minU = paths.Min(p => p.Count(s => s.MapPointType == "Unknown"));
                 int maxU = paths.Max(p => p.Count(s => s.MapPointType == "Unknown"));
-                sb.AppendLine($"Path ahead: {Range(minM, maxM)} Fights | {Range(minE, maxE)} Elites | {Range(minR, maxR)} Rests | {Range(minU, maxU)} ?");
+                string pathLine = $"Path ahead: {Range(minM, maxM)} Fights | {Range(minE, maxE)} Elites | {Range(minR, maxR)} Rests | {Range(minU, maxU)} ?";
+                sb.AppendLine(pathLine);
+                summarySb.AppendLine(pathLine);
             }
         }
         else if (targetPoint.PointType == MapPointType.Ancient)
         {
             AncientEventModel ancient = state.Act.Ancient;
             string name = GuideResolver.SafeLocText(ancient.Title, ancient.Id.Entry);
-            sb.AppendLine($"Ancient (public map icon): {name}");
+            string line = $"Ancient (public map icon): {name}";
+            sb.AppendLine(line);
+            summarySb.AppendLine(line);
         }
         else if (targetPoint.PointType == MapPointType.Shop)
         {
@@ -537,9 +603,13 @@ internal static class MapNodePredictor
             if (me != null)
             {
                 var removal = new MerchantCardRemovalEntry(me);
-                sb.AppendLine($"Gold: {me.Gold}g | Removal Cost: {removal.Cost}g");
+                string goldLine = $"Gold: {me.Gold}g | Removal Cost: {removal.Cost}g";
+                sb.AppendLine(goldLine);
+                summarySb.AppendLine(goldLine);
             }
-            sb.AppendLine($"Card Odds: Common {CardRarityOdds.ShopCommonOdds * 100f:0}% | Uncommon 37% | Rare {CardRarityOdds.ShopRareOdds * 100f:0}%");
+            string oddsLine = $"Card Odds: Common {PublicDistributionMath.FormatPercent(CardRarityOdds.ShopCommonOdds)} | Uncommon 37% | Rare {PublicDistributionMath.FormatPercent(CardRarityOdds.ShopRareOdds)}";
+            sb.AppendLine(oddsLine);
+            summarySb.AppendLine(oddsLine);
         }
         else if (targetPoint.PointType == MapPointType.RestSite)
         {
@@ -548,16 +618,88 @@ internal static class MapNodePredictor
             {
                 int heal = (int)HealRestSiteOption.GetHealAmount(me);
                 int upgradable = PileType.Deck.GetPile(me).Cards.Count(c => c.IsUpgradable);
-                sb.AppendLine($"HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp} (Rest +{heal} HP)");
-                sb.AppendLine($"Smith: {upgradable} upgradable card(s)");
+                string hpLine = $"HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp} (Rest +{heal} HP)";
+                string smithLine = $"Smith: {upgradable} upgradable card(s)";
+                sb.AppendLine(hpLine);
+                sb.AppendLine(smithLine);
+                summarySb.AppendLine(hpLine);
+                summarySb.AppendLine(smithLine);
             }
         }
         else if (targetPoint.PointType == MapPointType.Treasure)
         {
-            sb.AppendLine("Chest Relic Rarity: Common 50% | Uncommon 33% | Rare 17%");
+            const string chestLine = "Chest Relic Rarity: Common 50% | Uncommon 33% | Rare 17%";
+            sb.AppendLine(chestLine);
+            summarySb.AppendLine(chestLine);
         }
 
+        summaryText = summarySb.ToString().TrimEnd();
+        encounterSections = sections;
         return sb.ToString().TrimEnd();
+    }
+
+    private static IReadOnlyList<MonsterModel> GetPreviewMonsters(EncounterModel? encounter)
+    {
+        if (encounter == null)
+            return Array.Empty<MonsterModel>();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<MonsterModel>(3);
+        foreach (MonsterModel m in encounter.CanonicalInstance.AllPossibleMonsters)
+        {
+            MonsterModel canonical = m.CanonicalInstance;
+            if (seen.Add(canonical.Id.Entry))
+            {
+                list.Add(canonical);
+                if (list.Count >= 3)
+                    break;
+            }
+        }
+        return list;
+    }
+
+    private static EncounterPreviewSection BuildEncounterSection(
+        ActModel act,
+        string header,
+        IReadOnlyList<EncounterProbability> dist,
+        double? marginalScale,
+        int maxLines)
+    {
+        var rows = new List<EncounterPreviewRow>();
+        int overflow = 0;
+        foreach (EncounterProbability ep in dist)
+        {
+            if (ep.Probability <= 0.0001 && !ep.ExcludedByLastTag)
+                continue;
+            if (rows.Count >= maxLines)
+            {
+                overflow = dist.Count(e => e.Probability > 0.0001) - rows.Count;
+                break;
+            }
+
+            EncounterModel? enc = PublicPoolReader.FindEncounterById(act, ep.Id);
+            IReadOnlyList<MonsterModel> monsters = GetPreviewMonsters(enc);
+
+            string pctLabel;
+            string? secondary = null;
+            if (ep.ExcludedByLastTag)
+            {
+                pctLabel = "0%";
+                secondary = "no repeat/shared tag";
+            }
+            else if (marginalScale.HasValue)
+            {
+                pctLabel = PublicDistributionMath.FormatPercent(ep.Probability);
+                secondary = $"{PublicDistributionMath.FormatPercent(ep.Probability * marginalScale.Value)} overall";
+            }
+            else
+            {
+                pctLabel = PublicDistributionMath.FormatPercent(ep.Probability);
+            }
+
+            rows.Add(new EncounterPreviewRow(ep.Id, pctLabel, ep.DisplayName, secondary, ep.ExcludedByLastTag, monsters));
+        }
+        return new EncounterPreviewSection(header, rows, Math.Max(0, overflow));
     }
 
     private static string BuildHallwayPoolHeader(
@@ -582,7 +724,7 @@ internal static class MapNodePredictor
     private static void AppendOddsLine(StringBuilder sb, string label, double prob)
     {
         if (prob <= 0.0001) return;
-        sb.AppendLine($"  {label,-18} {prob * 100.0,5:0.0}%");
+        sb.AppendLine($"  {label,-18} {PublicDistributionMath.FormatPercent(prob),6}");
     }
 
     private static void AppendTopEncounters(
@@ -605,16 +747,18 @@ internal static class MapNodePredictor
             }
             if (ep.ExcludedByLastTag)
             {
-                sb.AppendLine($"  0.0%  {ep.DisplayName} [no repeat/shared tag]");
+                sb.AppendLine($"     0%  {ep.DisplayName} [no repeat/shared tag]");
             }
             else if (marginalScale.HasValue)
             {
-                double overall = ep.Probability * marginalScale.Value * 100.0;
-                sb.AppendLine($"  {ep.Probability * 100.0,5:0.1}%  {ep.DisplayName} ({overall:0.1}% overall)");
+                string pct = PublicDistributionMath.FormatPercent(ep.Probability);
+                string overall = PublicDistributionMath.FormatPercent(ep.Probability * marginalScale.Value);
+                sb.AppendLine($"  {pct,5}  {ep.DisplayName} ({overall} overall)");
             }
             else
             {
-                sb.AppendLine($"  {ep.Probability * 100.0,5:0.1}%  {ep.DisplayName}");
+                string pct = PublicDistributionMath.FormatPercent(ep.Probability);
+                sb.AppendLine($"  {pct,5}  {ep.DisplayName}");
             }
             shown++;
         }

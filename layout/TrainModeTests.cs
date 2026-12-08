@@ -105,6 +105,18 @@ internal static class TrainModeTests
             expect(seen.Add(s), $"alt seed {s} is distinct from real seed and prior alt seeds");
         }
 
-        Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, and alt-seed uniqueness: ok");
+        // 6. FormatPercent formatting (guards against C# ":0.1" literal-"1" bug, e.g. 251%)
+        expect(PublicDistributionMath.FormatPercent(0.25) == "25%",
+            $"FormatPercent(0.25) expected 25%, got {PublicDistributionMath.FormatPercent(0.25)}");
+        expect(PublicDistributionMath.FormatPercent(1.0 / 3.0) == "33.3%",
+            $"FormatPercent(1/3) expected 33.3%, got {PublicDistributionMath.FormatPercent(1.0 / 3.0)}");
+        expect(PublicDistributionMath.FormatPercent(0.0) == "0%",
+            $"FormatPercent(0) expected 0%, got {PublicDistributionMath.FormatPercent(0.0)}");
+        expect(PublicDistributionMath.FormatPercent(1.0) == "100%",
+            $"FormatPercent(1) expected 100%, got {PublicDistributionMath.FormatPercent(1.0)}");
+        expect(PublicDistributionMath.FormatPercent(1.0 / 6.0) == "16.7%",
+            $"FormatPercent(1/6) expected 16.7%, got {PublicDistributionMath.FormatPercent(1.0 / 6.0)}");
+
+        Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, and percent formatting: ok");
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace TrainMode.Core;
@@ -54,6 +55,19 @@ internal static class PublicDistributionMath
     public const float BaseEliteOdds = -1f;
     public const float BaseTreasureOdds = 0.02f;
     public const float BaseShopOdds = 0.03f;
+
+    /// <summary>
+    /// Formats a probability in [0, 1] as a clean percentage (e.g. "25%", "33.3%", "0%").
+    /// Avoids C# custom format string traps such as ":0.1" (where "1" is a literal character).
+    /// </summary>
+    public static string FormatPercent(double probability)
+    {
+        double pct = Math.Clamp(probability, 0.0, 1.0) * 100.0;
+        double rounded1 = Math.Round(pct, 1, MidpointRounding.AwayFromZero);
+        if (Math.Abs(rounded1 - Math.Round(rounded1)) < 0.05)
+            return Math.Round(rounded1).ToString("0", CultureInfo.InvariantCulture) + "%";
+        return rounded1.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+    }
 
     public static IReadOnlyList<EncounterProbability> ComputeGrabBagNextDistribution(
         IReadOnlyList<EncounterSpec> pool,
