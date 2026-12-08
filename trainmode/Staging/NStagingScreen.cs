@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
@@ -12,6 +14,7 @@ using TrainMode.Core;
 using TrainMode.Guides;
 using TrainMode.Sandbox;
 using TrainMode.UI;
+using TrainMode.WhatIf;
 
 namespace TrainMode.Staging;
 
@@ -53,15 +56,18 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly Func<string, bool, System.Threading.Tasks.Task> _onRunAltSeed;
     private readonly StateSnapshot _currentStateSnapshot;
     private readonly string? _encounterId;
+    private readonly LastCardChoiceContext? _lastCardChoice;
 
     private RichTextLabel _guideLabel = null!;
     private NMatchScopeBar _scopeBar = null!;
     private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
     private Label _emptyHintLabel = null!;
+    private NComparisonSummaryTable _comparisonTable = null!;
     private NOutcomeRangeStrip _rangeStrip = null!;
     private NTrialHistoryTable _historyTable = null!;
     private Button _practiceBtn = null!;
     private Button _replayBtn = null!;
+    private Button? _lastChoiceBtn;
     private Button _enterRealBtn = null!;
     private bool _busy;
 
@@ -78,8 +84,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _altSeeds = altSeeds;
         _onEnterReal = onEnterReal;
         _onRunAltSeed = onRunAltSeed;
-        _currentStateSnapshot = RunStateRecorder.BuildStateSnapshot(runState, LocalContext.GetMe(runState)!);
+        Player me = LocalContext.GetMe(runState)!;
+        _currentStateSnapshot = RunStateRecorder.BuildStateSnapshot(runState, me);
         _encounterId = (_room as CombatRoom)?.Encounter?.Id.Entry;
+        _lastCardChoice = _room is CombatRoom ? LastCardChoiceResolver.TryResolve(runState, me) : null;
 
         Name = "TrainModeStagingScreen";
         AnchorLeft = 0f;
@@ -212,6 +220,20 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _replayBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnReplayPressed));
         rightBox.AddChild(_replayBtn);
 
+        if (_lastCardChoice != null && _room is CombatRoom)
+        {
+            _lastChoiceBtn = new Button
+            {
+                Name = "TrainModeStagingLastChoiceBtn",
+                Text = $"What If Last Card Choice? (F{_lastCardChoice.Floor})",
+                TooltipText = _lastCardChoice.SummaryTooltip,
+                CustomMinimumSize = new Vector2(0f, 36f),
+            };
+            _lastChoiceBtn.AddThemeColorOverride("font_color", new Color(0.66f, 0.88f, 1.0f));
+            _lastChoiceBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnLastCardChoicePressed));
+            rightBox.AddChild(_lastChoiceBtn);
+        }
+
         _enterRealBtn = new Button
         {
             Name = "TrainModeStagingEnterRealBtn",
@@ -246,6 +268,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         };
         TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, 14, TrainModeStyle.MutedGray);
         rightBox.AddChild(_emptyHintLabel);
+
+        _comparisonTable = new NComparisonSummaryTable();
+        rightBox.AddChild(_comparisonTable);
 
         _rangeStrip = new NOutcomeRangeStrip();
         rightBox.AddChild(_rangeStrip);
@@ -287,10 +312,37 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             _ => sessionHistory,
         };
 
+        bool hasMultiCandidates = displayed.Select(s => s.CandidateLabel).Distinct(StringComparer.Ordinal).Count() > 1;
+        _comparisonTable.UpdateGroups(hasMultiCandidates ? displayed : Array.Empty<SandboxRunSummary>());
+        _historyTable.SetShowCandidateColumn(hasMultiCandidates);
         _historyTable.SetShowSourceColumn(_activeScope != StateMatchScope.CurrentSession);
         _emptyHintLabel.Visible = displayed.Count == 0;
         _rangeStrip.UpdateHistory(displayed, AltSeedSession.ComputeOutcomeRangeStats(displayed));
         _historyTable.SetHistory(displayed);
+    }
+
+    private void OnLastCardChoicePressed()
+    {
+        if (_busy || _lastCardChoice == null || _room is not CombatRoom cr)
+            return;
+
+        Player? me = LocalContext.GetMe(_runState);
+        int hp = me?.Creature.CurrentHp ?? 1;
+        var pinned = new WhatIfTarget(
+            $"This Staged Fight: {GetRoomTitle(_room)}",
+            IsRandomWeighted: false,
+            FixedEncounterId: cr.Encounter.CanonicalInstance.Id.Entry,
+            WeightedPool: null);
+
+        var session = new WhatIfDecisionSession(
+            $"Last Card Choice (Floor {_lastCardChoice.Floor})",
+            _altSeeds,
+            _lastCardChoice.Candidates,
+            hp,
+            pinnedPrimaryTarget: pinned,
+            onClosedCallback: RefreshSummary);
+
+        NWhatIfPanel.OpenForSession(session, _runState);
     }
 
     private async void OnPracticePressed()
@@ -333,6 +385,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _busy = busy;
         _practiceBtn.Disabled = busy;
         _replayBtn.Disabled = busy;
+        if (_lastChoiceBtn != null && GodotObject.IsInstanceValid(_lastChoiceBtn))
+            _lastChoiceBtn.Disabled = busy;
         _enterRealBtn.Disabled = busy;
     }
 

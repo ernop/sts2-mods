@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+
+namespace TrainMode.Core;
+
+internal sealed record CardChoiceOptionSpec(
+    string CardId,
+    string Title,
+    int UpgradeLevel,
+    bool WasPicked,
+    int OptionIndex);
+
+internal sealed record DeckCardSpec(
+    int DeckIndex,
+    string CardId,
+    int UpgradeLevel,
+    int? FloorAddedToDeck);
+
+internal sealed record ResolvedCardChoiceGroup(
+    int Floor,
+    int? PickedOptionIndex,
+    int? MatchedDeckIndex,
+    bool PickedCardUpgradedSince,
+    IReadOnlyList<CardChoiceOptionSpec> Options);
+
+internal static class LastCardChoiceLogic
+{
+    public static IReadOnlyList<CardChoiceOptionSpec> ExtractLastRewardSlice(IReadOnlyList<CardChoiceOptionSpec> floorChoices)
+    {
+        if (floorChoices.Count == 0)
+            return Array.Empty<CardChoiceOptionSpec>();
+
+        var pickedIndices = new List<int>();
+        for (int i = 0; i < floorChoices.Count; i++)
+        {
+            if (floorChoices[i].WasPicked)
+                pickedIndices.Add(i);
+        }
+
+        if (pickedIndices.Count == 0)
+        {
+            int count = Math.Min(3, floorChoices.Count);
+            return floorChoices.Count > 4
+                ? floorChoices.Skip(floorChoices.Count - count).ToList()
+                : floorChoices;
+        }
+
+        int lastPicked = pickedIndices[^1];
+        int trailingAfterLast = floorChoices.Count - 1 - lastPicked;
+        if (trailingAfterLast >= 4)
+            return floorChoices.Skip(floorChoices.Count - 3).ToList();
+
+        if (pickedIndices.Count >= 2)
+        {
+            int prevPicked = pickedIndices[^2];
+            if (floorChoices.Count % 3 == 0)
+            {
+                int chunkStart = (lastPicked / 3) * 3;
+                if (chunkStart > prevPicked)
+                    return floorChoices.Skip(chunkStart).Take(3).ToList();
+            }
+            return floorChoices.Skip(prevPicked + 1).ToList();
+        }
+
+        if (floorChoices.Count > 4)
+        {
+            int start = Math.Max(0, Math.Min(lastPicked, floorChoices.Count - 3));
+            if (floorChoices.Count % 3 == 0 && (lastPicked / 3) * 3 >= 3)
+                start = (lastPicked / 3) * 3;
+            return floorChoices.Skip(start).ToList();
+        }
+
+        return floorChoices;
+    }
+
+    public static (int? MatchedDeckIndex, bool UpgradedSince) MatchPickedDeckIndex(
+        IReadOnlyList<DeckCardSpec> deck,
+        CardChoiceOptionSpec picked,
+        int choiceFloor)
+    {
+        // 1. Exact CardId + acquisition floor + upgrade level (prefer newest copy).
+        for (int i = deck.Count - 1; i >= 0; i--)
+        {
+            DeckCardSpec d = deck[i];
+            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal) &&
+                d.FloorAddedToDeck == choiceFloor &&
+                d.UpgradeLevel == picked.UpgradeLevel)
+            {
+                return (d.DeckIndex, false);
+            }
+        }
+
+        // 2. Exact CardId + acquisition floor (picked card was later upgraded at Rest Site / Event).
+        for (int i = deck.Count - 1; i >= 0; i--)
+        {
+            DeckCardSpec d = deck[i];
+            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal) &&
+                d.FloorAddedToDeck == choiceFloor)
+            {
+                return (d.DeckIndex, d.UpgradeLevel > picked.UpgradeLevel);
+            }
+        }
+
+        // 3. Fallback: latest copy matching CardId regardless of floor metadata.
+        for (int i = deck.Count - 1; i >= 0; i--)
+        {
+            DeckCardSpec d = deck[i];
+            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal))
+                return (d.DeckIndex, d.UpgradeLevel > picked.UpgradeLevel);
+        }
+
+        return (null, false);
+    }
+}
+
+internal sealed record DebriefMetrics(
+    string RealHeadline,
+    string ComparisonHeadline,
+    IReadOnlyList<SandboxRunSummary> MatchingSims,
+    IReadOnlyList<SandboxRunSummary> BaselineSims,
+    IReadOnlyList<SandboxRunSummary> AllWithReal);
+
+internal static class PostCombatDebriefLogic
+{
+    public static DebriefMetrics Build(
+        SandboxRunSummary realOutcome,
+        IReadOnlyList<SandboxRunSummary> stagedSims,
+        string? encounterId,
+        string encounterName)
+    {
+        var matching = new List<SandboxRunSummary>();
+        foreach (SandboxRunSummary s in stagedSims)
+        {
+            bool idMatch = !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(s.EncounterId)
+                ? string.Equals(s.EncounterId, encounterId, StringComparison.Ordinal)
+                : string.Equals(s.TargetName, encounterName, StringComparison.OrdinalIgnoreCase);
+            if (idMatch)
+                matching.Add(s);
+        }
+
+        var baseline = matching
+            .Where(s => string.Equals(s.CandidateLabel, "Current State", StringComparison.Ordinal) ||
+                        s.CandidateLabel.StartsWith("Current Deck", StringComparison.Ordinal))
+            .ToList();
+
+        SandboxRunSummary realTagged = realOutcome with
+        {
+            IsReal = true,
+            IsCrossRun = false,
+            CandidateLabel = "REAL (Actual)",
+        };
+
+        string outcomeStr = TrialTableLogic.FormatOutcome(realTagged.Outcome);
+        string hpStr = TrialTableLogic.FormatHpDelta(realTagged);
+        string hpSuffix = realTagged.NetHpDelta == 0 ? "0" : hpStr;
+        string potStr = TrialTableLogic.FormatPotionDelta(realTagged);
+        string potSeg = potStr == "—" ? "" : $" · {potStr}";
+        string realHeadline =
+            $"REAL: {outcomeStr} · {hpSuffix} HP ({realTagged.StartHp}→{realTagged.EndHpFinal}/{realTagged.EndMaxHp}) · {realTagged.TurnsTaken.ToString(CultureInfo.InvariantCulture)}t{potSeg}";
+
+        IReadOnlyList<SandboxRunSummary> refGroup = baseline.Count > 0 ? baseline : matching;
+        string refNoun = baseline.Count > 0 ? "baseline sim" : "sim";
+        string comparisonHeadline;
+        if (refGroup.Count == 0)
+        {
+            comparisonHeadline = "No matching sims on file for this encounter.";
+        }
+        else
+        {
+            OutcomeRangeStats st = AltSeedSession.ComputeOutcomeRangeStats(refGroup);
+            int beatCount = 0;
+            if (realTagged.Outcome != SandboxOutcome.Defeat)
+            {
+                int realLoss = Math.Max(0, -realTagged.NetHpDelta);
+                int realNet = realTagged.NetHpDelta;
+                foreach (SandboxRunSummary sim in refGroup)
+                {
+                    if (sim.Outcome == SandboxOutcome.Defeat)
+                        beatCount++;
+                    else if (realTagged.NetHpDelta > 0)
+                    {
+                        if (sim.NetHpDelta < realNet)
+                            beatCount++;
+                    }
+                    else if (Math.Max(0, -sim.NetHpDelta) > realLoss)
+                        beatCount++;
+                }
+            }
+
+            string medLoss = FormatCompactLoss(st.MedianHpLost);
+            string rangeStr = st.MinHpLost == st.MaxHpLost
+                ? FormatCompactSignedInt(-st.MinHpLost)
+                : $"{FormatCompactSignedInt(-st.MinHpLost)}..{FormatCompactSignedInt(-st.MaxHpLost)}";
+            string defeatPart = st.Defeats > 0 ? $", {st.Defeats.ToString(CultureInfo.InvariantCulture)}L" : "";
+            string plural = refGroup.Count == 1 ? "" : "s";
+            comparisonHeadline =
+                $"vs {refGroup.Count.ToString(CultureInfo.InvariantCulture)} {refNoun}{plural}: median {medLoss} HP (range {rangeStr}{defeatPart}) — beat {beatCount.ToString(CultureInfo.InvariantCulture)}/{refGroup.Count.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        var allWithReal = new List<SandboxRunSummary>(1 + matching.Count) { realTagged };
+        allWithReal.AddRange(matching);
+
+        return new DebriefMetrics(realHeadline, comparisonHeadline, matching, baseline, allWithReal);
+    }
+
+    private static string FormatCompactLoss(double hpLost)
+    {
+        if (Math.Abs(hpLost) < 0.05)
+            return "0";
+        double rounded = Math.Round(hpLost, 1);
+        return Math.Abs(rounded - Math.Round(rounded)) < 0.05
+            ? "-" + ((int)Math.Round(rounded)).ToString(CultureInfo.InvariantCulture)
+            : "-" + rounded.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatCompactSignedInt(int v) =>
+        v == 0 ? "0" : v.ToString(CultureInfo.InvariantCulture);
+}
+
+internal sealed record ShopCartItemSpec(
+    string Key,
+    string Kind,
+    string ShortTitle,
+    int Cost,
+    bool IsPotion);
+
+internal sealed record ShopCartEvaluation(
+    int TotalCost,
+    int RemainingGold,
+    int SelectedPotions,
+    bool CanAffordMoreGold,
+    bool HasPotionCapacity,
+    string CompactLabel,
+    string FullDescription);
+
+internal static class ShopPackageLogic
+{
+    public static bool CanAddItem(
+        int playerGold,
+        int currentPotions,
+        int maxPotionSlots,
+        IReadOnlyList<ShopCartItemSpec> selected,
+        int removalCostIfActive,
+        ShopCartItemSpec candidate)
+    {
+        int spent = selected.Sum(s => s.Cost) + removalCostIfActive;
+        int remaining = playerGold - spent;
+        if (remaining < candidate.Cost)
+            return false;
+
+        if (candidate.IsPotion)
+        {
+            int selectedPotions = selected.Count(s => s.IsPotion);
+            if (currentPotions + selectedPotions >= maxPotionSlots)
+                return false;
+        }
+
+        return true;
+    }
+
+    public static ShopCartEvaluation EvaluateCart(
+        int playerGold,
+        int currentPotions,
+        int maxPotionSlots,
+        IReadOnlyList<ShopCartItemSpec> selected,
+        string? removedCardTitle,
+        int removalCost)
+    {
+        int totalCost = selected.Sum(s => s.Cost) + (removedCardTitle != null ? removalCost : 0);
+        int remainingGold = playerGold - totalCost;
+        int selectedPotions = selected.Count(s => s.IsPotion);
+        bool hasPotionCap = currentPotions + selectedPotions < maxPotionSlots;
+
+        var tokens = new List<string>(selected.Count + 1);
+        foreach (ShopCartItemSpec item in selected)
+            tokens.Add("+" + Truncate(item.ShortTitle, 11));
+        if (!string.IsNullOrEmpty(removedCardTitle))
+            tokens.Add("-" + Truncate(removedCardTitle, 11));
+
+        string compact;
+        if (tokens.Count == 0)
+        {
+            compact = "Buy Nothing";
+        }
+        else if (tokens.Count <= 2)
+        {
+            compact = string.Join(" ", tokens);
+        }
+        else
+        {
+            compact = $"{tokens[0]} {tokens[1]} +{tokens.Count - 2} more";
+        }
+        if (compact.Length > 34)
+            compact = compact[..31] + "...";
+
+        string fullDesc;
+        if (tokens.Count == 0)
+        {
+            fullDesc = $"Buy Nothing (0g / {playerGold.ToString(CultureInfo.InvariantCulture)}g)";
+        }
+        else
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < selected.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append('+').Append(selected[i].ShortTitle).Append(" (").Append(selected[i].Cost).Append("g)");
+            }
+            if (!string.IsNullOrEmpty(removedCardTitle))
+            {
+                if (selected.Count > 0) sb.Append(", ");
+                sb.Append('-').Append(removedCardTitle).Append(" (").Append(removalCost).Append("g)");
+            }
+            fullDesc = $"{sb} — Total {totalCost.ToString(CultureInfo.InvariantCulture)}g (left {remainingGold.ToString(CultureInfo.InvariantCulture)}g)";
+        }
+
+        return new ShopCartEvaluation(
+            totalCost,
+            remainingGold,
+            selectedPotions,
+            remainingGold > 0,
+            hasPotionCap,
+            compact,
+            fullDesc);
+    }
+
+    private static string Truncate(string s, int maxLen) =>
+        s.Length <= maxLen ? s : s[..(maxLen - 1)] + "…";
+}

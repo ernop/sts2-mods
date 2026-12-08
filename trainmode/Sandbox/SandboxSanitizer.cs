@@ -236,8 +236,15 @@ internal static class SandboxSanitizer
             {
                 CardModel card = sandboxState.CreateCard(mut.Card.CanonicalInstance, player);
                 await CardPileCmd.Add(card, PileType.Deck, CardPilePosition.Bottom, null, skipVisuals: true);
-                if (mut.Upgraded && card.IsUpgradable)
+                int targetUpgrades = Math.Max(mut.Upgraded ? 1 : 0, mut.Card.CurrentUpgradeLevel);
+                for (int u = 0; u < targetUpgrades && card.IsUpgradable; u++)
                     CardCmd.Upgrade(card, CardPreviewStyle.None);
+                if (mut.Card.Enchantment != null)
+                {
+                    EnchantmentModel ench = mut.Card.Enchantment.CanonicalInstance.ToMutable();
+                    if (ench.CanEnchant(card))
+                        CardCmd.Enchant(ench, card, mut.Card.Enchantment.Amount);
+                }
                 notes.Add($"+Card: {card.Title}");
                 break;
             }

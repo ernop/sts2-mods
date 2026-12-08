@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MegaCrit.Sts2.Core.Models;
 using TrainMode.Core;
 using TrainMode.Sandbox;
 
@@ -8,7 +9,8 @@ namespace TrainMode.WhatIf;
 internal sealed record WhatIfCandidate(
     string Label,
     IReadOnlyList<HypotheticalMutation> Mutations,
-    string DetailNote);
+    string DetailNote,
+    CardModel? PreviewCard = null);
 
 internal sealed record WhatIfTarget(
     string Label,
@@ -16,22 +18,61 @@ internal sealed record WhatIfTarget(
     string? FixedEncounterId,
     IReadOnlyList<EncounterProbability>? WeightedPool);
 
+internal sealed record ShopSimCardItem(
+    string Key,
+    CardModel Card,
+    int Cost,
+    bool IsOnSale,
+    bool IsColorless);
+
+internal sealed record ShopSimRelicItem(
+    string Key,
+    RelicModel Relic,
+    int Cost);
+
+internal sealed record ShopSimPotionItem(
+    string Key,
+    PotionModel Potion,
+    int Cost);
+
+internal sealed record ShopSimCatalog(
+    int PlayerGold,
+    int CurrentPotionCount,
+    int MaxPotionSlots,
+    IReadOnlyList<ShopSimCardItem> Cards,
+    IReadOnlyList<ShopSimRelicItem> Relics,
+    IReadOnlyList<ShopSimPotionItem> Potions,
+    int? CardRemovalCost);
+
 internal sealed class WhatIfDecisionSession
 {
     public string ScreenTitle { get; }
     public AltSeedSession AltSeeds { get; }
     public IReadOnlyList<WhatIfCandidate> Candidates { get; }
+    public WhatIfTarget? PinnedPrimaryTarget { get; }
+    public ShopSimCatalog? ShopCatalog { get; }
+    public Action? OnClosedCallback { get; }
 
     public int SelectedCandidateIndex { get; set; }
     public int SelectedTargetIndex { get; set; }
     public bool UseHpOverride { get; set; }
     public int HpOverride { get; set; }
 
-    public WhatIfDecisionSession(string screenTitle, AltSeedSession altSeeds, IReadOnlyList<WhatIfCandidate> candidates, int currentHp)
+    public WhatIfDecisionSession(
+        string screenTitle,
+        AltSeedSession altSeeds,
+        IReadOnlyList<WhatIfCandidate> candidates,
+        int currentHp,
+        WhatIfTarget? pinnedPrimaryTarget = null,
+        ShopSimCatalog? shopCatalog = null,
+        Action? onClosedCallback = null)
     {
         ScreenTitle = screenTitle;
         AltSeeds = altSeeds;
         Candidates = candidates;
+        PinnedPrimaryTarget = pinnedPrimaryTarget;
+        ShopCatalog = shopCatalog;
+        OnClosedCallback = onClosedCallback;
         HpOverride = Math.Max(1, currentHp);
     }
 }

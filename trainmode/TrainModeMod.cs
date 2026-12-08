@@ -26,6 +26,7 @@ public static class TrainModeMod
             return;
 
         WhatIf.WhatIfHost.Initialize();
+        Staging.PostCombatDebriefHost.Initialize();
         Core.RunStateRecorder.Initialize();
 
         string? gameVersion = ReleaseInfoManager.Instance.ReleaseInfo?.Version;

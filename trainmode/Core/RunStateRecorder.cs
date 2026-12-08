@@ -452,11 +452,13 @@ internal static class RunStateRecorder
             RunState? state = rm?.DebugOnlyGetState();
             if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
                 return;
-            if (!ShouldPersist(rm))
-                return;
 
             AbstractRoom? room = state.CurrentRoom;
             if (room == null || room is MapRoom || room is CombatRoom)
+                return;
+
+            Staging.PostCombatDebriefHost.ClearActive();
+            if (!ShouldPersist(rm))
                 return;
 
             Player? me = LocalContext.GetMe(state);
@@ -526,11 +528,11 @@ internal static class RunStateRecorder
 
         try
         {
+            Staging.PostCombatDebriefHost.OnRealCombatStarting();
+
             RunManager? rm = RunManager.Instance;
             RunState? state = rm?.DebugOnlyGetState();
             if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
-                return;
-            if (!ShouldPersist(rm))
                 return;
 
             Player? me = LocalContext.GetMe(state);
@@ -539,7 +541,8 @@ internal static class RunStateRecorder
                 return;
 
             StateSnapshot startSnap = BuildStateSnapshot(state, me);
-            Store.RecordState(startSnap);
+            if (ShouldPersist(rm))
+                Store.RecordState(startSnap);
 
             string encId = enc.Id.Entry;
             string encName = GuideResolver.SafeLocText(enc.Title, encId);
@@ -588,7 +591,7 @@ internal static class RunStateRecorder
         {
             RunManager? rm = RunManager.Instance;
             RunState? state = rm?.DebugOnlyGetState();
-            if (rm == null || state == null || !ShouldPersist(rm))
+            if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
                 return;
 
             Player? me = LocalContext.GetMe(state);
@@ -616,43 +619,48 @@ internal static class RunStateRecorder
                 isReal: true,
                 sourceFloor: pending.Floor);
 
-            var record = new TrialRecord(
-                StateSnapshotHasher.CurrentSchemaVersion,
-                CreateTrialId(),
-                DateTimeOffset.UtcNow.ToString("O"),
-                IsReal: true,
-                SourceKind: TrialSourceKind.RealCombat,
-                StateId: pending.StartState.StateId,
-                OriginStateId: null,
-                AppliedMutations: new List<string>(),
-                RunId: pending.RunId,
-                RealSeed: pending.RealSeed,
-                ActId: pending.ActId,
-                ActIndex: pending.ActIndex,
-                Floor: pending.Floor,
-                ActFloor: pending.ActFloor,
-                Gold: pending.Gold,
-                RoomType: pending.RoomType,
-                EncounterId: pending.EncounterId,
-                EncounterName: pending.EncounterName,
-                CandidateLabel: "Real Play",
-                AltSeed: pending.RealSeed,
-                HasOutcome: true,
-                Outcome: summary.Outcome,
-                TurnsTaken: summary.TurnsTaken,
-                StartHp: summary.StartHp,
-                StartMaxHp: summary.StartMaxHp,
-                EndHpBeforePostCombatHeals: summary.EndHpBeforePostCombatHeals,
-                EndHpFinal: summary.EndHpFinal,
-                EndMaxHp: summary.EndMaxHp,
-                GoldDelta: summary.GoldDelta,
-                PotionsUsed: summary.PotionsUsed.ToList(),
-                PotionsGained: summary.PotionsGained.ToList(),
-                DeckChanges: summary.DeckChanges.ToList(),
-                RelicCounterChanges: summary.RelicCounterChanges.ToList(),
-                RemainingEnemiesSummary: summary.RemainingEnemiesSummary);
+            if (ShouldPersist(rm))
+            {
+                var record = new TrialRecord(
+                    StateSnapshotHasher.CurrentSchemaVersion,
+                    CreateTrialId(),
+                    DateTimeOffset.UtcNow.ToString("O"),
+                    IsReal: true,
+                    SourceKind: TrialSourceKind.RealCombat,
+                    StateId: pending.StartState.StateId,
+                    OriginStateId: null,
+                    AppliedMutations: new List<string>(),
+                    RunId: pending.RunId,
+                    RealSeed: pending.RealSeed,
+                    ActId: pending.ActId,
+                    ActIndex: pending.ActIndex,
+                    Floor: pending.Floor,
+                    ActFloor: pending.ActFloor,
+                    Gold: pending.Gold,
+                    RoomType: pending.RoomType,
+                    EncounterId: pending.EncounterId,
+                    EncounterName: pending.EncounterName,
+                    CandidateLabel: "Real Play",
+                    AltSeed: pending.RealSeed,
+                    HasOutcome: true,
+                    Outcome: summary.Outcome,
+                    TurnsTaken: summary.TurnsTaken,
+                    StartHp: summary.StartHp,
+                    StartMaxHp: summary.StartMaxHp,
+                    EndHpBeforePostCombatHeals: summary.EndHpBeforePostCombatHeals,
+                    EndHpFinal: summary.EndHpFinal,
+                    EndMaxHp: summary.EndMaxHp,
+                    GoldDelta: summary.GoldDelta,
+                    PotionsUsed: summary.PotionsUsed.ToList(),
+                    PotionsGained: summary.PotionsGained.ToList(),
+                    DeckChanges: summary.DeckChanges.ToList(),
+                    RelicCounterChanges: summary.RelicCounterChanges.ToList(),
+                    RemainingEnemiesSummary: summary.RemainingEnemiesSummary);
 
-            Store.RecordTrial(pending.StartState, record);
+                Store.RecordTrial(pending.StartState, record);
+            }
+
+            Staging.PostCombatDebriefHost.OnRealCombatFinished(pending.EncounterId, summary);
         }
         catch (Exception ex)
         {

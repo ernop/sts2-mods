@@ -16,6 +16,7 @@
     <Compile Include="..\trainmode\Core\PublicDistributionMath.cs" Link="PublicDistributionMath.cs" />
     <Compile Include="..\trainmode\Core\AltSeedManager.cs" Link="AltSeedManager.cs" />
     <Compile Include="..\trainmode\Core\StateTrialStore.cs" Link="StateTrialStore.cs" />
+    <Compile Include="..\trainmode\Core\TrainingFeatureLogic.cs" Link="TrainingFeatureLogic.cs" />
   </ItemGroup>
 
 </Project>

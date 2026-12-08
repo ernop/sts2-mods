@@ -215,47 +215,53 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
         vbox.AddChild(_dotPlot);
     }
 
-    internal void UpdateHistory(IReadOnlyList<SandboxRunSummary> history, OutcomeRangeStats stats)
+    internal void UpdateHistory(
+        IReadOnlyList<SandboxRunSummary> history,
+        OutcomeRangeStats stats,
+        SandboxRunSummary? realOverlay = null)
     {
-        if (history.Count == 0 || stats.Trials == 0)
+        if (history.Count == 0 && realOverlay == null)
         {
             Visible = false;
             return;
         }
+        OutcomeRangeStats effectiveStats = history.Count > 0
+            ? stats
+            : AltSeedSession.ComputeOutcomeRangeStats(new[] { realOverlay! });
 
         Visible = true;
-        string rec = stats.EndedEarly > 0
-            ? $"{stats.Trials}x · {stats.Wins}W/{stats.Defeats}L/{stats.EndedEarly}E"
-            : $"{stats.Trials}x · {stats.Wins}W/{stats.Defeats}L";
+        string rec = effectiveStats.EndedEarly > 0
+            ? $"{effectiveStats.Trials}x · {effectiveStats.Wins}W/{effectiveStats.Defeats}L/{effectiveStats.EndedEarly}E"
+            : $"{effectiveStats.Trials}x · {effectiveStats.Wins}W/{effectiveStats.Defeats}L";
         _recordLabel.Text = rec;
-        _recordLabel.AddThemeColorOverride("font_color", stats.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen);
+        _recordLabel.AddThemeColorOverride("font_color", effectiveStats.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen);
 
-        if (stats.BestNetHpDelta > 0)
+        if (effectiveStats.BestNetHpDelta > 0)
         {
-            string medTxt = TrainModeStyle.FormatCompactNumber(stats.MedianNetHpDelta);
-            if (stats.MedianNetHpDelta > 0) medTxt = "+" + medTxt;
-            _hpRangeLabel.Text = $"Net HP: {TrainModeStyle.FormatSignedInt(stats.WorstNetHpDelta)}..{TrainModeStyle.FormatSignedInt(stats.BestNetHpDelta)} (med {medTxt})";
+            string medTxt = TrainModeStyle.FormatCompactNumber(effectiveStats.MedianNetHpDelta);
+            if (effectiveStats.MedianNetHpDelta > 0) medTxt = "+" + medTxt;
+            _hpRangeLabel.Text = $"Net HP: {TrainModeStyle.FormatSignedInt(effectiveStats.WorstNetHpDelta)}..{TrainModeStyle.FormatSignedInt(effectiveStats.BestNetHpDelta)} (med {medTxt})";
             _hpRangeLabel.AddThemeColorOverride("font_color", TrainModeStyle.HealAqua);
         }
         else
         {
-            _hpRangeLabel.Text = stats.MinHpLost == stats.MaxHpLost
-                ? $"HP Lost: {stats.MinHpLost} (avg {stats.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})"
-                : $"HP Lost: {stats.MinHpLost}–{stats.MaxHpLost} (med {TrainModeStyle.FormatCompactNumber(stats.MedianHpLost)}, avg {stats.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})";
-            _hpRangeLabel.AddThemeColorOverride("font_color", TrainModeStyle.SeverityColorForDamageValue(stats.MedianHpLost));
+            _hpRangeLabel.Text = effectiveStats.MinHpLost == effectiveStats.MaxHpLost
+                ? $"HP Lost: {effectiveStats.MinHpLost} (avg {effectiveStats.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})"
+                : $"HP Lost: {effectiveStats.MinHpLost}–{effectiveStats.MaxHpLost} (med {TrainModeStyle.FormatCompactNumber(effectiveStats.MedianHpLost)}, avg {effectiveStats.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})";
+            _hpRangeLabel.AddThemeColorOverride("font_color", TrainModeStyle.SeverityColorForDamageValue(effectiveStats.MedianHpLost));
         }
 
-        _turnsLabel.Text = stats.MinTurns == stats.MaxTurns
-            ? $"Turns: {stats.MinTurns}"
-            : $"Turns: {stats.MinTurns}–{stats.MaxTurns} (avg {stats.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture)})";
+        _turnsLabel.Text = effectiveStats.MinTurns == effectiveStats.MaxTurns
+            ? $"Turns: {effectiveStats.MinTurns}"
+            : $"Turns: {effectiveStats.MinTurns}–{effectiveStats.MaxTurns} (avg {effectiveStats.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture)})";
         _turnsLabel.AddThemeColorOverride("font_color", TrainModeStyle.LightSlate);
 
-        _potionsLabel.Text = stats.TotalPotionsUsed == 0
+        _potionsLabel.Text = effectiveStats.TotalPotionsUsed == 0
             ? "Pot: 0"
-            : $"Pot: {stats.TotalPotionsUsed} ({stats.TrialsUsingPotions}t)";
-        _potionsLabel.AddThemeColorOverride("font_color", stats.TotalPotionsUsed > 0 ? TrainModeStyle.PotionBlue : TrainModeStyle.MutedGray);
+            : $"Pot: {effectiveStats.TotalPotionsUsed} ({effectiveStats.TrialsUsingPotions}t)";
+        _potionsLabel.AddThemeColorOverride("font_color", effectiveStats.TotalPotionsUsed > 0 ? TrainModeStyle.PotionBlue : TrainModeStyle.MutedGray);
 
-        _dotPlot.SetData(history, stats);
+        _dotPlot.SetData(history, effectiveStats, realOverlay);
     }
 
     private static Label CreateKpiLabel(bool expand)
@@ -275,20 +281,25 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
     {
         private readonly List<SandboxRunSummary> _items = new();
         private OutcomeRangeStats? _stats;
+        private SandboxRunSummary? _realOverlay;
 
         internal OutcomeDotPlot()
         {
             Connect(CanvasItem.SignalName.Draw, Callable.From(DrawPlot));
         }
 
-        internal void SetData(IReadOnlyList<SandboxRunSummary> history, OutcomeRangeStats stats)
+        internal void SetData(IReadOnlyList<SandboxRunSummary> history, OutcomeRangeStats stats, SandboxRunSummary? realOverlay = null)
         {
             _items.Clear();
             _items.AddRange(history);
             _stats = stats;
+            _realOverlay = realOverlay;
 
-            int maxScale = ComputeScaleMax(history);
-            TooltipText = $"Outcome spread (left = 0 HP lost, right = {maxScale} HP lost{(history.Any(x => x.Outcome == SandboxOutcome.Defeat) ? " / Death" : "")}; gold line = median {TrainModeStyle.FormatCompactNumber(stats.MedianHpLost)}).";
+            int maxScale = ComputeScaleMax(history, realOverlay);
+            string realTip = realOverlay != null
+                ? $" | Cyan diamond = REAL ({TrialTableLogic.FormatOutcome(realOverlay.Outcome)}, {TrialTableLogic.FormatHpDelta(realOverlay)} HP, {realOverlay.TurnsTaken}t)"
+                : "";
+            TooltipText = $"Outcome spread (left = 0 HP lost, right = {maxScale} HP lost{(history.Any(x => x.Outcome == SandboxOutcome.Defeat) ? " / Death" : "")}; gold line = median {TrainModeStyle.FormatCompactNumber(stats.MedianHpLost)}){realTip}.";
             QueueRedraw();
         }
 
@@ -296,7 +307,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
         {
             float w = Size.X;
             float h = Size.Y;
-            if (w <= 20f || h <= 10f || _items.Count == 0 || _stats == null)
+            if (w <= 20f || h <= 10f || (_items.Count == 0 && _realOverlay == null) || _stats == null)
                 return;
 
             const float leftPad = 8f;
@@ -304,8 +315,8 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             float usableW = Math.Max(12f, w - leftPad - rightPad);
             float trackY = 10f;
 
-            int scaleMax = ComputeScaleMax(_items);
-            bool anyDefeats = _items.Any(s => s.Outcome == SandboxOutcome.Defeat);
+            int scaleMax = ComputeScaleMax(_items, _realOverlay);
+            bool anyDefeats = _items.Any(s => s.Outcome == SandboxOutcome.Defeat) || _realOverlay?.Outcome == SandboxOutcome.Defeat;
 
             // Base track
             DrawRect(new Rect2(leftPad, trackY - 2f, usableW, 4f), TrainModeStyle.BarTrackBg);
@@ -364,8 +375,31 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 }
             }
 
-            // Axis micro-labels below track
             Font? font = TrainModeStyle.Font ?? GetThemeDefaultFont();
+            if (_realOverlay != null)
+            {
+                bool rDefeat = _realOverlay.Outcome == SandboxOutcome.Defeat;
+                int rHpLost = rDefeat ? scaleMax : Math.Max(0, -_realOverlay.NetHpDelta);
+                float rx = rDefeat ? leftPad + usableW : MapX(rHpLost);
+                float ry = trackY;
+                var diamond = new Vector2[]
+                {
+                    new(rx, ry - 6f),
+                    new(rx + 6f, ry),
+                    new(rx, ry + 6f),
+                    new(rx - 6f, ry),
+                };
+                DrawColoredPolygon(diamond, TrainModeStyle.HealAqua);
+                DrawPolyline(new[] { diamond[0], diamond[1], diamond[2], diamond[3], diamond[0] },
+                    new Color(0.03f, 0.08f, 0.14f), 1.6f, antialiased: true);
+                if (font != null)
+                {
+                    float tagX = rx + 9f + 28f <= w - 4f ? rx + 9f : Math.Max(leftPad + 36f, rx - 34f);
+                    DrawString(font, new Vector2(tagX, h - 2f), "REAL", HorizontalAlignment.Left, -1, 10, TrainModeStyle.HealAqua);
+                }
+            }
+
+            // Axis micro-labels below track
             if (font != null && w > 180f)
             {
                 float textY = h - 2f;
@@ -376,7 +410,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             }
         }
 
-        private static int ComputeScaleMax(IReadOnlyList<SandboxRunSummary> history)
+        private static int ComputeScaleMax(IReadOnlyList<SandboxRunSummary> history, SandboxRunSummary? realOverlay)
         {
             int maxLost = 10;
             foreach (SandboxRunSummary s in history)
@@ -384,6 +418,12 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 maxLost = Math.Max(maxLost, Math.Max(0, -s.NetHpDelta));
                 if (s.Outcome == SandboxOutcome.Defeat)
                     maxLost = Math.Max(maxLost, s.StartHp);
+            }
+            if (realOverlay != null)
+            {
+                maxLost = Math.Max(maxLost, Math.Max(0, -realOverlay.NetHpDelta));
+                if (realOverlay.Outcome == SandboxOutcome.Defeat)
+                    maxLost = Math.Max(maxLost, realOverlay.StartHp);
             }
             return maxLost;
         }
@@ -639,6 +679,7 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             List<SandboxRunSummary> items = g.ToList();
             OutcomeRangeStats st = AltSeedSession.ComputeOutcomeRangeStats(items);
 
+            bool isRealRow = g.Key.StartsWith("REAL", StringComparison.Ordinal);
             var rowPanel = new PanelContainer
             {
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -647,9 +688,9 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
                 TooltipText = $"{g.Key}: {st.Trials} trial(s), HP lost {st.MinHpLost}–{st.MaxHpLost} (med {TrainModeStyle.FormatCompactNumber(st.MedianHpLost)}, avg {st.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})",
             };
             rowPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-                (i & 1) == 1 ? TrainModeStyle.RowOddBg : TrainModeStyle.RowEvenBg,
-                Colors.Transparent,
-                borderWidth: 0,
+                isRealRow ? new Color("102630") : ((i & 1) == 1 ? TrainModeStyle.RowOddBg : TrainModeStyle.RowEvenBg),
+                isRealRow ? TrainModeStyle.HealAqua : Colors.Transparent,
+                borderWidth: isRealRow ? 1 : 0,
                 radius: 3,
                 padH: 4,
                 padV: 2));
@@ -664,7 +705,7 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
                 ? TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)
                 : $"{TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)}..{TrainModeStyle.FormatSignedInt(st.WorstNetHpDelta)}";
 
-            hbox.AddChild(TrainModeStyle.MakeCellLabel(g.Key, 110f, true, HorizontalAlignment.Left, TrainModeStyle.Cream, 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(g.Key, 110f, true, HorizontalAlignment.Left, isRealRow ? TrainModeStyle.HealAqua : TrainModeStyle.Cream, 12));
             hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Trials}x", 30f, false, HorizontalAlignment.Right, TrainModeStyle.Gold, 12));
             hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Wins}/{st.Defeats}", 44f, false, HorizontalAlignment.Right, st.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen, 12));
             hbox.AddChild(TrainModeStyle.MakeCellLabel(avgStr, 48f, false, HorizontalAlignment.Right, TrainModeStyle.SeverityColorForDamageValue(st.AvgHpLost), 12));
@@ -687,7 +728,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         bool Expand,
         HorizontalAlignment Align);
 
-    private readonly bool _showCandidateColumn;
+    private bool _showCandidateColumn;
     private readonly Dictionary<TrialSortColumn, Button> _headerButtons = new();
     private readonly HBoxContainer _headerRow;
     private readonly VBoxContainer _rowsBox;
@@ -758,6 +799,20 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
             return;
         _showSourceColumn = showSourceColumn;
         if (!_showSourceColumn && _sortColumn == TrialSortColumn.Source)
+        {
+            _sortColumn = TrialSortColumn.TrialNumber;
+            _sortDescending = true;
+        }
+        RebuildHeaders();
+        RenderRows();
+    }
+
+    internal void SetShowCandidateColumn(bool showCandidateColumn)
+    {
+        if (_showCandidateColumn == showCandidateColumn)
+            return;
+        _showCandidateColumn = showCandidateColumn;
+        if (!_showCandidateColumn && _sortColumn == TrialSortColumn.Candidate)
         {
             _sortColumn = TrialSortColumn.TrialNumber;
             _sortDescending = true;

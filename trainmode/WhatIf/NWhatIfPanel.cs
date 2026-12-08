@@ -51,6 +51,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private Label _emptyHintLabel = null!;
     private ScrollContainer _targetSectionsScroll = null!;
     private VBoxContainer _targetSectionsBox = null!;
+    private NShopPackageBuilder? _shopBuilder;
     private bool _busy;
     private bool _closed;
 
@@ -77,6 +78,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         ProcessMode = ProcessModeEnum.Disabled;
         if (ActivePanel == this)
             ActivePanel = null;
+        _session.OnClosedCallback?.Invoke();
         this.QueueFreeSafely();
     }
 
@@ -105,7 +107,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _runState = runState;
         _onClosed = onClosed;
         _originStateSnapshot = RunStateRecorder.BuildStateSnapshot(runState, LocalContext.GetMe(runState)!);
-        _targets = BuildTargets(runState);
+        _targets = BuildTargets(runState, session.PinnedPrimaryTarget);
 
         Name = "TrainModeWhatIfPanel";
         AnchorLeft = 0f;
@@ -120,26 +122,36 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         RefreshScorecard();
     }
 
-    private static List<WhatIfTarget> BuildTargets(RunState state)
+    private static List<WhatIfTarget> BuildTargets(RunState state, WhatIfTarget? pinnedPrimary)
     {
         var targets = new List<WhatIfTarget>();
         ActModel act = state.Act;
 
+        string? pinnedFixedId = (pinnedPrimary != null && !pinnedPrimary.IsRandomWeighted) ? pinnedPrimary.FixedEncounterId : null;
+        if (pinnedPrimary != null)
+            targets.Add(pinnedPrimary);
+
         EncounterModel boss = act.BossEncounter.CanonicalInstance;
-        targets.Add(new WhatIfTarget(
-            $"Act Boss: {GuideResolver.SafeLocText(boss.Title, boss.Id.Entry)}",
-            IsRandomWeighted: false,
-            FixedEncounterId: boss.Id.Entry,
-            WeightedPool: null));
+        if (!string.Equals(boss.Id.Entry, pinnedFixedId, StringComparison.Ordinal))
+        {
+            targets.Add(new WhatIfTarget(
+                $"Act Boss: {GuideResolver.SafeLocText(boss.Title, boss.Id.Entry)}",
+                IsRandomWeighted: false,
+                FixedEncounterId: boss.Id.Entry,
+                WeightedPool: null));
+        }
 
         if (act.SecondBossEncounter != null)
         {
             EncounterModel b2 = act.SecondBossEncounter.CanonicalInstance;
-            targets.Add(new WhatIfTarget(
-                $"2nd Boss: {GuideResolver.SafeLocText(b2.Title, b2.Id.Entry)}",
-                IsRandomWeighted: false,
-                FixedEncounterId: b2.Id.Entry,
-                WeightedPool: null));
+            if (!string.Equals(b2.Id.Entry, pinnedFixedId, StringComparison.Ordinal))
+            {
+                targets.Add(new WhatIfTarget(
+                    $"2nd Boss: {GuideResolver.SafeLocText(b2.Title, b2.Id.Entry)}",
+                    IsRandomWeighted: false,
+                    FixedEncounterId: b2.Id.Entry,
+                    WeightedPool: null));
+            }
         }
 
         PublicElitePoolState elitePool = PublicPoolReader.GetCurrentElitePoolState(state);
@@ -266,37 +278,49 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         desc.AddThemeColorOverride("font_color", new Color(0.76f, 0.81f, 0.89f));
         rootVbox.AddChild(desc);
 
-        // Three-column body: Candidates | Target Encounters | Controls & Scorecard
+        // Three-column body: Candidates (or Shop Package Builder) | Target Encounters | Controls & Scorecard
+        bool hasShop = _session.ShopCatalog != null;
         var columns = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         columns.AddThemeConstantOverride("separation", 16);
         rootVbox.AddChild(columns);
 
-        // Col 1: Candidates + HP Override
-        var col1 = CreateSectionVBox(columns, "1. Hypothetical Choice", 0.27f);
-        var candScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        col1.AddChild(candScroll);
-        var candList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        candList.AddThemeConstantOverride("separation", 6);
-        candScroll.AddChild(candList);
-        for (int i = 0; i < _session.Candidates.Count; i++)
+        // Col 1: Candidates / Visual Shop Package + HP Override
+        var col1 = CreateSectionVBox(columns, hasShop ? "1. Build Shop Package" : "1. Hypothetical Choice", hasShop ? 0.45f : 0.27f);
+        if (hasShop)
         {
-            int idx = i;
-            WhatIfCandidate c = _session.Candidates[i];
-            var btn = new Button
+            _shopBuilder = new NShopPackageBuilder(_session.ShopCatalog!, LocalContext.GetMe(_runState)!);
+            col1.AddChild(_shopBuilder);
+        }
+        else
+        {
+            var candScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+            col1.AddChild(candScroll);
+            var candList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            candList.AddThemeConstantOverride("separation", 6);
+            candScroll.AddChild(candList);
+            for (int i = 0; i < _session.Candidates.Count; i++)
             {
-                Name = $"TrainModeWhatIfCandidateBtn_{idx}",
-                Text = string.IsNullOrEmpty(c.DetailNote) ? c.Label : $"{c.Label} ({c.DetailNote})",
-                ToggleMode = true,
-                Alignment = HorizontalAlignment.Left,
-                CustomMinimumSize = new Vector2(0f, 32f),
-            };
-            btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
-            {
-                _session.SelectedCandidateIndex = idx;
-                SyncSelections();
-            }));
-            candList.AddChild(btn);
-            _candidateButtons.Add(btn);
+                int idx = i;
+                WhatIfCandidate c = _session.Candidates[i];
+                Texture2D? portrait = c.PreviewCard?.Portrait;
+                var btn = new Button
+                {
+                    Name = $"TrainModeWhatIfCandidateBtn_{idx}",
+                    Text = string.IsNullOrEmpty(c.DetailNote) ? c.Label : $"{c.Label} ({c.DetailNote})",
+                    Icon = portrait,
+                    ExpandIcon = portrait != null,
+                    ToggleMode = true,
+                    Alignment = HorizontalAlignment.Left,
+                    CustomMinimumSize = new Vector2(0f, portrait != null ? 36f : 32f),
+                };
+                btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+                {
+                    _session.SelectedCandidateIndex = idx;
+                    SyncSelections();
+                }));
+                candList.AddChild(btn);
+                _candidateButtons.Add(btn);
+            }
         }
 
         // HP Override controls
@@ -329,7 +353,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         hpBox.AddChild(_hpPlusBtn);
 
         // Col 2: Target Encounters
-        var col2 = CreateSectionVBox(columns, "2. Target Encounter (Public Legal Pools)", 0.30f);
+        var col2 = CreateSectionVBox(columns, "2. Target Encounter (Public Legal Pools)", hasShop ? 0.21f : 0.30f);
         var tgtScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         col2.AddChild(tgtScroll);
         var tgtList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -357,7 +381,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         }
 
         // Col 3: Run Controls, Comparison Scorecard, Outcome Strip & Trial DataTable
-        var col3 = CreateSectionVBox(columns, "3. Simulate & Compare", 0.43f);
+        var col3 = CreateSectionVBox(columns, "3. Simulate & Compare", hasShop ? 0.34f : 0.43f);
         _simFreshBtn = new Button
         {
             Name = "TrainModeWhatIfSimFresh",
@@ -627,14 +651,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
     private async void RunSimulationAsync(bool replayLast)
     {
-        if (_busy || _session.Candidates.Count == 0 || _targets.Count == 0)
+        if (_busy || (_shopBuilder == null && _session.Candidates.Count == 0) || _targets.Count == 0)
             return;
 
         _busy = true;
         SetControlsDisabled(true);
         try
         {
-            WhatIfCandidate cand = _session.Candidates[_session.SelectedCandidateIndex];
+            WhatIfCandidate cand = _shopBuilder != null
+                ? _shopBuilder.BuildActiveCandidate()
+                : _session.Candidates[_session.SelectedCandidateIndex];
             WhatIfTarget target = _targets[_session.SelectedTargetIndex];
             string seed = replayLast && !string.IsNullOrEmpty(_session.AltSeeds.LastAltSeed)
                 ? _session.AltSeeds.LastAltSeed!
@@ -708,6 +734,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simFreshBtn.Disabled = disabled;
         _simReplayBtn.Disabled = disabled;
         _closeBtn.Disabled = disabled;
+        _shopBuilder?.SetControlsDisabled(disabled);
         foreach (Button b in _candidateButtons) b.Disabled = disabled;
         foreach (Button b in _targetButtons) b.Disabled = disabled;
     }

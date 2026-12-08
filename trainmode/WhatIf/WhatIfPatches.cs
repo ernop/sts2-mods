@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
@@ -97,13 +98,15 @@ internal static class WhatIfHost
         EnsureButtonMounted(nRun.GlobalUi);
         if (_button != null && GodotObject.IsInstanceValid(_button))
         {
+            _button.Text = current is NMerchantInventory or NMerchantRoom ? "Sim Shop Package..." : "Simulate Fight...";
             _button.Visible = true;
             _button.MoveToFront();
         }
     }
 
     private static bool IsSupportedDecisionScreen(IScreenContext? screen) =>
-        screen is NCardRewardSelectionScreen or NRewardsScreen or NMerchantInventory or NRestSiteRoom or NEventRoom;
+        screen is NCardRewardSelectionScreen or NRewardsScreen or NMerchantInventory or NRestSiteRoom or NEventRoom ||
+        (screen is NMerchantRoom mr && mr.Inventory?.Inventory != null);
 
     private static void HideButton()
     {
@@ -132,10 +135,10 @@ internal static class WhatIfHost
             AnchorRight = 1f,
             AnchorTop = 0f,
             AnchorBottom = 0f,
-            OffsetLeft = -200f,
+            OffsetLeft = -210f,
             OffsetRight = -24f,
-            OffsetTop = 104f,
-            OffsetBottom = 142f,
+            OffsetTop = 164f,
+            OffsetBottom = 202f,
             ZIndex = 50,
             Visible = false,
         };
@@ -158,7 +161,8 @@ internal static class WhatIfHost
         {
             NCardRewardSelectionScreen cr => BuildForCardReward(cr),
             NRewardsScreen rs => BuildForRewardsScreen(rs),
-            NMerchantInventory mi => BuildForMerchant(mi),
+            NMerchantInventory mi => BuildForMerchant(mi.Inventory, mi),
+            NMerchantRoom mr => mr.Inventory?.Inventory != null ? BuildForMerchant(mr.Inventory.Inventory, mr.Inventory) : null,
             NRestSiteRoom rr => BuildForRestSite(rr),
             NEventRoom er => BuildForEventRoom(er),
             _ => null,
@@ -184,7 +188,8 @@ internal static class WhatIfHost
             cands.Add(new WhatIfCandidate(
                 $"+{card.Title}",
                 new[] { new HypotheticalMutation(HypotheticalMutationKind.AddCard, card.Title, Card: card, Upgraded: card.IsUpgraded) },
-                card.Type.ToString()));
+                card.Type.ToString(),
+                PreviewCard: card));
         }
         cands.Add(new WhatIfCandidate("Skip (Current Deck)", Array.Empty<HypotheticalMutation>(), "Baseline"));
 
@@ -241,82 +246,58 @@ internal static class WhatIfHost
         return new WhatIfDecisionSession("Rewards Screen", altSeeds, cands, me.Creature.CurrentHp);
     }
 
-    internal static WhatIfDecisionSession? BuildForMerchant(NMerchantInventory screen)
+    internal static WhatIfDecisionSession? BuildForMerchant(MerchantInventory? inv, object sessionKey)
     {
         RunState? state = RunManager.Instance.DebugOnlyGetState();
         Player? me = state != null ? LocalContext.GetMe(state) : null;
-        if (state == null || me == null) return null;
+        if (state == null || me == null || inv == null) return null;
 
-        MerchantInventory? inv = screen.Inventory;
-        if (inv == null) return null;
-
-        var cands = new List<WhatIfCandidate>
-        {
-            new("Buy Nothing (Current State)", Array.Empty<HypotheticalMutation>(), $"{me.Gold}g"),
-        };
-
-        foreach (MerchantCardEntry entry in inv.CardEntries)
+        var cards = new List<ShopSimCardItem>();
+        int idx = 0;
+        foreach (MerchantCardEntry entry in inv.CharacterCardEntries)
         {
             if (!entry.IsStocked || entry.CreationResult?.Card == null) continue;
-            CardModel card = entry.CreationResult.Card;
-            string afford = me.Gold >= entry.Cost ? $"{entry.Cost}g" : $"{entry.Cost}g (unaffordable)";
-            cands.Add(new WhatIfCandidate(
-                $"Buy {card.Title}",
-                new[]
-                {
-                    new HypotheticalMutation(HypotheticalMutationKind.AddCard, card.Title, Card: card, Upgraded: card.IsUpgraded),
-                    new HypotheticalMutation(HypotheticalMutationKind.SpendGold, $"{entry.Cost}g", Amount: entry.Cost),
-                },
-                afford));
+            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: false));
+        }
+        foreach (MerchantCardEntry entry in inv.ColorlessCardEntries)
+        {
+            if (!entry.IsStocked || entry.CreationResult?.Card == null) continue;
+            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: true));
         }
 
+        var relics = new List<ShopSimRelicItem>();
+        idx = 0;
         foreach (MerchantRelicEntry entry in inv.RelicEntries)
         {
             if (!entry.IsStocked || entry.Model == null) continue;
-            string title = GuideResolver.SafeLocText(entry.Model.Title, entry.Model.Id.Entry);
-            cands.Add(new WhatIfCandidate(
-                $"Buy Relic: {title}",
-                new[]
-                {
-                    new HypotheticalMutation(HypotheticalMutationKind.ObtainRelic, title, Relic: entry.Model),
-                    new HypotheticalMutation(HypotheticalMutationKind.SpendGold, $"{entry.Cost}g", Amount: entry.Cost),
-                },
-                $"{entry.Cost}g"));
+            relics.Add(new ShopSimRelicItem($"relic_{idx++}", entry.Model, entry.Cost));
         }
 
+        var potions = new List<ShopSimPotionItem>();
+        idx = 0;
         foreach (MerchantPotionEntry entry in inv.PotionEntries)
         {
             if (!entry.IsStocked || entry.Model == null) continue;
-            string title = GuideResolver.SafeLocText(entry.Model.Title, entry.Model.Id.Entry);
-            cands.Add(new WhatIfCandidate(
-                $"Buy Potion: {title}",
-                new[]
-                {
-                    new HypotheticalMutation(HypotheticalMutationKind.ProcurePotion, title, Potion: entry.Model),
-                    new HypotheticalMutation(HypotheticalMutationKind.SpendGold, $"{entry.Cost}g", Amount: entry.Cost),
-                },
-                $"{entry.Cost}g"));
+            potions.Add(new ShopSimPotionItem($"potion_{idx++}", entry.Model, entry.Cost));
         }
 
-        if (inv.CardRemovalEntry is { IsStocked: true } removal)
-        {
-            for (int i = 0; i < me.Deck.Cards.Count; i++)
-            {
-                CardModel card = me.Deck.Cards[i];
-                if (!card.IsRemovable) continue;
-                cands.Add(new WhatIfCandidate(
-                    $"Remove {card.Title}",
-                    new[]
-                    {
-                        new HypotheticalMutation(HypotheticalMutationKind.RemoveDeckCard, card.Title, DeckCardIndex: i),
-                        new HypotheticalMutation(HypotheticalMutationKind.SpendGold, $"{removal.Cost}g", Amount: removal.Cost),
-                    },
-                    $"{removal.Cost}g"));
-            }
-        }
+        int? removalCost = inv.CardRemovalEntry is { IsStocked: true } rem ? rem.Cost : null;
+        var catalog = new ShopSimCatalog(
+            me.Gold,
+            me.Potions.Count(),
+            me.MaxPotionCount,
+            cards,
+            relics,
+            potions,
+            removalCost);
 
-        AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
-        return new WhatIfDecisionSession("Merchant Shop", altSeeds, cands, me.Creature.CurrentHp);
+        AltSeedSession altSeeds = Sessions.GetValue(sessionKey, _ => new AltSeedSession(state.Rng.StringSeed));
+        return new WhatIfDecisionSession(
+            "Merchant Shop Package",
+            altSeeds,
+            new[] { new WhatIfCandidate("Buy Nothing", Array.Empty<HypotheticalMutation>(), $"{me.Gold}g") },
+            me.Creature.CurrentHp,
+            shopCatalog: catalog);
     }
 
     internal static WhatIfDecisionSession? BuildForRestSite(NRestSiteRoom screen)

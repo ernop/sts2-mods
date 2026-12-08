@@ -402,6 +402,108 @@ internal static class TrainModeTests
                 Directory.Delete(tempStoreDir, recursive: true);
         }
 
+        // LastCardChoiceLogic: single reward, skip reward, Prayer Wheel slice, trailing skip, & deck match priority
+        var ccSingle = new[]
+        {
+            new CardChoiceOptionSpec("ANGER", "Anger", 0, false, 0),
+            new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, true, 1),
+            new CardChoiceOptionSpec("SHRUG_IT_OFF", "Shrug It Off", 0, false, 2),
+        };
+        var sliceSingle = LastCardChoiceLogic.ExtractLastRewardSlice(ccSingle);
+        expect(sliceSingle.Count == 3 && sliceSingle[1].WasPicked, "Single picked reward preserves all 3 options");
+
+        var ccSkipped = new[]
+        {
+            new CardChoiceOptionSpec("ANGER", "Anger", 0, false, 0),
+            new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, false, 1),
+            new CardChoiceOptionSpec("SHRUG_IT_OFF", "Shrug It Off", 0, false, 2),
+        };
+        var sliceSkipped = LastCardChoiceLogic.ExtractLastRewardSlice(ccSkipped);
+        expect(sliceSkipped.Count == 3 && sliceSkipped.All(x => !x.WasPicked), "Skipped reward preserves all 3 options");
+
+        var ccPrayerWheel = new[]
+        {
+            new CardChoiceOptionSpec("CLEAVE", "Cleave", 0, false, 0),
+            new CardChoiceOptionSpec("BASH", "Bash", 0, true, 1),
+            new CardChoiceOptionSpec("CLASH", "Clash", 0, false, 2),
+            new CardChoiceOptionSpec("ANGER", "Anger", 0, false, 3),
+            new CardChoiceOptionSpec("HEADBUTT", "Headbutt", 1, true, 4),
+            new CardChoiceOptionSpec("IRON_WAVE", "Iron Wave", 0, false, 5),
+        };
+        var slicePw = LastCardChoiceLogic.ExtractLastRewardSlice(ccPrayerWheel);
+        expect(slicePw.Count == 3 && slicePw[0].CardId == "ANGER" && slicePw[1].WasPicked && slicePw[1].CardId == "HEADBUTT",
+            "Prayer Wheel slices strictly to second reward");
+
+        var ccTrailingSkip = ccSingle.Concat(new[]
+        {
+            new CardChoiceOptionSpec("BLUDGEON", "Bludgeon", 0, false, 3),
+            new CardChoiceOptionSpec("FEED", "Feed", 0, false, 4),
+            new CardChoiceOptionSpec("FIEND_FIRE", "Fiend Fire", 0, false, 5),
+        }).ToList();
+        var sliceTailSkip = LastCardChoiceLogic.ExtractLastRewardSlice(ccTrailingSkip);
+        expect(sliceTailSkip.Count == 3 && sliceTailSkip[0].CardId == "BLUDGEON" && sliceTailSkip.All(x => !x.WasPicked),
+            "Picked reward followed by skipped reward slices to trailing skipped reward");
+
+        var deckSpecs = new[]
+        {
+            new DeckCardSpec(0, "STRIKE_IRONCLAD", 0, null),
+            new DeckCardSpec(1, "POMMEL_STRIKE", 0, 2),
+            new DeckCardSpec(2, "POMMEL_STRIKE", 1, 5), // same card later upgraded
+        };
+        var exactMatch = LastCardChoiceLogic.MatchPickedDeckIndex(deckSpecs, new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, true, 1), choiceFloor: 2);
+        expect(exactMatch.MatchedDeckIndex == 1 && !exactMatch.UpgradedSince, "Exact floor+upgrade matches index 1");
+        var upgradedLater = LastCardChoiceLogic.MatchPickedDeckIndex(deckSpecs, new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, true, 1), choiceFloor: 5);
+        expect(upgradedLater.MatchedDeckIndex == 2 && upgradedLater.UpgradedSince, "Floor match detects later upgrade on index 2");
+        var missingMatch = LastCardChoiceLogic.MatchPickedDeckIndex(deckSpecs, new CardChoiceOptionSpec("OFFERING", "Offering", 0, true, 0), choiceFloor: 4);
+        expect(missingMatch.MatchedDeckIndex == null, "Removed picked card returns null index");
+
+        // PostCombatDebriefLogic
+        var simBase1 = new SandboxRunSummary("S1", "Current State", "Jaw Worm", SandboxOutcome.Victory, 3, 50, 80, 48, 48, 80, 12, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", EncounterId: "JAW_WORM");
+        var simBase2 = simBase1 with { AltSeed = "S2", EndHpFinal = 40, EndHpBeforePostCombatHeals = 40 }; // -10
+        var simBase3 = simBase1 with { AltSeed = "S3", EndHpFinal = 30, EndHpBeforePostCombatHeals = 30 }; // -20
+        var simBase4 = simBase1 with { AltSeed = "S4", Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 };
+        var simAlt = simBase1 with { AltSeed = "S5", CandidateLabel = "Instead: +Anger", EndHpFinal = 49, EndHpBeforePostCombatHeals = 49 };
+        var simBossOther = simBase1 with { AltSeed = "S6", TargetName = "The Queen", EncounterId = "THE_QUEEN_BOSS" };
+
+        var realWin = simBase1 with { AltSeed = "REAL", CandidateLabel = "Real Play", IsReal = true, EndHpFinal = 42, EndHpBeforePostCombatHeals = 42, TurnsTaken = 4, PotionsUsed = new[] { "FirePotion" } };
+        DebriefMetrics winMetrics = PostCombatDebriefLogic.Build(realWin, new[] { simBase1, simBase2, simBase3, simBase4, simAlt, simBossOther }, "JAW_WORM", "Jaw Worm");
+        expect(winMetrics.MatchingSims.Count == 5 && winMetrics.BaselineSims.Count == 4, "Debrief filters matching encounter cleanly");
+        expect(winMetrics.RealHeadline.Contains("REAL: Victory", StringComparison.Ordinal) &&
+               winMetrics.RealHeadline.Contains("-8 HP", StringComparison.Ordinal) &&
+               winMetrics.RealHeadline.Contains("-1 Fire", StringComparison.Ordinal),
+            $"RealHeadline formatted cleanly: '{winMetrics.RealHeadline}'");
+        expect(winMetrics.ComparisonHeadline.Contains("vs 4 baseline sims", StringComparison.Ordinal) &&
+               winMetrics.ComparisonHeadline.Contains("beat 3/4", StringComparison.Ordinal),
+            $"ComparisonHeadline beat rank accurate: '{winMetrics.ComparisonHeadline}'");
+        expect(winMetrics.AllWithReal.Count == 6 && winMetrics.AllWithReal[0].IsReal && winMetrics.AllWithReal[0].CandidateLabel == "REAL (Actual)",
+            "AllWithReal prepends highlighted REAL entry");
+
+        DebriefMetrics defeatMetrics = PostCombatDebriefLogic.Build(
+            realWin with { Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 },
+            new[] { simBase1, simBase2, simBase3, simBase4 },
+            "JAW_WORM",
+            "Jaw Worm");
+        expect(defeatMetrics.ComparisonHeadline.Contains("beat 0/4", StringComparison.Ordinal),
+            "Real defeat beats 0/4 sims");
+
+        // ShopPackageLogic
+        var itemCard = new ShopCartItemSpec("c0", "Card", "Battle Trance", 60, false);
+        var itemRelicExpensive = new ShopCartItemSpec("r0", "Relic", "Bag of Preparation", 120, false);
+        var itemPotion1 = new ShopCartItemSpec("p0", "Potion", "Fire Potion", 30, true);
+        var itemPotion2 = new ShopCartItemSpec("p1", "Potion", "Block Potion", 10, true);
+        expect(ShopPackageLogic.CanAddItem(100, 1, 2, Array.Empty<ShopCartItemSpec>(), 0, itemCard), "60g card affordable with 100g");
+        expect(!ShopPackageLogic.CanAddItem(100, 1, 2, new[] { itemCard }, 0, itemRelicExpensive), "120g relic blocked with 40g left");
+        expect(ShopPackageLogic.CanAddItem(100, 1, 2, new[] { itemCard }, 0, itemPotion1), "1st potion fits in 1/2 open slot");
+        expect(!ShopPackageLogic.CanAddItem(100, 1, 2, new[] { itemCard, itemPotion1 }, 0, itemPotion2), "2nd potion blocked when slots full (2/2)");
+        expect(!ShopPackageLogic.CanAddItem(100, 1, 2, new[] { itemCard }, 35, itemPotion1), "Removal cost (35g) reduces remaining gold below 30g");
+
+        var evalEmpty = ShopPackageLogic.EvaluateCart(100, 0, 3, Array.Empty<ShopCartItemSpec>(), null, 75);
+        expect(evalEmpty.CompactLabel == "Buy Nothing" && evalEmpty.TotalCost == 0 && evalEmpty.RemainingGold == 100, "Empty cart evaluates cleanly");
+        var evalMulti = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard, itemPotion1, itemPotion2 }, "Strike", 50);
+        expect(evalMulti.TotalCost == 150 && evalMulti.RemainingGold == 50 && evalMulti.SelectedPotions == 2 &&
+               evalMulti.CompactLabel.Contains("+2 more", StringComparison.Ordinal) && evalMulti.CompactLabel.Length <= 34,
+            $"Multi-item shop evaluation accurate: '{evalMulti.CompactLabel}'");
+
         Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
 }

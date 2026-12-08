@@ -109,6 +109,18 @@ internal static class StagingController
         }
 
         rm.ActionExecutor.Pause();
+        if (room is CombatRoom cr && altSeeds.History.Count > 0)
+        {
+            PostCombatDebriefHost.ArmForRealCombat(
+                state.TotalFloor,
+                cr.Encounter.CanonicalInstance.Id.Entry,
+                GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
+                altSeeds.History);
+        }
+        else
+        {
+            PostCombatDebriefHost.OnRealRoomStarting();
+        }
         await ApproveAndEnter(rm, room, isRestoringRoomStackBase);
     }
 
