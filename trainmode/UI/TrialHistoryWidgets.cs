@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using Godot;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using TrainMode.Core;
 
 namespace TrainMode.UI;
@@ -166,6 +167,94 @@ internal static class TrainModeStyle
         };
         ApplyLabelStyle(lbl, fontSize, color);
         return lbl;
+    }
+
+    internal static void ComputeUpperRightDockBounds(NGlobalUi globalUi, out float topY, out float rightEdge, out Vector2 vp)
+    {
+        vp = globalUi.GetViewportRect().Size;
+        if (vp.X <= 0f || vp.Y <= 0f)
+            vp = new Vector2(1920f, 1080f);
+
+        topY = 82f;
+        if (globalUi.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
+        {
+            float stripBottom = 0f;
+            foreach (Control? part in new Control?[] { globalUi.TopBar.LeftContainer, globalUi.TopBar.RightContainer })
+            {
+                if (part == null || !GodotObject.IsInstanceValid(part))
+                    continue;
+                Rect2 pr = part.GetGlobalRect();
+                if (pr.Size.Y > 4f && pr.End.Y < vp.Y * 0.4f)
+                    stripBottom = Math.Max(stripBottom, pr.End.Y);
+            }
+            if (stripBottom > 10f)
+                topY = Math.Max(82f, stripBottom + 6f);
+        }
+
+        (bool found, float leftmostX) = globalUi.DebugInfo != null && GodotObject.IsInstanceValid(globalUi.DebugInfo)
+            ? FindLeftmostDebugTextX(globalUi.DebugInfo, vp.X, topY)
+            : (false, vp.X - 220f);
+
+        rightEdge = found
+            ? Math.Clamp(leftmostX - 14f, Math.Min(vp.X - 16f, 440f), vp.X - 185f)
+            : Math.Clamp(vp.X - 235f, Math.Min(vp.X - 16f, 440f), vp.X - 16f);
+    }
+
+    private static (bool found, float leftmostX) FindLeftmostDebugTextX(Node root, float vpX, float topY)
+    {
+        bool found = false;
+        float minX = vpX - 185f;
+        void Walk(Node node)
+        {
+            if (!GodotObject.IsInstanceValid(node))
+                return;
+            if (node is Control ctrl)
+            {
+                if (!ctrl.IsVisibleInTree())
+                    return;
+
+                Rect2 cr = ctrl.GetGlobalRect();
+                if (cr.Size.X > 1f && cr.Size.Y > 1f && cr.End.X > vpX * 0.55f && cr.Position.Y < topY + 180f)
+                {
+                    if (ctrl is Label lbl && !string.IsNullOrWhiteSpace(lbl.Text))
+                    {
+                        float candidateX = cr.Position.X;
+                        if (lbl.HorizontalAlignment == HorizontalAlignment.Right)
+                        {
+                            Font? f = lbl.GetThemeFont("font");
+                            int fsz = lbl.GetThemeFontSize("font_size");
+                            float maxLineW = 0f;
+                            if (f != null && fsz > 0)
+                            {
+                                foreach (string line in lbl.Text.Split('\n'))
+                                    maxLineW = Math.Max(maxLineW, f.GetStringSize(line, HorizontalAlignment.Left, -1, fsz).X);
+                            }
+                            if (maxLineW > 1f)
+                                candidateX = Math.Max(cr.Position.X, cr.End.X - maxLineW - 8f);
+                        }
+                        if (candidateX > vpX * 0.55f)
+                        {
+                            found = true;
+                            minX = Math.Min(minX, candidateX);
+                        }
+                    }
+                    else if (ctrl is RichTextLabel rtl && !string.IsNullOrWhiteSpace(rtl.Text))
+                    {
+                        float contentW = rtl.GetContentWidth();
+                        float candidateX = contentW > 1f ? Math.Max(cr.Position.X, cr.End.X - contentW - 8f) : cr.Position.X;
+                        if (candidateX > vpX * 0.55f)
+                        {
+                            found = true;
+                            minX = Math.Min(minX, candidateX);
+                        }
+                    }
+                }
+            }
+            foreach (Node ch in node.GetChildren())
+                Walk(ch);
+        }
+        Walk(root);
+        return (found, minX);
     }
 }
 

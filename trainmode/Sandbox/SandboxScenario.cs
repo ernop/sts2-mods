@@ -8,9 +8,6 @@ internal enum SandboxRoomKind
 {
     Combat,
     Event,
-    Shop,
-    Treasure,
-    RestSite,
 }
 
 internal enum HypotheticalMutationKind

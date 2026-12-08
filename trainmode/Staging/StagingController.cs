@@ -3,9 +3,14 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.addons.mega_text;
+using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Rooms;
@@ -43,14 +48,12 @@ internal static class StagingController
             return false;
         if (SandboxSession.IsInSandbox || isRestoringRoomStackBase || room.IsPreFinished)
             return false;
-        if (room is MapRoom)
+        if (room is not (CombatRoom or EventRoom))
             return false;
         if (!rm.IsSingleplayerOrFakeMultiplayer)
             return false;
         RunState? state = rm.DebugOnlyGetState();
         if (state == null || state.Players.Count != 1)
-            return false;
-        if (!TrainModeConfig.StageUtilityRooms && room is MerchantRoom or TreasureRoom or RestSiteRoom)
             return false;
         return true;
     }
@@ -90,6 +93,8 @@ internal static class StagingController
 
         _activeScreen = screen;
         overlayStack.Push(screen);
+        PrimeTopBarIconsIfUnentered(state, room);
+        Callable.From(() => PrimeTopBarIconsIfUnentered(state, room)).CallDeferred();
 
         try
         {
@@ -131,11 +136,83 @@ internal static class StagingController
         return (Task)EnterRoomInternalMethod.Invoke(rm, new object[] { room, isRestoringRoomStackBase })!;
     }
 
+    private static void PrimeTopBarIconsIfUnentered(RunState state, AbstractRoom room)
+    {
+        if (state.CurrentRoom != null)
+            return;
+
+        NTopBar? topBar = NRun.Instance?.GlobalUi?.TopBar;
+        if (topBar == null || !GodotObject.IsInstanceValid(topBar))
+            return;
+
+        if (topBar.FloorIcon != null && GodotObject.IsInstanceValid(topBar.FloorIcon))
+        {
+            MegaLabel? floorLbl = FindDescendant<MegaLabel>(topBar.FloorIcon);
+            floorLbl?.SetTextAutoSize(state.TotalFloor.ToString());
+        }
+
+        if (topBar.RoomIcon != null && GodotObject.IsInstanceValid(topBar.RoomIcon))
+        {
+            MapPointType mpt = state.CurrentMapPoint?.PointType ?? MapPointType.Unassigned;
+            ModelId? modelId = mpt switch
+            {
+                MapPointType.Boss => (state.CurrentMapPoint == state.Map.SecondBossMapPoint
+                    ? state.Act.SecondBossEncounter?.Id
+                    : state.Act.BossEncounter?.Id),
+                MapPointType.Ancient => state.Act.Ancient?.Id,
+                _ => null,
+            };
+
+            string? iconPath = ImageHelper.GetRoomIconPath(mpt, room.RoomType, modelId);
+            TextureRect? mainIcon = topBar.RoomIcon.GetNodeOrNull<TextureRect>("Icon");
+            if (mainIcon != null)
+            {
+                if (iconPath != null)
+                {
+                    mainIcon.Texture = PreloadManager.Cache.GetCompressedTexture2D(iconPath);
+                    mainIcon.Visible = true;
+                }
+                else
+                {
+                    mainIcon.Visible = false;
+                }
+            }
+
+            string? outlinePath = ImageHelper.GetRoomIconOutlinePath(mpt, room.RoomType, modelId);
+            TextureRect? outlineIcon = topBar.RoomIcon.GetNodeOrNull<TextureRect>("Icon/Outline");
+            if (outlineIcon != null)
+            {
+                if (outlinePath != null)
+                {
+                    outlineIcon.Texture = PreloadManager.Cache.GetCompressedTexture2D(outlinePath);
+                    outlineIcon.Visible = true;
+                }
+                else
+                {
+                    outlineIcon.Visible = false;
+                }
+            }
+        }
+    }
+
+    private static T? FindDescendant<T>(Node root) where T : Node
+    {
+        if (root is T hit)
+            return hit;
+        foreach (Node ch in root.GetChildren())
+        {
+            T? res = FindDescendant<T>(ch);
+            if (res != null)
+                return res;
+        }
+        return null;
+    }
+
     private static string BuildGuideText(AbstractRoom room, RunState state) => room switch
     {
         CombatRoom cr => GuideResolver.BuildCombatGuide(cr.Encounter, state).FormatRichSummary(),
         EventRoom er => GuideResolver.BuildEventGuide(er.CanonicalEvent, state).FormatRichSummary(),
-        _ => GuideResolver.BuildUtilityRoomGuide(room, state),
+        _ => throw new ArgumentOutOfRangeException(nameof(room), $"Unexpected staged room type: {room.GetType().Name}"),
     };
 
     private static SandboxScenario BuildPracticeScenario(AbstractRoom room, RunState state, string altSeed)
@@ -162,46 +239,7 @@ internal static class StagingController
                 IsWhatIf = false,
                 OriginFloor = state.TotalFloor,
             },
-            MerchantRoom => new SandboxScenario
-            {
-                RoomKind = SandboxRoomKind.Shop,
-                AltSeed = altSeed,
-                CandidateLabel = "Current State",
-                TargetName = "Merchant Shop",
-                IsWhatIf = false,
-                OriginFloor = state.TotalFloor,
-            },
-            TreasureRoom => new SandboxScenario
-            {
-                RoomKind = SandboxRoomKind.Treasure,
-                AltSeed = altSeed,
-                CandidateLabel = "Current State",
-                TargetName = "Treasure Chest",
-                IsWhatIf = false,
-                OriginFloor = state.TotalFloor,
-            },
-            RestSiteRoom => new SandboxScenario
-            {
-                RoomKind = SandboxRoomKind.Combat,
-                CanonicalEncounter = state.Act.BossEncounter.CanonicalInstance,
-                AltSeed = altSeed,
-                CandidateLabel = "Current State",
-                TargetName = GuideResolver.SafeLocText(state.Act.BossEncounter.Title, "Act Boss"),
-                IsWhatIf = true,
-                OriginFloor = state.TotalFloor,
-                TargetContextTag = "Boss",
-            },
-            _ => new SandboxScenario
-            {
-                RoomKind = SandboxRoomKind.Combat,
-                CanonicalEncounter = state.Act.BossEncounter.CanonicalInstance,
-                AltSeed = altSeed,
-                CandidateLabel = "Current State",
-                TargetName = "Boss",
-                IsWhatIf = true,
-                OriginFloor = state.TotalFloor,
-                TargetContextTag = "Boss",
-            },
+            _ => throw new ArgumentOutOfRangeException(nameof(room), $"Unexpected staged room type: {room.GetType().Name}"),
         };
     }
 

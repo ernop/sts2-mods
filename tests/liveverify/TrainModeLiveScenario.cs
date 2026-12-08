@@ -17,11 +17,15 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
+using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
@@ -94,6 +98,9 @@ internal static class TrainModeLiveScenario
             // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
             await VerifyStagingUiFlowAsync(
                 ctx, rm, state, mapScreen, IsSandbox, baselineJson, recorderType, tempStoreDir);
+
+            // 4b. Direct Shop & Rest Site entry (no intermediate staging) + UR Simulate button placement
+            await VerifyDirectUtilityRoomEntryAsync(ctx, rm, state, trainModeAsm);
         }
         finally
         {
@@ -989,12 +996,184 @@ internal static class TrainModeLiveScenario
 
                             Button? ovClose = LiveVerifyContext.FindVisibleButtonByName(debriefOverlay, "TrainModeDebriefOverlayCloseBtn");
                             ctx.ClickButton(ovClose, "TrainModeDebriefOverlayCloseBtn");
-                            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
                         }
                     }
+
+                    // Verify updated UR placement & styling of "Simulate Fight..." on NRewardsScreen
+                    VerifyWhatIfButtonPlacement(
+                        ctx,
+                        NRun.Instance?.GlobalUi,
+                        NRun.Instance!.GetViewportRect().Size,
+                        "Simulate Fight...",
+                        "NRewardsScreen");
                 }
             }
         }
+    }
+
+    private static async Task VerifyDirectUtilityRoomEntryAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state,
+        Assembly trainModeAsm)
+    {
+        ctx.LogInfo("TrainingMode 4b: Direct Shop & Rest Site entry (no staging) + UR Simulate button");
+        Type stagingType = trainModeAsm.GetType("TrainMode.Staging.StagingController")
+            ?? throw new MissingMemberException("TrainMode.Staging.StagingController");
+        MethodInfo shouldStageMethod = stagingType.GetMethod("ShouldStage", AllStatic)
+            ?? throw new MissingMemberException("StagingController.ShouldStage");
+        MethodInfo getActiveScreen = stagingType.GetMethod("GetActiveScreenForTest", AllStatic)
+            ?? throw new MissingMemberException("StagingController.GetActiveScreenForTest");
+
+        // 1. Unit contract on ShouldStage: only CombatRoom and EventRoom trigger staging.
+        EncounterModel sampleEnc = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance.ToMutable();
+        EventModel sampleEv = ModelDb.AllEvents.First().CanonicalInstance;
+        ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new MerchantRoom(), false })!,
+            "ShouldStage returned true for MerchantRoom (expected false)");
+        ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new RestSiteRoom(), false })!,
+            "ShouldStage returned true for RestSiteRoom (expected false)");
+        ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new TreasureRoom(state.CurrentActIndex), false })!,
+            "ShouldStage returned true for TreasureRoom (expected false)");
+        ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new CombatRoom(sampleEnc, state), false })!,
+            "ShouldStage returned false for CombatRoom (expected true)");
+        ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(sampleEv), false })!,
+            "ShouldStage returned false for EventRoom (expected true)");
+
+        // 2. Direct live entry into MerchantRoom -> OpenInventory -> Shop Package button at UR -> open builder
+        NOverlayStack.Instance?.Clear();
+        NCapstoneContainer.Instance?.Close();
+        NMapScreen.Instance?.Close(animateOut: false);
+        rm.ActionExecutor.Unpause();
+
+        await rm.EnterRoom(new MerchantRoom());
+        ctx.Assert(getActiveScreen.Invoke(null, null) == null, "MerchantRoom opened NStagingScreen instead of entering directly");
+
+        bool merchantReady = await ctx.WaitUntilAsync(
+            () => NMerchantRoom.Instance != null && GodotObject.IsInstanceValid(NMerchantRoom.Instance),
+            6000,
+            "NMerchantRoom to load directly");
+        if (merchantReady && NMerchantRoom.Instance != null)
+        {
+            NMerchantRoom.Instance.OpenInventory();
+            Button? whatIfBtn = null;
+            bool invActive = await ctx.WaitUntilAsync(() =>
+            {
+                if (ActiveScreenContext.Instance.GetCurrentScreen() is not NMerchantInventory)
+                    return false;
+                whatIfBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance?.GlobalUi, "TrainModeWhatIfButton");
+                return whatIfBtn != null;
+            }, 6000, "NMerchantInventory & TrainModeWhatIfButton");
+
+            if (invActive && whatIfBtn != null)
+            {
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 8);
+                Vector2 vpSize = NRun.Instance!.GetViewportRect().Size;
+                VerifyWhatIfButtonPlacement(ctx, NRun.Instance.GlobalUi, vpSize, "Sim Shop Package...", "NMerchantInventory");
+                ctx.SaveDebugScreenshot(NRun.Instance!, "shop_room_ur_button");
+
+                ctx.ClickButton(whatIfBtn, "TrainModeWhatIfButton (NMerchantInventory)");
+                Control? shopPanel = null;
+                bool panelOpened = await ctx.WaitUntilAsync(() =>
+                {
+                    shopPanel = NOverlayStack.Instance?.Peek() as Control;
+                    return shopPanel != null && shopPanel.Name == "TrainModeWhatIfPanel";
+                }, 4000, "TrainModeWhatIfPanel from NMerchantInventory");
+
+                if (panelOpened && shopPanel != null)
+                {
+                    await LiveVerifyContext.AwaitFrames(shopPanel, 2);
+                    Control? builder = LiveVerifyContext.FindControlByName(shopPanel, "TrainModeShopPackageBuilder");
+                    ctx.Assert(builder != null && builder.Visible,
+                        "Opening 'Sim Shop Package...' from NMerchantInventory did not render TrainModeShopPackageBuilder");
+                    Button? closeBtn = LiveVerifyContext.FindVisibleButtonByName(shopPanel, "TrainModeWhatIfClose");
+                    ctx.ClickButton(closeBtn, "TrainModeWhatIfClose (NMerchantInventory)");
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                }
+            }
+        }
+
+        // 3. Direct live entry into RestSiteRoom (Campfire) -> UR Simulate Fight button
+        NOverlayStack.Instance?.Clear();
+        NCapstoneContainer.Instance?.Close();
+        NMapScreen.Instance?.Close(animateOut: false);
+
+        await rm.EnterRoom(new RestSiteRoom());
+        ctx.Assert(getActiveScreen.Invoke(null, null) == null, "RestSiteRoom opened NStagingScreen instead of entering directly");
+
+        bool restReady = await ctx.WaitUntilAsync(() =>
+            NRestSiteRoom.Instance != null &&
+            ActiveScreenContext.Instance.GetCurrentScreen() is NRestSiteRoom &&
+            LiveVerifyContext.FindVisibleButtonByName(NRun.Instance?.GlobalUi, "TrainModeWhatIfButton") != null,
+            6000,
+            "NRestSiteRoom & TrainModeWhatIfButton");
+        if (restReady)
+        {
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 5);
+            VerifyWhatIfButtonPlacement(
+                ctx,
+                NRun.Instance?.GlobalUi,
+                NRun.Instance!.GetViewportRect().Size,
+                "Simulate Fight...",
+                "NRestSiteRoom");
+        }
+    }
+
+    private static void VerifyWhatIfButtonPlacement(
+        LiveVerifyContext ctx,
+        NGlobalUi? globalUi,
+        Vector2 vpSize,
+        string expectedText,
+        string contextLabel)
+    {
+        Button? btn = LiveVerifyContext.FindVisibleButtonByName(globalUi, "TrainModeWhatIfButton");
+        if (!ctx.Assert(btn != null && btn.IsVisibleInTree(), $"{contextLabel}: TrainModeWhatIfButton missing or hidden"))
+            return;
+
+        ctx.Assert(string.Equals(btn!.Text, expectedText, StringComparison.Ordinal),
+            $"{contextLabel}: TrainModeWhatIfButton expected '{expectedText}', got '{btn.Text}'");
+
+        Rect2 br = btn.GetGlobalRect();
+        if (globalUi?.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
+        {
+            float stripBottomY = 0f;
+            foreach (Control? part in new Control?[] { globalUi.TopBar.LeftContainer, globalUi.TopBar.RightContainer })
+            {
+                if (part == null || !GodotObject.IsInstanceValid(part))
+                    continue;
+                Rect2 pr = part.GetGlobalRect();
+                if (pr.Size.Y > 4f && pr.End.Y < vpSize.Y * 0.4f)
+                    stripBottomY = Math.Max(stripBottomY, pr.End.Y);
+            }
+            ctx.Assert(stripBottomY > 10f && br.Position.Y >= stripBottomY - 1f,
+                $"{contextLabel}: TrainModeWhatIfButton Y={br.Position.Y:F1} overlaps TopBar strip End.Y={stripBottomY:F1}");
+        }
+
+        ctx.Assert(br.End.Y <= 140f,
+            $"{contextLabel}: TrainModeWhatIfButton End.Y={br.End.Y:F1} hangs too low (expected <= 140 beside DebugInfo)");
+        ctx.Assert(br.End.X <= vpSize.X - 180f,
+            $"{contextLabel}: TrainModeWhatIfButton End.X={br.End.X:F1} intrudes on upper-right DebugInfo area (vpX={vpSize.X:F1})");
+        ctx.Assert(btn.ZIndex >= 50,
+            $"{contextLabel}: TrainModeWhatIfButton ZIndex={btn.ZIndex} expected >= 50");
+
+        if (globalUi != null)
+        {
+            foreach (Node ch in globalUi.GetChildren())
+            {
+                if (ch == btn || ch is not Control sib || !sib.IsVisibleInTree())
+                    continue;
+                if (sib.MouseFilter != Control.MouseFilterEnum.Stop)
+                    continue;
+                bool sibAbove = sib.ZIndex > btn.ZIndex || (sib.ZIndex == btn.ZIndex && sib.GetIndex() > btn.GetIndex());
+                if (sibAbove && sib.GetGlobalRect().Intersects(br))
+                {
+                    ctx.Fail($"{contextLabel}: GlobalUi sibling '{sib.Name}' covers TrainModeWhatIfButton");
+                }
+            }
+        }
+
+        if (NRun.Instance != null)
+            ctx.AssertNotOccludedAt(br.GetCenter(), NRun.Instance, contextLabel);
     }
 
     private static void VerifySandboxBanner(

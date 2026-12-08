@@ -207,26 +207,45 @@ canvas:
 
 ## 5. Training Mode (`trainmode/`) — non-game-impacting zero-leak trainer
 
-- **[done]** **All-room pre-RNG staging (`Staging/`):** Hooks `RunManager.EnterRoomInternal` on
-  singleplayer room commits before monster/composition/event RNG executes, renders `NStagingScreen`
-  with DLL-extracted monster/event guides (`scripts/generate-guides.ps1` -> `GeneratedGuideData.cs`
-  + runtime `GuideResolver`) and public odds, runs repeatable detached alt-seed fights via
-  `DetachedSandboxRunner`, tracks last summary & session stats (`AltSeedSession`), and releases to
-  the real room once on confirmation.
+- **[done]** **Combat & Event pre-RNG staging (`Staging/`):** Hooks `RunManager.EnterRoomInternal` on
+  singleplayer `CombatRoom` and `EventRoom` commits before enemy/composition/event RNG executes
+  (Shops, Rest Sites, and Treasure rooms enter directly without intermediate staging), renders
+  `NStagingScreen` with DLL-extracted monster/event guides (`scripts/generate-guides.ps1` ->
+  `GeneratedGuideData.cs` + runtime `GuideResolver`) and public odds, offers `"What If Last Card
+  Choice?"` (`WhatIf/LastCardChoiceResolver.cs`), displays `Session` / `Exact` / `±5 HP` scoped
+  outcomes (`NOutcomeRangeStrip` dot plot + `NTrialHistoryTable`), runs repeatable detached alt-seed
+  fights via `DetachedSandboxRunner`, and releases to the real room once on confirmation.
+- **[done]** **Post-Combat Debrief (`Staging/PostCombatDebriefHost.cs`):** Records real combat
+  outcomes alongside staged/what-if baseline sims and renders a non-blocking left-docked
+  `TrainModePostCombatDebriefCard` on `NRewardsScreen` / `NGameOverScreen` with a dedicated top-row
+  cyan `REAL` diamond on `OutcomeDotPlot`, `REAL (Actual)` comparison row, and expandable
+  `TrainModePostCombatDebriefOverlay`.
 - **[done]** **Detached Sandbox Isolation (`Sandbox/`):** `SandboxSanitizer` serializes/restores a
-  clean `RunState` clone and re-seeds all 12 `RunRngType` streams, all 4 `PlayerRngType` streams,
-  `RelicGrabBag`, and `ActModel._rooms` with fresh non-repeating alternative seeds; `RunContextSwapper`
-  swaps `RunManager`, `CombatManager`, `ActiveScreenContext`, and `RootSceneContainer._currentScene`
-  without destroying the real `NRun`; `SandboxGuards` blocks all `SaveManager`, achievements, replay,
-  and game-over mutations while ending practice combats cleanly back to the caller.
-- **[done]** **Decision-Point What-If Simulator (`WhatIf/`):** Attaches **Simulate Fight** controls to
-  Card Rewards, Rewards Screen, Shop, Rest Site, and Events so players test hypothetical mutations
-  (`AddCard`, `UpgradeDeckCard`, `RemoveDeckCard`, `ObtainRelic`, `ProcurePotion`, `SpendGold`,
-  `HealHp`) against public-legal Act Boss, Elite, or Hallway encounters on fresh or paired seeds.
+  clean `RunState` clone (preserving multi-upgrades & enchantments) and re-seeds all 12 `RunRngType`
+  streams, all 4 `PlayerRngType` streams, `RelicGrabBag`, and `ActModel._rooms` with fresh
+  non-repeating alternative seeds; `RunContextSwapper` swaps `RunManager`, `CombatManager`,
+  `ActiveScreenContext`, and `RootSceneContainer._currentScene` without destroying the real `NRun`;
+  `SandboxGuards` blocks all `SaveManager`, achievements, replay, and game-over mutations while
+  mounting a compact upper-right `Training: alt seed | End Test` pill aligned via
+  `TrainModeStyle.ComputeUpperRightDockBounds`.
+- **[done]** **Decision-Point What-If Simulator & Visual Shop Packages (`WhatIf/`):** Attaches a
+  styled upper-right **Simulate Fight...** / **Sim Shop Package...** button (using
+  `TrainModeStyle.ComputeUpperRightDockBounds` to sit cleanly below `TopBar` and left of
+  `DebugInfo`) to Card Rewards, Rewards Screen, Shops (`NMerchantRoom` / `NMerchantInventory` with
+  multi-item visual `NShopPackageBuilder`), Rest Sites, Events, and Combat Staging, supporting
+  hypothetical mutations (`AddCard`, `UpgradeDeckCard`, `RemoveDeckCard`, `ObtainRelic`,
+  `ProcurePotion`, `SpendGold`, `HealHp`, `SetHp`), custom starting HP, and independent per-target
+  comparison tables across Act Boss and public-legal Elite/Hallway pools.
+- **[done]** **Cross-Run State & Trial Store (`Core/RunStateRecorder.cs`):** Records immutable
+  state snapshots (`states.jsonl`) and real/sim/what-if trials (`trials.jsonl`) under
+  `user://trainmode_store/` (strictly disabled on non-saving/ephemeral test runs) to power `Exact`
+  and `±5 HP` cross-run matching.
 - **[done]** **Map Hover Ex-Seed Predictor (`MapPredictor/`):** Hooks `NMapScreen` and `NMapPoint`
   hover/focus in both Classic Map and FlatMap to display exact ex-seed room-type distributions,
-  grab-bag encounter probabilities, non-repeating/shared-tag exclusions, and eligible event counts
-  without ever reading `ActModel._rooms` queues or `RunRngSet`.
+  grab-bag encounter probabilities, non-repeating/shared-tag exclusions, and remaining eligible
+  events without ever reading `ActModel._rooms` queues or `RunRngSet`.
+- **[done]** **Settings (`UI/TrainModeSettings.cs`):** Three toggles under Settings -> General
+  (`Room Staging`, `What-If Simulator`, `Map Hover Predictor`), persisted in `user://trainmode.cfg`.
 
 ---
 

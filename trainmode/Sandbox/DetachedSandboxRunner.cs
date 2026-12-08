@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
+using TrainMode.UI;
 
 namespace TrainMode.Sandbox;
 
@@ -97,9 +98,6 @@ internal static class DetachedSandboxRunner
         {
             SandboxRoomKind.Combat => new CombatRoom(prep.PreparedEncounter!, prep.SandboxState),
             SandboxRoomKind.Event => new EventRoom(prep.PreparedEvent!),
-            SandboxRoomKind.Shop => new MerchantRoom(),
-            SandboxRoomKind.Treasure => new TreasureRoom(prep.SandboxState.CurrentActIndex),
-            SandboxRoomKind.RestSite => new RestSiteRoom(),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario.RoomKind)),
         };
     }
@@ -203,32 +201,7 @@ internal static class DetachedSandboxRunner
         if (!GodotObject.IsInstanceValid(globalUi) || !GodotObject.IsInstanceValid(banner))
             return;
 
-        Vector2 vp = globalUi.GetViewportRect().Size;
-        if (vp.X <= 0f || vp.Y <= 0f)
-            vp = new Vector2(1920f, 1080f);
-
-        float topY = 82f;
-        if (globalUi.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
-        {
-            float stripBottom = 0f;
-            foreach (Control? part in new Control?[] { globalUi.TopBar.LeftContainer, globalUi.TopBar.RightContainer })
-            {
-                if (part == null || !GodotObject.IsInstanceValid(part))
-                    continue;
-                Rect2 pr = part.GetGlobalRect();
-                if (pr.Size.Y > 4f && pr.End.Y < vp.Y * 0.4f)
-                    stripBottom = Math.Max(stripBottom, pr.End.Y);
-            }
-            if (stripBottom > 10f)
-                topY = Math.Max(82f, stripBottom + 6f);
-        }
-
-        // Keep clear to the left of STS2's upper-right DebugInfo strip (hash, MODDED, version).
-        float leftmostDebugX = vp.X - 220f;
-        if (globalUi.DebugInfo != null && GodotObject.IsInstanceValid(globalUi.DebugInfo))
-            leftmostDebugX = FindLeftmostDebugTextX(globalUi.DebugInfo, vp.X, topY, leftmostDebugX);
-
-        float rightEdge = Math.Clamp(Math.Min(vp.X - 235f, leftmostDebugX - 14f), Math.Min(vp.X - 16f, 440f), vp.X - 16f);
+        TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
         float maxAllowedW = Math.Max(220f, rightEdge - Math.Min(420f, rightEdge - 220f));
 
         Font? measureFont = font ?? label.GetThemeDefaultFont();
@@ -245,49 +218,6 @@ internal static class DetachedSandboxRunner
         banner.CustomMinimumSize = new Vector2(w, h);
         banner.Size = new Vector2(w, h);
         banner.GlobalPosition = new Vector2(Math.Max(16f, rightEdge - w), topY);
-    }
-
-    private static float FindLeftmostDebugTextX(Node root, float vpX, float topY, float initialMinX)
-    {
-        float minX = initialMinX;
-        void Walk(Node node)
-        {
-            if (!GodotObject.IsInstanceValid(node))
-                return;
-            if (node is Control ctrl)
-            {
-                if (!ctrl.IsVisibleInTree())
-                    return;
-
-                Rect2 cr = ctrl.GetGlobalRect();
-                if (cr.Size.X > 1f && cr.Size.Y > 1f && cr.End.X > vpX * 0.55f && cr.Position.Y < topY + 180f)
-                {
-                    if (ctrl is Label lbl && !string.IsNullOrWhiteSpace(lbl.Text))
-                    {
-                        float candidateX = cr.Position.X;
-                        if (lbl.HorizontalAlignment == HorizontalAlignment.Right)
-                        {
-                            Font? f = lbl.GetThemeFont("font");
-                            int fsz = lbl.GetThemeFontSize("font_size");
-                            float maxLineW = 0f;
-                            if (f != null && fsz > 0)
-                            {
-                                foreach (string line in lbl.Text.Split('\n'))
-                                    maxLineW = Math.Max(maxLineW, f.GetStringSize(line, HorizontalAlignment.Left, -1, fsz).X);
-                            }
-                            if (maxLineW > 1f)
-                                candidateX = Math.Max(cr.Position.X, cr.End.X - maxLineW - 8f);
-                        }
-                        if (candidateX > vpX * 0.55f)
-                            minX = Math.Min(minX, candidateX);
-                    }
-                }
-            }
-            foreach (Node ch in node.GetChildren())
-                Walk(ch);
-        }
-        Walk(root);
-        return minX;
     }
 
     private static void ApplyPillButtonStyles(

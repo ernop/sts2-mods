@@ -34,7 +34,6 @@ internal static class TrainModeSettings
         public readonly NSettingsPanel Panel;
         public readonly List<Control> Nodes = new();
         public NTickbox? StagingTickbox;
-        public NTickbox? UtilityTickbox;
         public NTickbox? WhatIfTickbox;
         public NTickbox? PredictorTickbox;
 
@@ -90,23 +89,10 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeStaging",
             rowLabel: "Training Mode: Room Staging",
-            tipTitle: "Training Mode — All-Room Staging & Alt-Seed Practice",
-            tipDescription: "Opens a zero-leak staging screen before entering Combat or Event rooms (showing DLL-extracted guides, odds, and repeatable alternative-seed practice fights) until you click Enter Real Room.",
+            tipTitle: "Training Mode — Combat & Event Staging",
+            tipDescription: "Opens a zero-leak staging screen before entering Combat or Event rooms (showing DLL-extracted guides, odds, and repeatable alternative-seed practice fights) until you click Enter Real. Shops, Rest Sites, and Treasure rooms enter directly.",
             getValue: () => TrainModeConfig.RoomStagingEnabled,
             setValue: v => TrainModeConfig.RoomStagingEnabled = v);
-
-        record.UtilityTickbox = AddOptionRow(
-            content,
-            ref insertIndex,
-            record.Nodes,
-            templateLabel,
-            tickboxScene,
-            namePrefix: "TrainModeUtilityRooms",
-            rowLabel: "Training Mode: Stage Shop/Treasure/Rest",
-            tipTitle: "Training Mode — Utility Room Staging",
-            tipDescription: "Also shows staging screens with guides, odds, and alt-seed previews before Shop, Treasure, and Rest Site rooms when Room Staging is enabled.",
-            getValue: () => TrainModeConfig.StageUtilityRooms,
-            setValue: v => TrainModeConfig.StageUtilityRooms = v);
 
         record.WhatIfTickbox = AddOptionRow(
             content,
@@ -278,8 +264,6 @@ internal static class TrainModeSettings
         {
             if (record.StagingTickbox != null && GodotObject.IsInstanceValid(record.StagingTickbox))
                 record.StagingTickbox.IsTicked = TrainModeConfig.RoomStagingEnabled;
-            if (record.UtilityTickbox != null && GodotObject.IsInstanceValid(record.UtilityTickbox))
-                record.UtilityTickbox.IsTicked = TrainModeConfig.StageUtilityRooms;
             if (record.WhatIfTickbox != null && GodotObject.IsInstanceValid(record.WhatIfTickbox))
                 record.WhatIfTickbox.IsTicked = TrainModeConfig.WhatIfSimEnabled;
             if (record.PredictorTickbox != null && GodotObject.IsInstanceValid(record.PredictorTickbox))

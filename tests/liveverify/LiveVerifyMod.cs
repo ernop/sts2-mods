@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
@@ -41,9 +43,21 @@ public static class LiveVerifyMod
 {
     public const string HarmonyId = "ernes.liveverify";
     private static bool _started;
+    internal static ShowcaseConfig? ActiveShowcaseConfig { get; private set; }
+    internal static bool ShowcaseNoSaveActive => ActiveShowcaseConfig != null;
 
     public static void Init()
     {
+        string? asmDir = Path.GetDirectoryName(typeof(LiveVerifyMod).Assembly.Location);
+        string? showcasePath = asmDir != null ? Path.Combine(asmDir, "liveverify_showcase.json") : null;
+        if (showcasePath != null && File.Exists(showcasePath))
+        {
+            ActiveShowcaseConfig = JsonSerializer.Deserialize<ShowcaseConfig>(
+                File.ReadAllText(showcasePath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            Log.Info($"[LiveVerify] Showcase mode armed: mode={ActiveShowcaseConfig?.Mode}, save={ActiveShowcaseConfig?.SavePath}");
+        }
+
         var harmony = new Harmony(HarmonyId);
         harmony.PatchAll(typeof(LiveVerifyMod).Assembly);
         Log.Info("[LiveVerify] initialized");
@@ -79,6 +93,15 @@ public static class LiveVerifyMod
             Assembly? trainModeAsm = AppDomain.CurrentDomain
                 .GetAssemblies()
                 .FirstOrDefault(a => string.Equals(a.GetName().Name, "trainmode", StringComparison.OrdinalIgnoreCase));
+
+            if (ActiveShowcaseConfig != null)
+            {
+                if (trainModeAsm == null)
+                    Fail(failures, "TrainingMode assembly not loaded in showcase mode");
+                else
+                    await TrainModeShowcaseScenario.RunAsync(ctx, menu, ActiveShowcaseConfig, trainModeAsm);
+                return;
+            }
 
             await StartEphemeralRunAsync(menu, failures, trainModeAsm);
             NMapScreen? mapScreen = await WaitForMapScreenAsync(failures);
@@ -654,7 +677,6 @@ public static class LiveVerifyMod
                 string[] tmRows =
                 {
                     "TrainModeStaging",
-                    "TrainModeUtilityRooms",
                     "TrainModeWhatIf",
                     "TrainModeMapPredictor",
                 };
@@ -710,6 +732,7 @@ internal static class LiveVerify_MainMenu_Patch
 }
 
 [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveRun), new[] { typeof(AbstractRoom), typeof(bool) })]
+[HarmonyPriority(Priority.First)]
 internal static class LiveVerify_SaveRun_Patch
 {
     private static bool Prefix(ref Task __result)
@@ -720,13 +743,55 @@ internal static class LiveVerify_SaveRun_Patch
 }
 
 [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveProgressFile))]
+[HarmonyPriority(Priority.First)]
 internal static class LiveVerify_SaveProgressFile_Patch
 {
     private static bool Prefix() => false;
 }
 
 [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SavePrefsFile))]
+[HarmonyPriority(Priority.First)]
 internal static class LiveVerify_SavePrefsFile_Patch
 {
     private static bool Prefix() => false;
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.IncrementNumReloads))]
+[HarmonyPriority(Priority.First)]
+internal static class LiveVerify_IncrementNumReloads_Patch
+{
+    private static bool Prefix(ref Task __result)
+    {
+        if (!LiveVerifyMod.ShowcaseNoSaveActive) return true;
+        __result = Task.CompletedTask;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.UpdateProgressAfterCombatWon))]
+[HarmonyPriority(Priority.First)]
+internal static class LiveVerify_UpdateProgressAfterCombatWon_Patch
+{
+    private static bool Prefix() => !LiveVerifyMod.ShowcaseNoSaveActive;
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.DeleteCurrentRun))]
+[HarmonyPriority(Priority.First)]
+internal static class LiveVerify_DeleteCurrentRun_Patch
+{
+    private static bool Prefix() => !LiveVerifyMod.ShowcaseNoSaveActive;
+}
+
+[HarmonyPatch(typeof(SaveManager), nameof(SaveManager.SaveRunHistory))]
+[HarmonyPriority(Priority.First)]
+internal static class LiveVerify_SaveRunHistory_Patch
+{
+    private static bool Prefix() => !LiveVerifyMod.ShowcaseNoSaveActive;
+}
+
+[HarmonyPatch(typeof(RunManager), "WriteReplay")]
+[HarmonyPriority(Priority.First)]
+internal static class LiveVerify_WriteReplay_Patch
+{
+    private static bool Prefix() => !LiveVerifyMod.ShowcaseNoSaveActive;
 }

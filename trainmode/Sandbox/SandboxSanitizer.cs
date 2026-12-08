@@ -309,9 +309,6 @@ internal static class SandboxSanitizer
         {
             SandboxRoomKind.Combat => scenario.CanonicalEncounter?.RoomType ?? RoomType.Monster,
             SandboxRoomKind.Event => RoomType.Event,
-            SandboxRoomKind.Shop => RoomType.Shop,
-            SandboxRoomKind.Treasure => RoomType.Treasure,
-            SandboxRoomKind.RestSite => RoomType.RestSite,
             _ => RoomType.Monster,
         };
         ModelId? modelId = scenario.RoomKind switch

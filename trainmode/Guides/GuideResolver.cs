@@ -198,51 +198,6 @@ internal static class GuideResolver
         return new EventGuide(title, desc, allowedNote, opts, linkedCombat);
     }
 
-    internal static string BuildUtilityRoomGuide(AbstractRoom room, IRunState runState)
-    {
-        Player? me = LocalContext.GetMe(runState);
-        var sb = new StringBuilder();
-
-        if (room is MerchantRoom)
-        {
-            var removal = me != null ? new MerchantCardRemovalEntry(me) : null;
-            sb.AppendLine("Room: Merchant Shop");
-            if (me != null)
-                sb.AppendLine($"Your Gold: {me.Gold}g");
-            if (removal != null)
-            {
-                bool allowRemoval = Hook.ShouldAllowMerchantCardRemoval(runState, me!);
-                sb.AppendLine($"Card Removal Cost: {removal.Cost}g ({(allowRemoval ? "Available" : "Disabled by relic/modifier")})");
-            }
-            sb.AppendLine();
-            sb.AppendLine("Shop Card Rarity Odds (base):");
-            sb.AppendLine($"  Common: {CardRarityOdds.ShopCommonOdds * 100f:0.0}% | Uncommon: {0.37f * 100f:0.0}% | Rare: {CardRarityOdds.ShopRareOdds * 100f:0.0}%");
-            sb.AppendLine("Relic Pool Draw: Pulls from back of your Relic Grab Bag (order randomized in Alt-Seed preview).");
-            sb.AppendLine("Tip: Use What-If Simulator inside the real shop to test purchases before spending gold.");
-        }
-        else if (room is TreasureRoom)
-        {
-            sb.AppendLine("Room: Treasure Chest");
-            sb.AppendLine("Relic Rarity Roll (RelicFactory.RollRarity):");
-            sb.AppendLine("  Common: 50.0% | Uncommon: 33.0% | Rare: 17.0%");
-            sb.AppendLine("Note: Specific relic is pulled from the front of your Relic Grab Bag (hidden until Enter Real Treasure).");
-        }
-        else if (room is RestSiteRoom)
-        {
-            sb.AppendLine("Room: Rest Site (Campfire)");
-            if (me != null)
-            {
-                int healAmt = (int)HealRestSiteOption.GetHealAmount(me);
-                int upgradable = PileType.Deck.GetPile(me).Cards.Count(c => c.IsUpgradable);
-                sb.AppendLine($"Current HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp}");
-                sb.AppendLine($"Rest Heal Amount: +{healAmt} HP (capped at {me.Creature.MaxHp})");
-                sb.AppendLine($"Smith: {upgradable} upgradable card(s) in deck");
-            }
-            sb.AppendLine("Tip: Inside the Rest Site, use What-If Simulator to test Rest vs Smithing specific cards against Boss/Elites.");
-        }
-        return sb.ToString().TrimEnd();
-    }
-
     private static MonsterGuide BuildMonsterGuide(MonsterModel canonicalMonster, EncounterModel canonicalEncounter, IRunState runState)
     {
         MonsterModel mutable = canonicalMonster.ToMutable();

@@ -23,6 +23,7 @@ using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
 using TrainMode.Guides;
 using TrainMode.Sandbox;
+using TrainMode.UI;
 
 namespace TrainMode.WhatIf;
 
@@ -45,6 +46,8 @@ internal static class WhatIfHost
 
     private static bool _initialized;
     private static Button? _button;
+    private static NGlobalUi? _mountedGlobalUi;
+    private static Action? _resizeHandler;
     private static IScreenContext? _currentTarget;
 
     internal static void Initialize()
@@ -60,6 +63,10 @@ internal static class WhatIfHost
     internal static void Cleanup()
     {
         _currentTarget = null;
+        if (_mountedGlobalUi != null && GodotObject.IsInstanceValid(_mountedGlobalUi) && _resizeHandler != null)
+            _mountedGlobalUi.Resized -= _resizeHandler;
+        _mountedGlobalUi = null;
+        _resizeHandler = null;
         if (NWhatIfPanel.ActivePanel != null && GodotObject.IsInstanceValid(NWhatIfPanel.ActivePanel))
             NOverlayStack.Instance?.Remove(NWhatIfPanel.ActivePanel);
         if (_button != null && GodotObject.IsInstanceValid(_button))
@@ -101,6 +108,10 @@ internal static class WhatIfHost
             _button.Text = current is NMerchantInventory or NMerchantRoom ? "Sim Shop Package..." : "Simulate Fight...";
             _button.Visible = true;
             _button.MoveToFront();
+            PositionButton(nRun.GlobalUi, _button);
+            NGlobalUi targetUi = nRun.GlobalUi;
+            Button targetBtn = _button;
+            Callable.From(() => PositionButton(targetUi, targetBtn)).CallDeferred();
         }
     }
 
@@ -120,6 +131,11 @@ internal static class WhatIfHost
         if (_button != null && GodotObject.IsInstanceValid(_button) && _button.GetParent() == globalUi)
             return;
 
+        if (_mountedGlobalUi != null && GodotObject.IsInstanceValid(_mountedGlobalUi) && _resizeHandler != null)
+            _mountedGlobalUi.Resized -= _resizeHandler;
+        _mountedGlobalUi = null;
+        _resizeHandler = null;
+
         if (_button != null && GodotObject.IsInstanceValid(_button))
         {
             _button.GetParent()?.RemoveChild(_button);
@@ -130,22 +146,57 @@ internal static class WhatIfHost
         {
             Name = ButtonName,
             Text = "Simulate Fight...",
-            CustomMinimumSize = new Vector2(170f, 38f),
-            AnchorLeft = 1f,
-            AnchorRight = 1f,
-            AnchorTop = 0f,
-            AnchorBottom = 0f,
-            OffsetLeft = -210f,
-            OffsetRight = -24f,
-            OffsetTop = 164f,
-            OffsetBottom = 202f,
+            FocusMode = Control.FocusModeEnum.None,
             ZIndex = 50,
             Visible = false,
         };
-        btn.AddThemeColorOverride("font_color", new Color(0.98f, 0.88f, 0.56f));
+        TrainModeStyle.ApplyButtonTextStyle(btn, 13, TrainModeStyle.Gold, TrainModeStyle.Cream);
+        btn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(
+            new Color(0.08f, 0.11f, 0.17f, 0.92f), new Color(0.94f, 0.78f, 0.32f, 0.85f), borderWidth: 1, radius: 6, padH: 12, padV: 5));
+        StyleBoxFlat hoverStyle = TrainModeStyle.MakeFlatBox(
+            new Color(0.14f, 0.19f, 0.29f, 0.96f), TrainModeStyle.Gold, borderWidth: 1, radius: 6, padH: 12, padV: 5);
+        btn.AddThemeStyleboxOverride("hover", hoverStyle);
+        btn.AddThemeStyleboxOverride("focus", hoverStyle);
+        btn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(
+            new Color(0.05f, 0.08f, 0.13f, 0.96f), TrainModeStyle.Gold, borderWidth: 1, radius: 6, padH: 12, padV: 5));
         btn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnSimulateButtonPressed));
         globalUi.AddChild(btn);
+
+        Action updatePos = () => PositionButton(globalUi, btn);
+        globalUi.Resized += updatePos;
+        _mountedGlobalUi = globalUi;
+        _resizeHandler = updatePos;
+        btn.TreeExiting += () =>
+        {
+            if (GodotObject.IsInstanceValid(globalUi))
+                globalUi.Resized -= updatePos;
+            if (ReferenceEquals(_resizeHandler, updatePos))
+            {
+                _mountedGlobalUi = null;
+                _resizeHandler = null;
+            }
+        };
+
         _button = btn;
+        PositionButton(globalUi, btn);
+    }
+
+    private static void PositionButton(NGlobalUi globalUi, Button btn)
+    {
+        if (!GodotObject.IsInstanceValid(globalUi) || !GodotObject.IsInstanceValid(btn))
+            return;
+
+        TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
+        Font? font = TrainModeStyle.Font ?? btn.GetThemeDefaultFont();
+        float textW = font != null
+            ? font.GetStringSize(btn.Text, HorizontalAlignment.Left, -1, 13).X + 4f
+            : btn.Text.Length * 7.5f;
+        float w = Math.Max(148f, textW + 28f);
+        const float h = 32f;
+
+        btn.CustomMinimumSize = new Vector2(w, h);
+        btn.Size = new Vector2(w, h);
+        btn.GlobalPosition = new Vector2(Math.Max(16f, rightEdge - w), topY);
     }
 
     private static void OnSimulateButtonPressed()

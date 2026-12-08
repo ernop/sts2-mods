@@ -11,7 +11,6 @@ internal static class TrainModeConfig
     private static bool _loaded;
     private static bool _canSave = true;
     private static bool _roomStagingEnabled = true;
-    private static bool _stageUtilityRooms = true;
     private static bool _whatIfSimEnabled = true;
     private static bool _mapHoverPredictorEnabled = true;
 
@@ -27,20 +26,6 @@ internal static class TrainModeConfig
             _roomStagingEnabled = value;
             Save();
             Log.Info($"[TrainingMode] room staging: {(value ? "on" : "off")}");
-            Changed?.Invoke();
-        }
-    }
-
-    internal static bool StageUtilityRooms
-    {
-        get { EnsureLoaded(); return _stageUtilityRooms; }
-        set
-        {
-            EnsureLoaded();
-            if (_stageUtilityRooms == value) return;
-            _stageUtilityRooms = value;
-            Save();
-            Log.Info($"[TrainingMode] stage shop/treasure/rest rooms: {(value ? "on" : "off")}");
             Changed?.Invoke();
         }
     }
@@ -91,7 +76,6 @@ internal static class TrainModeConfig
         }
 
         _roomStagingEnabled = cfg.GetValue("trainmode", "room_staging", true).AsBool();
-        _stageUtilityRooms = cfg.GetValue("trainmode", "stage_utility", true).AsBool();
         _whatIfSimEnabled = cfg.GetValue("trainmode", "what_if_sim", true).AsBool();
         _mapHoverPredictorEnabled = cfg.GetValue("trainmode", "map_predictor", true).AsBool();
     }
@@ -109,7 +93,6 @@ internal static class TrainModeConfig
             return;
         }
         cfg.SetValue("trainmode", "room_staging", _roomStagingEnabled);
-        cfg.SetValue("trainmode", "stage_utility", _stageUtilityRooms);
         cfg.SetValue("trainmode", "what_if_sim", _whatIfSimEnabled);
         cfg.SetValue("trainmode", "map_predictor", _mapHoverPredictorEnabled);
         Error result = cfg.Save(Path);

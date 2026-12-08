@@ -97,6 +97,20 @@ def main() -> int:
         "--screenshots",
         help="Optional directory where LiveVerifyContext saves debug screenshots during live checks",
     )
+    parser.add_argument(
+        "--showcase-save",
+        help="Optional .save path for read-only real-run showcase screenshot capture",
+    )
+    parser.add_argument(
+        "--showcase-mode",
+        choices=("run", "shop"),
+        default="run",
+        help="Showcase capture flow ('run' or 'shop')",
+    )
+    parser.add_argument(
+        "--showcase-store",
+        help="Optional trainmode_store dir copied into a temp folder for read-only showcase capture",
+    )
     args = parser.parse_args()
 
     # Check if STS2 is already running
@@ -152,6 +166,7 @@ def main() -> int:
     mods_root.mkdir(parents=True, exist_ok=True)
     liveverify_dest = mods_root / "liveverify"
     temp_mod_dirs: list[Path] = []
+    tmp_showcase_store: Path | None = None
     proc: subprocess.Popen[bytes] | None = None
     old_log_bytes = godot_log.read_bytes() if godot_log.is_file() else b""
 
@@ -164,6 +179,32 @@ def main() -> int:
         liveverify_dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(liveverify_out / "liveverify.dll", liveverify_dest / "liveverify.dll")
         shutil.copy2(ROOT / "tests/liveverify/liveverify.json", liveverify_dest / "liveverify.json")
+
+        if args.showcase_save:
+            save_path = Path(args.showcase_save).expanduser().resolve()
+            if not save_path.is_file():
+                raise SystemExit(f"Showcase save not found: {save_path}")
+            if args.showcase_store:
+                src_store = Path(args.showcase_store).expanduser().resolve()
+                if not src_store.is_dir():
+                    raise SystemExit(f"Showcase store not found: {src_store}")
+                tmp_showcase_store = Path(tempfile.mkdtemp(prefix="trainmode_showcase_store_"))
+                shutil.copytree(src_store, tmp_showcase_store, dirs_exist_ok=True)
+            shot_out = (
+                Path(args.screenshots).expanduser().resolve()
+                if args.screenshots
+                else Path(tempfile.mkdtemp(prefix="trainmode_showcase_shots_"))
+            )
+            shot_out.mkdir(parents=True, exist_ok=True)
+            showcase_cfg = {
+                "savePath": str(save_path),
+                "mode": args.showcase_mode,
+                "storeDir": str(tmp_showcase_store) if tmp_showcase_store is not None else "",
+                "outputDir": str(shot_out),
+            }
+            (liveverify_dest / "liveverify_showcase.json").write_text(
+                json.dumps(showcase_cfg, indent=2) + "\n", encoding="utf-8"
+            )
 
         # Optionally stage freshly built public/local DLLs for immediate post-upload verification
         if args.use_built:
@@ -219,12 +260,14 @@ def main() -> int:
         finally:
             tmp_std.close()
 
-        # Clean up liveverify and temporary staged mods
+        # Clean up liveverify, temporary staged mods, and temporary showcase store
         if liveverify_dest.exists():
             shutil.rmtree(liveverify_dest, ignore_errors=True)
         for td in temp_mod_dirs:
             if td.exists():
                 shutil.rmtree(td, ignore_errors=True)
+        if tmp_showcase_store is not None and tmp_showcase_store.exists():
+            shutil.rmtree(tmp_showcase_store, ignore_errors=True)
 
         # Restore cfg files verbatim
         for cfg, content in cfg_backups.items():
@@ -266,7 +309,10 @@ def main() -> int:
 
     if "[LiveVerify] ALL_CHECKS_PASSED" not in log_text:
         failures.append("Missing [LiveVerify] ALL_CHECKS_PASSED")
-    if args.use_built and "[LiveVerify] TrainingMode checks passed" not in log_text:
+    if args.showcase_save:
+        if "[LiveVerify] SHOWCASE_PASSED" not in log_text:
+            failures.append("Missing [LiveVerify] SHOWCASE_PASSED")
+    elif args.use_built and "[LiveVerify] TrainingMode checks passed" not in log_text:
         failures.append("Missing [LiveVerify] TrainingMode checks passed")
 
     for line in log_text.splitlines():

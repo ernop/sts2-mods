@@ -428,9 +428,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             _ => "Combat",
         },
         EventRoom er => er.CanonicalEvent is AncientEventModel ? "Ancient Event" : "Event",
-        MerchantRoom => "Merchant Shop",
-        TreasureRoom => "Treasure Room",
-        RestSiteRoom => "Rest Site",
         _ => room.RoomType.ToString(),
     };
 
@@ -438,9 +435,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     {
         CombatRoom cr => GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
         EventRoom er => GuideResolver.SafeLocText(er.CanonicalEvent.Title, er.CanonicalEvent.Id.Entry),
-        MerchantRoom => "Merchant",
-        TreasureRoom => "Treasure Chest",
-        RestSiteRoom => "Campfire",
         _ => room.RoomType.ToString(),
     };
 
@@ -448,9 +442,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     {
         CombatRoom => "Practice Fight with Alternative Seed",
         EventRoom => "Preview Event with Alternative Seed",
-        MerchantRoom => "Preview Shop with Alternative Seed",
-        TreasureRoom => "Preview Chest with Alternative Seed",
-        RestSiteRoom => "Simulate vs Boss/Elite from Campfire",
         _ => "Test with Alternative Seed",
     };
 }

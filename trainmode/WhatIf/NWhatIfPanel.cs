@@ -189,10 +189,11 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     FixedEncounterId: null,
                     WeightedPool: activeMonsters));
             }
+            string itemPrefix = monsterPool.IsWeakPool ? "Weak" : "Hallway";
             foreach (EncounterProbability mp in activeMonsters)
             {
                 targets.Add(new WhatIfTarget(
-                    $"Hallway ({poolTag}): {mp.DisplayName} ({mp.Probability * 100.0:0.#}%)",
+                    $"{itemPrefix}: {mp.DisplayName} ({mp.Probability * 100.0:0.#}%)",
                     IsRandomWeighted: false,
                     FixedEncounterId: mp.Id,
                     WeightedPool: null));
@@ -354,7 +355,11 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         // Col 2: Target Encounters
         var col2 = CreateSectionVBox(columns, "2. Target Encounter (Public Legal Pools)", hasShop ? 0.21f : 0.30f);
-        var tgtScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+        var tgtScroll = new ScrollContainer
+        {
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        };
         col2.AddChild(tgtScroll);
         var tgtList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         tgtList.AddThemeConstantOverride("separation", 6);
@@ -366,8 +371,12 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             {
                 Name = $"TrainModeWhatIfTargetBtn_{idx}",
                 Text = _targets[i].Label,
+                TooltipText = _targets[i].Label,
                 ToggleMode = true,
                 Alignment = HorizontalAlignment.Left,
+                ClipText = true,
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(0f, 32f),
             };
             btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
