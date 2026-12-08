@@ -450,6 +450,26 @@ if ($fail -eq 0) {
     Write-Host "PASS  Interface hygiene clean (no superseded reflection or overlay CanvasLayers); hooks per mod: $($hookCounts -join ', ')"
 }
 
+# --- 9. NTransition Continue/Shader-FadeOut contract invariant ---
+Write-Host "=== 9. NTransition Continue/Shader-FadeOut contract invariant ==="
+$transSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.NTransition"))
+if ($transSrc -notmatch 'new StringName\("threshold"\)' -or
+    $transSrc -notmatch 'FadeOut[\s\S]*?MouseFilter\s*=\s*MouseFilterEnum\.Stop' -or
+    $transSrc -notmatch 'FadeIn[\s\S]*?GetShaderParameter\(_threshold\)[\s\S]*?return;' -or
+    $transSrc -notmatch 'RoomFadeIn[\s\S]*?SetShaderParameter\(_threshold,\s*0f\)') {
+    Write-Host "FAIL  NTransition shader/MouseFilter state machine changed in sts2.dll — audit StagingController.RunStagingGateAsync"
+    $fail = 1
+} else {
+    $stagingPath = Join-Segments $root @("trainmode", "Staging", "StagingController.cs")
+    $stagingText = [IO.File]::ReadAllText($stagingPath)
+    if ($stagingText -notmatch 'GetShaderParameter\("threshold"\)' -or $stagingText -notmatch 'if\s*\(\s*wasFadedOut\s*&&\s*!\s*wasShaderFadeOut\s*\)\s*[\r\n\s]*await\s+rm\.FadeOut\(\)\s*;') {
+        Write-Host "FAIL  StagingController.cs must skip rm.FadeOut() when entered via NTransition shader FadeOut (Continue/New Run)"
+        $fail = 1
+    } else {
+        Write-Host "PASS  NTransition threshold/MouseFilter contract verified & StagingController guards shader-faded exit"
+    }
+}
+
 Write-Host ""
 if ($fail -eq 0) {
     Write-Host "ALL HOOKS & INVARIANTS PASSED"

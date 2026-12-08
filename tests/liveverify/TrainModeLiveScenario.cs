@@ -29,6 +29,8 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Settings;
 
 namespace LiveVerify;
 
@@ -101,6 +103,9 @@ internal static class TrainModeLiveScenario
 
             // 4b. Direct Shop & Rest Site entry (no intermediate staging) + UR Simulate button placement
             await VerifyDirectUtilityRoomEntryAsync(ctx, rm, state, trainModeAsm);
+
+            // 5. Continue (NTransition.FadeOut -> Staging -> Enter Real -> NTransition.FadeIn) & RoomFadeOut unoccluded checks
+            await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state);
         }
         finally
         {
@@ -1117,6 +1122,124 @@ internal static class TrainModeLiveScenario
                 "Simulate Fight...",
                 "NRestSiteRoom");
         }
+    }
+
+    private static async Task VerifyContinueTransitionUnoccludedAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state)
+    {
+        ctx.LogInfo("TrainingMode 5: Continue shader FadeOut & RoomFadeOut unoccluded transition checks");
+        NTransition? trans = NGame.Instance?.Transition;
+        if (!ctx.Assert(trans != null && NRun.Instance != null, "NGame.Instance.Transition or NRun.Instance unavailable"))
+            return;
+
+        PrefsSave prefs = SaveManager.Instance.PrefsSave;
+        FastModeType prevFastMode = prefs.FastMode;
+        if (prefs.FastMode == FastModeType.Instant)
+            prefs.FastMode = FastModeType.Fast;
+
+        try
+        {
+            // Sub-check A: Mirror NMainMenu.OnContinueButtonPressedAsync (Transition.FadeOut -> LoadRun staging -> Enter Real -> Transition.FadeIn)
+            EventModel ancient = state.Act.Ancient?.CanonicalInstance ?? ModelDb.AllAncients.First().CanonicalInstance;
+            await VerifyTransitionWrappedStagingAsync(
+                ctx,
+                rm,
+                trans!,
+                ancient,
+                async () =>
+                {
+                    await trans!.FadeOut(0.05f);
+                    ctx.Assert(trans.InTransition, "Shader FadeOut did not set Transition.InTransition");
+                    ctx.Assert(trans.MouseFilter == Control.MouseFilterEnum.Stop,
+                        $"Shader FadeOut expected Transition.MouseFilter=Stop, got {trans.MouseFilter}");
+                },
+                () => trans!.FadeIn(0.05f),
+                "Continue shader transition (Ancient EventRoom)");
+
+            // Sub-check B: Normal map travel (RoomFadeOut -> EventRoom staging -> Enter Real -> RoomFadeIn)
+            EventModel ev = state.Act.AllEvents.FirstOrDefault(e => e.IsAllowed(state))?.CanonicalInstance
+                ?? ModelDb.AllEvents.First(e => e.IsAllowed(state)).CanonicalInstance;
+            await VerifyTransitionWrappedStagingAsync(
+                ctx,
+                rm,
+                trans!,
+                ev,
+                () => rm.FadeOut(),
+                () => rm.FadeIn(showTransition: true),
+                "Map RoomFadeOut transition (EventRoom)");
+        }
+        finally
+        {
+            prefs.FastMode = prevFastMode;
+        }
+    }
+
+    private static async Task VerifyTransitionWrappedStagingAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        NTransition trans,
+        EventModel eventModel,
+        Func<Task> beginFadeOutAsync,
+        Func<Task> finishFadeInAsync,
+        string label)
+    {
+        NOverlayStack.Instance?.Clear();
+        NCapstoneContainer.Instance?.Close();
+        NMapScreen.Instance?.Close(animateOut: false);
+        rm.ActionExecutor.Unpause();
+        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+
+        await beginFadeOutAsync();
+        Task enterTask = rm.EnterRoom(new EventRoom(eventModel));
+
+        Control? stagingScreen = null;
+        bool staged = await ctx.WaitUntilAsync(() =>
+        {
+            IOverlayScreen? top = NOverlayStack.Instance?.Peek();
+            if (top is Control c && c.Name == "TrainModeStagingScreen" && !trans.InTransition)
+            {
+                stagingScreen = c;
+                return true;
+            }
+            return false;
+        }, 10000, $"{label}: NStagingScreen open & transition finished");
+
+        if (!staged || stagingScreen == null)
+        {
+            StagingControllerConfirmIfStuck(enterTask);
+            return;
+        }
+
+        Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+        await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
+        ctx.Assert(trans.MouseFilter == Control.MouseFilterEnum.Ignore,
+            $"{label}: Transition.MouseFilter={trans.MouseFilter} on staging screen (expected Ignore)");
+        ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, $"{label}: staging screen");
+
+        Button? enterRealBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
+        ctx.ClickButton(enterRealBtn, $"TrainModeStagingEnterRealBtn ({label})");
+
+        bool entered = await ctx.WaitUntilAsync(() => enterTask.IsCompleted, 12000, $"{label}: EnterRoom after Enter Real");
+        if (entered)
+            await enterTask;
+
+        await finishFadeInAsync();
+        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+
+        ctx.Assert(!trans.InTransition, $"{label}: Transition.InTransition remained true after FadeIn");
+        ctx.Assert(trans.MouseFilter == Control.MouseFilterEnum.Ignore,
+            $"{label}: Transition.MouseFilter={trans.MouseFilter} after FadeIn (expected Ignore — would swallow mouse input!)");
+        ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, $"{label}: room after Enter Real + FadeIn");
+    }
+
+    private static void StagingControllerConfirmIfStuck(Task enterTask)
+    {
+        if (enterTask.IsCompleted)
+            return;
+        if (NOverlayStack.Instance?.Peek() is Control c && c.Name == "TrainModeStagingScreen")
+            LiveVerifyContext.FindVisibleButtonByName(c, "TrainModeStagingEnterRealBtn")?.EmitSignal(BaseButton.SignalName.Pressed);
     }
 
     private static void VerifyWhatIfButtonPlacement(

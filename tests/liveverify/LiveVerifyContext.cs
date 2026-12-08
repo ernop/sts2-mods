@@ -138,9 +138,10 @@ internal sealed class LiveVerifyContext
             }
 
             bool nextHidden = hiddenByItem;
+            bool isTransitionBlocker = node is MegaCrit.Sts2.Core.Nodes.NTransition;
             if (node is CanvasItem ci)
             {
-                if (!ci.Visible || ci.Modulate.A < 0.05f)
+                if (!ci.Visible || (!isTransitionBlocker && ci.Modulate.A < 0.05f))
                     nextHidden = true;
             }
 
@@ -153,9 +154,12 @@ internal sealed class LiveVerifyContext
                 if (!isAllowedRelationship && layer >= expectedLayer && ctrl.MouseFilter == Control.MouseFilterEnum.Stop)
                 {
                     float selfAlpha = ctrl is ColorRect rect ? rect.Color.A : 1f;
-                    if (selfAlpha * ctrl.Modulate.A > 0.05f && ctrl.GetGlobalRect().HasPoint(screenPoint))
+                    if ((isTransitionBlocker || selfAlpha * ctrl.Modulate.A > 0.05f) && ctrl.GetGlobalRect().HasPoint(screenPoint))
                     {
-                        occluders.Add($"layer={layer} {ctrl.GetPath()} ({ctrl.GetType().Name})");
+                        string extra = ctrl is MegaCrit.Sts2.Core.Nodes.NTransition trans
+                            ? $" [InTransition={trans.InTransition}, MouseFilter={trans.MouseFilter}]"
+                            : "";
+                        occluders.Add($"layer={layer} {ctrl.GetPath()} ({ctrl.GetType().Name}){extra}");
                     }
                 }
             }

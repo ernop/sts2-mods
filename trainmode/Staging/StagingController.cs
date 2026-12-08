@@ -76,7 +76,16 @@ internal static class StagingController
         string guideText = BuildGuideText(room, state);
 
         var proceedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool wasFadedOut = NGame.Instance?.Transition.InTransition == true;
+        NTransition? transition = NGame.Instance?.Transition;
+        bool wasFadedOut = transition?.InTransition == true;
+        // NMainMenu.OnContinueButtonPressedAsync / NCharacterSelectScreen wrap LoadRun /
+        // StartNewSingleplayerRun in NTransition.FadeOut() (shader threshold=1) ... Transition.FadeIn().
+        // RoomFadeIn() resets threshold to 0, and NTransition.FadeIn() returns early without clearing
+        // MouseFilter=Stop when threshold < 1e-6; skip RoomFadeOut on shader-faded entry so
+        // NTransition never gets stranded at MouseFilter=Stop with threshold=0.
+        bool wasShaderFadeOut = wasFadedOut
+            && transition?.Material is ShaderMaterial sm
+            && sm.GetShaderParameter("threshold").AsSingle() > 0.5f;
 
         var screen = new NStagingScreen(
             room,
@@ -103,7 +112,7 @@ internal static class StagingController
 
             await proceedTcs.Task;
 
-            if (wasFadedOut)
+            if (wasFadedOut && !wasShaderFadeOut)
                 await rm.FadeOut();
         }
         finally
