@@ -90,7 +90,7 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeStaging",
             rowLabel: "Training Mode: Room Staging",
             tipTitle: "Training Mode — Combat & Event Staging",
-            tipDescription: "Opens a zero-leak staging screen before entering Combat or Event rooms (showing DLL-extracted guides, odds, and repeatable alternative-seed practice fights) until you click Enter Real. Shops, Rest Sites, and Treasure rooms enter directly.",
+            tipDescription: "Opens a zero-leak staging screen before entering Combat or regular ? Event rooms (showing DLL-extracted guides, odds, and repeatable alternative-seed practice fights) until you click Enter Real. Shops, Rest Sites, Treasure rooms, Act-start Ancients, and The Architect enter directly.",
             getValue: () => TrainModeConfig.RoomStagingEnabled,
             setValue: v => TrainModeConfig.RoomStagingEnabled = v);
 

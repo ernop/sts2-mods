@@ -16,6 +16,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
@@ -1031,19 +1032,26 @@ internal static class TrainModeLiveScenario
         MethodInfo getActiveScreen = stagingType.GetMethod("GetActiveScreenForTest", AllStatic)
             ?? throw new MissingMemberException("StagingController.GetActiveScreenForTest");
 
-        // 1. Unit contract on ShouldStage: only CombatRoom and EventRoom trigger staging.
+        // 1. Unit contract on ShouldStage: CombatRoom and regular ? EventRoom stage; Shop, RestSite, Treasure, Ancients & TheArchitect skip.
         EncounterModel sampleEnc = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance.ToMutable();
-        EventModel sampleEv = ModelDb.AllEvents.First().CanonicalInstance;
+        EventModel sampleEv = ModelDb.AllEvents.First(e => e is not AncientEventModel and not TheArchitect).CanonicalInstance;
         ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new MerchantRoom(), false })!,
             "ShouldStage returned true for MerchantRoom (expected false)");
         ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new RestSiteRoom(), false })!,
             "ShouldStage returned true for RestSiteRoom (expected false)");
         ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new TreasureRoom(state.CurrentActIndex), false })!,
             "ShouldStage returned true for TreasureRoom (expected false)");
+        foreach (EventModel ancientModel in ModelDb.AllAncients)
+        {
+            ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(ancientModel.CanonicalInstance), false })!,
+                $"ShouldStage returned true for Ancient '{ancientModel.Id.Entry}' (expected false)");
+        }
+        ctx.Assert(!(bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(ModelDb.Event<TheArchitect>()), false })!,
+            "ShouldStage returned true for TheArchitect (expected false)");
         ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new CombatRoom(sampleEnc, state), false })!,
             "ShouldStage returned false for CombatRoom (expected true)");
         ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(sampleEv), false })!,
-            "ShouldStage returned false for EventRoom (expected true)");
+            "ShouldStage returned false for regular EventRoom (expected true)");
 
         // 2. Direct live entry into MerchantRoom -> OpenInventory -> Shop Package button at UR -> open builder
         NOverlayStack.Instance?.Clear();
@@ -1122,6 +1130,23 @@ internal static class TrainModeLiveScenario
                 "Simulate Fight...",
                 "NRestSiteRoom");
         }
+
+        // 4. Direct live entry into Ancient EventRoom (no intermediate staging)
+        NOverlayStack.Instance?.Clear();
+        NCapstoneContainer.Instance?.Close();
+        NMapScreen.Instance?.Close(animateOut: false);
+
+        EventModel directAncient = state.Act.Ancient?.CanonicalInstance ?? ModelDb.AllAncients.First().CanonicalInstance;
+        await rm.EnterRoom(new EventRoom(directAncient));
+        ctx.Assert(getActiveScreen.Invoke(null, null) == null,
+            $"Ancient EventRoom ({directAncient.Id.Entry}) opened NStagingScreen instead of entering directly");
+
+        await ctx.WaitUntilAsync(() =>
+            NEventRoom.Instance != null &&
+            GodotObject.IsInstanceValid(NEventRoom.Instance) &&
+            ActiveScreenContext.Instance.GetCurrentScreen() is NEventRoom,
+            6000,
+            $"Ancient NEventRoom ({directAncient.Id.Entry}) to load directly");
     }
 
     private static async Task VerifyContinueTransitionUnoccludedAsync(
@@ -1141,13 +1166,22 @@ internal static class TrainModeLiveScenario
 
         try
         {
-            // Sub-check A: Mirror NMainMenu.OnContinueButtonPressedAsync (Transition.FadeOut -> LoadRun staging -> Enter Real -> Transition.FadeIn)
-            EventModel ancient = state.Act.Ancient?.CanonicalInstance ?? ModelDb.AllAncients.First().CanonicalInstance;
+            List<EventModel> regularEvents = state.Act.AllEvents
+                .Concat(ModelDb.AllEvents)
+                .Where(e => e.IsAllowed(state) && e is not AncientEventModel and not TheArchitect)
+                .GroupBy(e => e.Id.Entry)
+                .Select(g => g.First().CanonicalInstance)
+                .Take(2)
+                .ToList();
+            EventModel evA = regularEvents[0];
+            EventModel evB = regularEvents.Count > 1 ? regularEvents[1] : regularEvents[0];
+
+            // Sub-check A: Mirror NMainMenu.OnContinueButtonPressedAsync (Transition.FadeOut -> LoadRun staged EventRoom -> Enter Real -> Transition.FadeIn)
             await VerifyTransitionWrappedStagingAsync(
                 ctx,
                 rm,
                 trans!,
-                ancient,
+                evA,
                 async () =>
                 {
                     await trans!.FadeOut(0.05f);
@@ -1156,19 +1190,36 @@ internal static class TrainModeLiveScenario
                         $"Shader FadeOut expected Transition.MouseFilter=Stop, got {trans.MouseFilter}");
                 },
                 () => trans!.FadeIn(0.05f),
-                "Continue shader transition (Ancient EventRoom)");
+                "Continue shader transition (EventRoom)");
 
-            // Sub-check B: Normal map travel (RoomFadeOut -> EventRoom staging -> Enter Real -> RoomFadeIn)
-            EventModel ev = state.Act.AllEvents.FirstOrDefault(e => e.IsAllowed(state))?.CanonicalInstance
-                ?? ModelDb.AllEvents.First(e => e.IsAllowed(state)).CanonicalInstance;
+            // Sub-check B: Normal map travel (RoomFadeOut -> regular EventRoom staging -> Enter Real -> RoomFadeIn)
             await VerifyTransitionWrappedStagingAsync(
                 ctx,
                 rm,
                 trans!,
-                ev,
+                evB,
                 () => rm.FadeOut(),
                 () => rm.FadeIn(showTransition: true),
                 "Map RoomFadeOut transition (EventRoom)");
+
+            // Sub-check C: Continue shader FadeOut -> un-staged Ancient EventRoom -> Transition.FadeIn
+            NOverlayStack.Instance?.Clear();
+            NCapstoneContainer.Instance?.Close();
+            NMapScreen.Instance?.Close(animateOut: false);
+            rm.ActionExecutor.Unpause();
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+
+            await trans!.FadeOut(0.05f);
+            EventModel ancient = state.Act.Ancient?.CanonicalInstance ?? ModelDb.AllAncients.First().CanonicalInstance;
+            await rm.EnterRoom(new EventRoom(ancient));
+            await trans.FadeIn(0.05f);
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+
+            Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+            ctx.Assert(!trans.InTransition, "Continue shader transition (un-staged Ancient EventRoom): Transition.InTransition remained true after FadeIn");
+            ctx.Assert(trans.MouseFilter == Control.MouseFilterEnum.Ignore,
+                $"Continue shader transition (un-staged Ancient EventRoom): Transition.MouseFilter={trans.MouseFilter} after FadeIn (expected Ignore)");
+            ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "Continue shader transition (un-staged Ancient EventRoom)");
         }
         finally
         {

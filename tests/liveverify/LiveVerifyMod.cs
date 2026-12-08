@@ -165,19 +165,22 @@ public static class LiveVerifyMod
             isCustomGame: false,
             ascensionLevel: 0);
 
-        // When Training Mode is active, Floor 1 Neow entry opens NStagingScreen while startTask awaits.
+        // Floor 1 Neow (AncientEventModel) must enter directly without opening NStagingScreen.
         MethodInfo? getActiveScreen = trainModeAsm?.GetType("TrainMode.Staging.StagingController")?.GetMethod("GetActiveScreenForTest", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         MethodInfo? confirmEnterReal = trainModeAsm?.GetType("TrainMode.Staging.StagingController")?.GetMethod("ConfirmEnterRealForTest", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        bool confirmedNeow = false;
+        bool unexpectedNeowStage = false;
         for (int i = 0; i < 900 && !startTask.IsCompleted; i++)
         {
-            if (!confirmedNeow && getActiveScreen != null && confirmEnterReal != null && getActiveScreen.Invoke(null, null) != null)
+            if (getActiveScreen != null && getActiveScreen.Invoke(null, null) != null)
             {
-                confirmedNeow = true;
+                if (!unexpectedNeowStage)
+                {
+                    unexpectedNeowStage = true;
+                    Fail(failures, "Floor 1 Neow (AncientEventModel) opened NStagingScreen instead of entering directly");
+                }
                 await AwaitFrames(game, 2);
-                Log.Info("[LiveVerify] Confirming Neow staging screen during ephemeral run startup");
-                confirmEnterReal.Invoke(null, null);
+                confirmEnterReal?.Invoke(null, null);
             }
             await Task.Delay(100);
         }

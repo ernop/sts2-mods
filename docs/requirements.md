@@ -208,8 +208,9 @@ canvas:
 ## 5. Training Mode (`trainmode/`) — non-game-impacting zero-leak trainer
 
 - **[done]** **Combat & Event pre-RNG staging (`Staging/`):** Hooks `RunManager.EnterRoomInternal` on
-  singleplayer `CombatRoom` and `EventRoom` commits before enemy/composition/event RNG executes
-  (Shops, Rest Sites, and Treasure rooms enter directly without intermediate staging), renders
+  singleplayer `CombatRoom` and regular `?` `EventRoom` commits before enemy/composition/event
+  RNG executes (Shops, Rest Sites, Treasure rooms, Act-start Ancients, and the post-Act-3
+  Architect enter directly without intermediate staging), renders
   `NStagingScreen` with DLL-extracted monster/event guides (`scripts/generate-guides.ps1` ->
   `GeneratedGuideData.cs` + runtime `GuideResolver`) and public odds, offers `"What If Last Card
   Choice?"` (`WhatIf/LastCardChoiceResolver.cs`), displays `Session` / `Exact` / `±5 HP` scoped

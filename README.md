@@ -137,12 +137,14 @@ remembered in `user://playfast.cfg`, no other mods required; all on by default):
   alternative, and real combat result locally outside game saves so you can inspect the full
   range of HP loss, turn counts, and potion usage across `Session`, `Exact`, and `±5 HP` matches,
   then debrief how the real fight performed relative to your practice distribution.
-- **Low-friction room flow:** Stage Combat and Event rooms before internal RNG runs while letting
-  Shops, Rest Sites (campfires), and Treasure rooms enter directly without intermediate prompts.
+- **Low-friction room flow:** Stage Combats and regular `?` Events before internal RNG runs while
+  letting Shops, Rest Sites (campfires), Treasure rooms, Act-start Ancients, and the post-Act-3
+  Architect enter directly without intermediate prompts.
 
 ### What it does
-- **Combat & Event Pre-RNG Staging + Outcome Spread:** Intercepts singleplayer Combat and Event
-  entry *after* floor commit and *before* any real-seed enemy, composition, or event RNG executes.
+- **Combat & Event Pre-RNG Staging + Outcome Spread:** Intercepts singleplayer Combats and
+  regular `?` Events *after* floor commit and *before* any real-seed enemy, composition, or event
+  RNG executes.
   Shows DLL-extracted enemy HP, starting powers, AI move state machines, cooldowns, and public
   potion/rarity/gold odds alongside an interactive outcome spread dot plot and sortable trial table.
 

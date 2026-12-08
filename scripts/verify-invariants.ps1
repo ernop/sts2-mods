@@ -462,11 +462,16 @@ if ($transSrc -notmatch 'new StringName\("threshold"\)' -or
 } else {
     $stagingPath = Join-Segments $root @("trainmode", "Staging", "StagingController.cs")
     $stagingText = [IO.File]::ReadAllText($stagingPath)
+    $ancientType = $ts.MainModule.TypeDefinitions | Where-Object { $_.FullName -eq "MegaCrit.Sts2.Core.Models.AncientEventModel" } | Select-Object -First 1
+    $archType = $ts.MainModule.TypeDefinitions | Where-Object { $_.FullName -eq "MegaCrit.Sts2.Core.Models.Events.TheArchitect" } | Select-Object -First 1
     if ($stagingText -notmatch 'GetShaderParameter\("threshold"\)' -or $stagingText -notmatch 'if\s*\(\s*wasFadedOut\s*&&\s*!\s*wasShaderFadeOut\s*\)\s*[\r\n\s]*await\s+rm\.FadeOut\(\)\s*;') {
         Write-Host "FAIL  StagingController.cs must skip rm.FadeOut() when entered via NTransition shader FadeOut (Continue/New Run)"
         $fail = 1
+    } elseif (-not $ancientType -or -not $archType -or $stagingText -notmatch 'CanonicalEvent\s+is\s+AncientEventModel\s+or\s+TheArchitect') {
+        Write-Host "FAIL  StagingController.cs must skip AncientEventModel and TheArchitect (and verify both types exist in sts2.dll)"
+        $fail = 1
     } else {
-        Write-Host "PASS  NTransition threshold/MouseFilter contract verified & StagingController guards shader-faded exit"
+        Write-Host "PASS  NTransition contract verified; StagingController guards shader-faded exit & skips AncientEventModel/TheArchitect"
     }
 }
 

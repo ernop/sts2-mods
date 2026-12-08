@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -49,6 +50,8 @@ internal static class StagingController
         if (SandboxSession.IsInSandbox || isRestoringRoomStackBase || room.IsPreFinished)
             return false;
         if (room is not (CombatRoom or EventRoom))
+            return false;
+        if (room is EventRoom er && er.CanonicalEvent is AncientEventModel or TheArchitect)
             return false;
         if (!rm.IsSingleplayerOrFakeMultiplayer)
             return false;
