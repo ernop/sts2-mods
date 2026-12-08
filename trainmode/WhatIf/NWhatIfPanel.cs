@@ -206,7 +206,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         var centerMargin = new MarginContainer
         {
             AnchorLeft = 0.05f,
-            AnchorTop = 0.06f,
+            AnchorTop = 0.085f,
             AnchorRight = 0.95f,
             AnchorBottom = 0.94f,
         };

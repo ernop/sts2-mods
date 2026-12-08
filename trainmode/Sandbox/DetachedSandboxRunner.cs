@@ -210,9 +210,17 @@ internal static class DetachedSandboxRunner
         float topY = 82f;
         if (globalUi.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
         {
-            Rect2 tb = globalUi.TopBar.GetGlobalRect();
-            if (tb.Size.Y > 10f && tb.End.Y < vp.Y * 0.4f)
-                topY = Math.Max(82f, tb.End.Y + 6f);
+            float stripBottom = 0f;
+            foreach (Control? part in new Control?[] { globalUi.TopBar.LeftContainer, globalUi.TopBar.RightContainer })
+            {
+                if (part == null || !GodotObject.IsInstanceValid(part))
+                    continue;
+                Rect2 pr = part.GetGlobalRect();
+                if (pr.Size.Y > 4f && pr.End.Y < vp.Y * 0.4f)
+                    stripBottom = Math.Max(stripBottom, pr.End.Y);
+            }
+            if (stripBottom > 10f)
+                topY = Math.Max(82f, stripBottom + 6f);
         }
 
         // Keep clear to the left of STS2's upper-right DebugInfo strip (hash, MODDED, version).

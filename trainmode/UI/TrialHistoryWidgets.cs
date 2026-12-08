@@ -263,8 +263,8 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
         var lbl = new Label
         {
             MouseFilter = MouseFilterEnum.Ignore,
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-            ClipText = true,
+            TextOverrunBehavior = expand ? TextServer.OverrunBehavior.TrimEllipsis : TextServer.OverrunBehavior.NoTrimming,
+            ClipText = expand,
             SizeFlagsHorizontal = expand ? SizeFlags.ExpandFill : SizeFlags.ShrinkBegin,
         };
         TrainModeStyle.ApplyLabelStyle(lbl, 13, TrainModeStyle.Cream);
@@ -275,6 +275,11 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
     {
         private readonly List<SandboxRunSummary> _items = new();
         private OutcomeRangeStats? _stats;
+
+        internal OutcomeDotPlot()
+        {
+            Connect(CanvasItem.SignalName.Draw, Callable.From(DrawPlot));
+        }
 
         internal void SetData(IReadOnlyList<SandboxRunSummary> history, OutcomeRangeStats stats)
         {
@@ -287,7 +292,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             QueueRedraw();
         }
 
-        public override void _Draw()
+        private void DrawPlot()
         {
             float w = Size.X;
             float h = Size.Y;
@@ -422,9 +427,10 @@ internal sealed partial class HpDeltaCell : Control
         };
         TrainModeStyle.ApplyLabelStyle(lbl, 13, _color);
         AddChild(lbl);
+        Connect(CanvasItem.SignalName.Draw, Callable.From(DrawBar));
     }
 
-    public override void _Draw()
+    private void DrawBar()
     {
         float w = Size.X;
         float h = Size.Y;

@@ -513,9 +513,13 @@ internal static class TrainModeLiveScenario
         if (!staged || stagingScreen == null)
             return;
 
+        await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
         ctx.AssertActiveScreen(s => s == (IScreenContext)stagingScreen, "NStagingScreen overlay");
         ctx.Assert(!mutWeak.HaveMonstersBeenGenerated, "Monsters generated BEFORE clicking Enter Real!");
         ctx.AssertGameStateUnchanged(rm, baselineJson, "Parked on NStagingScreen");
+        Control? stagingHeader = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeStagingHeader");
+        ctx.Assert(stagingHeader != null && stagingHeader.GetGlobalRect().Position.Y >= 150f,
+            $"TrainModeStagingHeader Y={stagingHeader?.GetGlobalRect().Position.Y ?? -1f:F1} overlaps top-left relic bar");
         ctx.SaveDebugScreenshot(stagingScreen, "staging_screen");
         ctx.LogInfo("4/4: Staging screen opened & validated");
 
@@ -575,6 +579,13 @@ internal static class TrainModeLiveScenario
             Control? trialTable = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeTrialHistoryTable");
             ctx.Assert(rangeStrip != null && rangeStrip.Visible, "NStagingScreen missing visible TrainModeOutcomeRangeStrip after trial");
             ctx.Assert(trialTable != null && trialTable.Visible, "NStagingScreen missing visible TrainModeTrialHistoryTable after trial");
+            if (rangeStrip != null)
+            {
+                List<string> stripLabels = CollectVisibleLabelTexts(rangeStrip);
+                ctx.Assert(stripLabels.Any(t => t.StartsWith("Turns:", StringComparison.Ordinal)) &&
+                           stripLabels.Any(t => t.StartsWith("Pot:", StringComparison.Ordinal)),
+                    $"TrainModeOutcomeRangeStrip KPI labels missing/clipped (saw: {string.Join(" | ", stripLabels)})");
+            }
 
             if (trialTable != null)
             {
@@ -659,9 +670,17 @@ internal static class TrainModeLiveScenario
         Rect2 br = banner!.GetGlobalRect();
         if (globalUi?.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
         {
-            Rect2 tb = globalUi.TopBar.GetGlobalRect();
-            ctx.Assert(br.Position.Y >= tb.End.Y - 1f,
-                $"{contextLabel}: Banner Y={br.Position.Y:F1} overlaps TopBar End.Y={tb.End.Y:F1}");
+            float stripBottomY = 0f;
+            foreach (Control? part in new Control?[] { globalUi.TopBar.LeftContainer, globalUi.TopBar.RightContainer })
+            {
+                if (part == null || !GodotObject.IsInstanceValid(part))
+                    continue;
+                Rect2 pr = part.GetGlobalRect();
+                if (pr.Size.Y > 4f && pr.End.Y < vpSize.Y * 0.4f)
+                    stripBottomY = Math.Max(stripBottomY, pr.End.Y);
+            }
+            ctx.Assert(stripBottomY > 10f && br.Position.Y >= stripBottomY - 1f,
+                $"{contextLabel}: Banner Y={br.Position.Y:F1} overlaps TopBar strip End.Y={stripBottomY:F1}");
         }
         ctx.Assert(br.End.X <= vpSize.X - 180f,
             $"{contextLabel}: Banner End.X={br.End.X:F1} intrudes on upper-right DebugInfo area (vpX={vpSize.X:F1})");

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -342,6 +344,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             MonsterModel mutable = canonical.ToMutable();
             mutable.Rng = Rng.Chaotic;
             mutable.RunRng = new RunRngSet(Rng.Chaotic);
+            _ = new Creature(mutable, CombatSide.Enemy, null);
 
             NCreatureVisuals visuals = mutable.CreateVisuals();
             slot.AddChild(visuals);

@@ -86,7 +86,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         AnchorTop = 0f;
         AnchorRight = 1f;
         AnchorBottom = 1f;
-        OffsetTop = 88f; // Leave TopBar interactive (Deck, Map, Settings, Potions, Relics).
+        OffsetTop = 80f; // Leave TopBar interactive (Deck, Map, Settings, Potions, Relics).
         MouseFilter = MouseFilterEnum.Stop;
 
         BuildLayout(guideText);
@@ -115,7 +115,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         };
         outerMargin.AddThemeConstantOverride("margin_left", 40);
         outerMargin.AddThemeConstantOverride("margin_right", 40);
-        outerMargin.AddThemeConstantOverride("margin_top", 22);
+        outerMargin.AddThemeConstantOverride("margin_top", 84);
         outerMargin.AddThemeConstantOverride("margin_bottom", 26);
         AddChild(outerMargin);
 
@@ -128,6 +128,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         string roomTitle = GetRoomTitle(_room);
         var header = new Label
         {
+            Name = "TrainModeStagingHeader",
             Text = $"FLOOR {_runState.TotalFloor}  —  {roomBadge}: {roomTitle}    [Committed Floor — Real Seed Unrolled]",
         };
         header.AddThemeFontSizeOverride("font_size", 24);
