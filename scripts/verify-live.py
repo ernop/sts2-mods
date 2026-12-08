@@ -18,11 +18,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MOD_IDS = ("flatmap", "deckview", "playfast")
+WORKSHOP_MOD_IDS = ("flatmap", "deckview", "playfast")
+ALL_MOD_IDS = ("flatmap", "deckview", "playfast", "trainmode")
+MOD_IDS = ALL_MOD_IDS
 STALE_LOCAL_MSG = "Disabling the Steam workshop version"
 
 
@@ -89,7 +92,7 @@ def main() -> int:
         action="store_true",
         help="Temporarily install <id>/bin/<id>.dll during verification (cleans up on exit)",
     )
-    parser.add_argument("--timeout", type=int, default=65, help="Game timeout in seconds")
+    parser.add_argument("--timeout", type=int, default=150, help="Game timeout in seconds")
     args = parser.parse_args()
 
     # Check if STS2 is already running
@@ -146,13 +149,11 @@ def main() -> int:
     liveverify_dest = mods_root / "liveverify"
     temp_mod_dirs: list[Path] = []
     proc: subprocess.Popen[bytes] | None = None
-    if godot_log.is_file():
-        old_bytes = godot_log.read_bytes()
-        log_offset = len(old_bytes)
-        log_prefix_before = old_bytes[:256]
-    else:
-        log_offset = 0
-        log_prefix_before = b""
+    old_log_bytes = godot_log.read_bytes() if godot_log.is_file() else b""
+
+    proc_rc: int | None = None
+    std_output_text = ""
+    tmp_std = tempfile.TemporaryFile(mode="w+b")
 
     try:
         # Install temporary liveverify harness
@@ -187,23 +188,29 @@ def main() -> int:
             [str(game_dir / "SlayTheSpire2"), "--rendering-driver", "vulkan"],
             cwd=str(game_dir),
             env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=tmp_std,
+            stderr=subprocess.STDOUT,
         )
 
         timed_out = False
         try:
-            proc.wait(timeout=args.timeout)
+            proc_rc = proc.wait(timeout=args.timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             proc.send_signal(signal.SIGTERM)
             try:
-                proc.wait(timeout=5)
+                proc_rc = proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc_rc = proc.wait(timeout=5)
 
     finally:
+        try:
+            tmp_std.seek(0)
+            std_output_text = tmp_std.read().decode("utf-8", errors="replace")
+        finally:
+            tmp_std.close()
+
         # Clean up liveverify and temporary staged mods
         if liveverify_dest.exists():
             shutil.rmtree(liveverify_dest, ignore_errors=True)
@@ -221,30 +228,38 @@ def main() -> int:
         # Remove liveverify residue from settings.save if STS2 recorded it
         strip_liveverify_from_settings(settings_path)
 
-    # Read log delta (or full log if rotated/replaced on startup)
+    # Read log delta only if Godot literally appended to the exact previous file without truncating/rotating.
     if not godot_log.is_file():
         print(f"ERROR: godot.log missing at {godot_log}", file=sys.stderr)
         return 1
     log_bytes = godot_log.read_bytes()
-    if log_offset > 0 and len(log_bytes) >= log_offset and log_bytes[:len(log_prefix_before)] == log_prefix_before:
-        log_bytes = log_bytes[log_offset:]
+    if old_log_bytes and len(log_bytes) >= len(old_log_bytes) and log_bytes[:len(old_log_bytes)] == old_log_bytes:
+        log_bytes = log_bytes[len(old_log_bytes):]
     log_text = log_bytes.decode("utf-8", errors="replace")
 
     print("\n=== LiveVerify log summary ===")
     for line in log_text.splitlines():
-        if any(tag in line for tag in ("[FlatMap]", "[DeckView]", "[PlayFast]", "[LiveVerify]", "DISABLED", STALE_LOCAL_MSG)):
+        if any(tag in line for tag in ("[FlatMap]", "[DeckView]", "[PlayFast]", "[TrainingMode]", "[LiveVerify]", "DISABLED", STALE_LOCAL_MSG)):
             print(line)
 
     failures: list[str] = []
     if timed_out:
         failures.append(f"Game timed out after {args.timeout}s")
+    if proc_rc not in (0, None):
+        failures.append(f"Game exited with non-zero code {proc_rc}")
 
-    for tag in ("[FlatMap] loaded", "[DeckView] loaded", "[PlayFast] loaded"):
+    expected_loaded = ["[FlatMap] loaded", "[DeckView] loaded", "[PlayFast] loaded"]
+    if args.use_built:
+        expected_loaded.append("[TrainingMode] loaded")
+
+    for tag in expected_loaded:
         if tag not in log_text:
             failures.append(f"Missing log line: {tag}")
 
     if "[LiveVerify] ALL_CHECKS_PASSED" not in log_text:
         failures.append("Missing [LiveVerify] ALL_CHECKS_PASSED")
+    if args.use_built and "[LiveVerify] TrainingMode checks passed" not in log_text:
+        failures.append("Missing [LiveVerify] TrainingMode checks passed")
 
     for line in log_text.splitlines():
         if "[LiveVerify] FAIL" in line or "DISABLED —" in line:
@@ -277,6 +292,14 @@ def main() -> int:
                     print(f"NOTE: Steam Workshop {mod_id} local cache is {ws_ver} (repo is {repo_ver}; Steam CDN may still be syncing)")
 
     print()
+    if proc_rc not in (0, None) or failures:
+        if std_output_text.strip():
+            tail_lines = std_output_text.splitlines()[-60:]
+            print("\n=== Captured process stdout/stderr (last 60 lines) ===", file=sys.stderr)
+            for l in tail_lines:
+                print(l, file=sys.stderr)
+        print(f"\nProcess exit code: {proc_rc}", file=sys.stderr)
+
     if failures:
         print("LIVE VERIFICATION FAILED:", file=sys.stderr)
         for f in failures:

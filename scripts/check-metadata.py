@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Public-CI checks that do not require proprietary STS2 assemblies.
 
-The repo ships THREE independent mods: FlatMap (map view, flatmap/), DeckView
-(deck zoom, deckview/), and Play Fast (pacing, playfast/). Each has a root
+The repo ships FOUR independent mods: FlatMap (map view, flatmap/), DeckView
+(deck zoom, deckview/), Play Fast (pacing, playfast/), and Training Mode
+(staging, what-if simulator, and map predictor, trainmode/). Each has a root
 manifest, a synchronized Workshop manifest, and a TestedGameVersion constant
 that must agree with min_game_version.
 """
@@ -34,6 +35,12 @@ MODS = (
         "name": "PlayFast",
         "manifest": "playfast/playfast.json",
         "source": "playfast/PlayFastMod.cs",
+    },
+    {
+        "id": "trainmode",
+        "name": "TrainingMode",
+        "manifest": "trainmode/trainmode.json",
+        "source": "trainmode/TrainModeMod.cs",
     },
 )
 

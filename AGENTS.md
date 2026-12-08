@@ -1,10 +1,11 @@
 # stsmod2: agent entry point
 
-Three independent, visibility-only Slay the Spire 2 mods (Godot 4, C#, Harmony):
+Four independent, non-gameplay-altering Slay the Spire 2 mods (Godot 4, C#, Harmony):
 
 - **One-Page Map**, id `flatmap`, source `flatmap/`. Public Steam Workshop item (`3776618284`).
 - **DeckView**, id `deckview`, source `deckview/`. Public Steam Workshop item (`3776619975`).
 - **Play Fast**, id `playfast`, source `playfast/`. Public Steam Workshop item (`3848440255`).
+- **Training Mode**, id `trainmode`, source `trainmode/`. Zero-real-seed-leak room staging, detached alt-seed sandbox & What-If simulator, and map hover ex-seed predictor (local / unreleased on Workshop).
 
 Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 
@@ -27,8 +28,9 @@ scripts/verify-hooks.sh                                                 # ALL HO
 ```
 
 `scripts/verify-hooks.sh` runs `scripts/verify-invariants.ps1`, which verifies every hook in `sts2.dll`,
-100% `HookCatalog` sync, every `Transform2D.Inverse()` caller in `Screens.Map` / `Cards`, `NGridCardHolder`
-inheritance invariants, and every PlayFast `WaitRule` IL wait count.
+100% `HookCatalog` sync across all 4 mods, every `Transform2D.Inverse()` caller in `Screens.Map` / `Cards`,
+`NGridCardHolder` inheritance invariants, every PlayFast `WaitRule` IL wait count, and Training Mode's
+`RunRngType`/`PlayerRngType`/`RoomSet`/`RelicGrabBag` & `GeneratedGuideData.cs` coverage invariants.
 
 **Invariant rule when mutating vanilla state:** Whenever mutating a vanilla Godot/STS2 node's transform
 (`Scale`, `Position`, `PivotOffset`), visibility, pooling reset, or async wait count, add both:

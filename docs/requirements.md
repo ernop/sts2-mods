@@ -1,11 +1,12 @@
-# FlatMap, DeckView & Play Fast — requirements & product spec
+# FlatMap, DeckView, Play Fast & Training Mode — requirements & product spec
 
 Living record of everything these mods are meant to do, gathered across development. Status tags:
 **[done]** shipped & in the build, **[done*]** shipped but wants in-game verification/tuning,
 **[todo]** requested, not yet built.
 
-The repo hosts three independent Slay the Spire 2 (`v0.114.0`, Godot 4 + C# + Harmony) mods:
-**FlatMap (One-Page Map)** (`flatmap/`), **DeckView** (`deckview/`), and **Play Fast** (`playfast/`).
+The repo hosts four independent Slay the Spire 2 (`v0.114.0`, Godot 4 + C# + Harmony) mods:
+**FlatMap (One-Page Map)** (`flatmap/`), **DeckView** (`deckview/`), **Play Fast** (`playfast/`),
+and **Training Mode** (`trainmode/`).
 (Pre-0.2.0 builds bundled the map inside `deckview`; they are now completely separate assemblies.)
 Companion docs: `DEVELOPMENT.md` (build + decompile), `PUBLISHING.md` (release packaging),
 `docs/screen-system.md`, and `docs/vanilla-parity.md`. Cross-cutting policies in "Invariants"
@@ -200,11 +201,36 @@ canvas:
   ARE the vanilla player's moves. We only reassign *display lanes*. Never overlap two nodes (would
   hide a choice). A runtime assert crashes rather than draw an illegal layout.
 - **Never persist to the game's save.** Each mod keeps only its own preference file:
-  `user://flatmap.cfg`, `user://deckview.cfg`, and `user://playfast.cfg`.
+  `user://flatmap.cfg`, `user://deckview.cfg`, `user://playfast.cfg`, and `user://trainmode.cfg`.
 
 ---
 
-## 5. Tooling & process
+## 5. Training Mode (`trainmode/`) — non-game-impacting zero-leak trainer
+
+- **[done]** **All-room pre-RNG staging (`Staging/`):** Hooks `RunManager.EnterRoomInternal` on
+  singleplayer room commits before monster/composition/event RNG executes, renders `NStagingScreen`
+  with DLL-extracted monster/event guides (`scripts/generate-guides.ps1` -> `GeneratedGuideData.cs`
+  + runtime `GuideResolver`) and public odds, runs repeatable detached alt-seed fights via
+  `DetachedSandboxRunner`, tracks last summary & session stats (`AltSeedSession`), and releases to
+  the real room once on confirmation.
+- **[done]** **Detached Sandbox Isolation (`Sandbox/`):** `SandboxSanitizer` serializes/restores a
+  clean `RunState` clone and re-seeds all 12 `RunRngType` streams, all 4 `PlayerRngType` streams,
+  `RelicGrabBag`, and `ActModel._rooms` with fresh non-repeating alternative seeds; `RunContextSwapper`
+  swaps `RunManager`, `CombatManager`, `ActiveScreenContext`, and `RootSceneContainer._currentScene`
+  without destroying the real `NRun`; `SandboxGuards` blocks all `SaveManager`, achievements, replay,
+  and game-over mutations while ending practice combats cleanly back to the caller.
+- **[done]** **Decision-Point What-If Simulator (`WhatIf/`):** Attaches **Simulate Fight** controls to
+  Card Rewards, Rewards Screen, Shop, Rest Site, and Events so players test hypothetical mutations
+  (`AddCard`, `UpgradeDeckCard`, `RemoveDeckCard`, `ObtainRelic`, `ProcurePotion`, `SpendGold`,
+  `HealHp`) against public-legal Act Boss, Elite, or Hallway encounters on fresh or paired seeds.
+- **[done]** **Map Hover Ex-Seed Predictor (`MapPredictor/`):** Hooks `NMapScreen` and `NMapPoint`
+  hover/focus in both Classic Map and FlatMap to display exact ex-seed room-type distributions,
+  grab-bag encounter probabilities, non-repeating/shared-tag exclusions, and eligible event counts
+  without ever reading `ActModel._rooms` queues or `RunRngSet`.
+
+---
+
+## 6. Tooling & process
 
 - **Build/decompile:** Native Linux & Windows cross-platform scripts (`pwsh ./scripts/build.ps1`,
   `pwsh ./scripts/package.ps1`, and `scripts/verify-hooks.sh` -> `verify-invariants.ps1` via

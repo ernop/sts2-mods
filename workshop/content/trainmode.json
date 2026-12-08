@@ -1,0 +1,12 @@
+{
+  "id": "trainmode",
+  "name": "Training Mode",
+  "author": "ernes",
+  "description": "Non-game-impacting training mode for Slay the Spire 2: stage rooms with DLL-extracted enemy and event guides plus repeatable alternative-seed practice, run decision-point what-if simulations, and inspect ex-seed probability distributions on map nodes. Does not change real-run RNG, cards, combat outcomes, rewards, saves, or any other gameplay. Targets Slay the Spire 2 v0.114.0.",
+  "version": "0.1.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": false,
+  "min_game_version": "0.114.0"
+}

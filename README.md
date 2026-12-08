@@ -1,8 +1,8 @@
-# One-Page Map, DeckView & Play Fast — Slay the Spire 2 Mods
+# One-Page Map, DeckView, Play Fast & Training Mode — Slay the Spire 2 Mods
 
-Three independent, visual-only UI mods for **Slay the Spire 2** (`v0.114.0`). Install any
-combination — none changes cards, routes, RNG, combat, rewards, saves, or any other gameplay, and
-none requires any other mods.
+Four independent, non-gameplay-altering UI & practice mods for **Slay the Spire 2** (`v0.114.0`). Install
+any combination — none alters your real-run RNG, cards, routes, combat outcomes, rewards, or saves,
+and none requires any other mods.
 
 - **One-Page Map** — See the entire act map on one screen with no scrolling.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3776618284) · [Details](#one-page-map)
@@ -11,6 +11,8 @@ none requires any other mods.
 - **Play Fast** — Remove dead-air pauses, slow fades, and unskippable UI locks while keeping enemy
   attacks readable.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3848440255) · [Details](#play-fast)
+- **Training Mode** — Zero-real-seed-leak room staging, detached alternative-seed practice fights &
+  What-If simulator, and map hover ex-seed probability predictor. [Details](#training-mode)
 
 ---
 
@@ -118,6 +120,42 @@ remembered in `user://playfast.cfg`, no other mods required; all on by default):
 
 ---
 
+## Training Mode
+
+### What it does
+- **All-Room Staging & Alt-Seed Practice:** Intercepts singleplayer room entry *after* floor commit
+  and *before* any real-seed room, monster, variable-composition, or event RNG runs. Displays
+  DLL-extracted enemy HP, powers, move state machines, weights/cooldowns, potion/rarity/gold odds,
+  and event options. Practice any fight, event, shop, or rest/boss scenario repeatedly in a detached
+  sandbox under fresh randomized alternative seeds (with full HP/potion/gold/deck/relic diff summaries)
+  until you click **Enter Real ...** to run the real room once.
+- **Decision-Point What-If Simulator:** Adds a **Simulate Fight** button to Card Rewards, Rewards,
+  Shops, Rest Sites, and Events so you can test hypothetical card adds/upgrades/removals, relics,
+  potions, or rest vs. smith choices against the Act Boss or any public-legal Elite/Hallway encounter
+  using fresh or paired alternative seeds.
+- **Map Hover Ex-Seed Predictor:** Hovering over any map node (both Classic Map and One-Page Map)
+  shows the exact ex-seed room-type percentages, weak/hard hallway pool breakdown, elite pool odds
+  (respecting non-repeat & shared-tag rules), and remaining eligible events computed strictly from
+  public Act pools, `MapPointHistory`, and `UnknownMapPointOdds` — never peeking at the real seed's
+  pre-shuffled queues.
+
+### Zero-leak & save invariance
+- All practice and What-If fights execute inside an isolated `RunState` + detached `NRun` with all
+  12 `RunRngType` streams, all 4 `PlayerRngType` streams, `RelicGrabBag`, and `ActModel._rooms`
+  re-seeded to randomized alternative seeds, and `SaveManager` / `AchievementsHelper` / replay writers
+  blocked. Real HP, potions, gold, deck, relic counters, RNG state, and `current_run.save` are left
+  byte-for-byte untouched.
+
+### Options
+Four toggles under **Settings → General** (remembered in `user://trainmode.cfg`; all on by default):
+
+- **Training Mode: Room Staging**
+- **Training Mode: Stage Shop/Treasure/Rest**
+- **Training Mode: What-If Simulator**
+- **Training Mode: Map Hover Predictor**
+
+---
+
 ## Install
 
 ### Steam Workshop *(recommended)*
@@ -141,9 +179,12 @@ Slay the Spire 2/
     ├── deckview/
     │   ├── deckview.dll
     │   └── deckview.json
-    └── playfast/
-        ├── playfast.dll
-        └── playfast.json
+    ├── playfast/
+    │   ├── playfast.dll
+    │   └── playfast.json
+    └── trainmode/
+        ├── trainmode.dll
+        └── trainmode.json
 ```
 
 ### Compatibility

@@ -70,6 +70,7 @@ function Test-MemberExists([ICSharpCode.Decompiler.TypeSystem.ITypeDefinition]$t
         foreach ($m in $curDef.Methods) { if ($m.Name -eq $memberName) { return $true } }
         foreach ($f in $curDef.Fields) { if ($f.Name -eq $memberName) { return $true } }
         foreach ($p in $curDef.Properties) { if ($p.Name -eq $memberName) { return $true } }
+        foreach ($e in $curDef.Events) { if ($e.Name -eq $memberName) { return $true } }
         foreach ($bt in $curDef.DirectBaseTypes) { $queue.Enqueue($bt) }
     }
     return $false
@@ -101,13 +102,13 @@ if ($fail -eq 0) {
 
 # --- 2. HookCatalog <-> Mod source <-> verify-hooks.sh synchronization ---
 Write-Host "=== 2. HookCatalog & verify-hooks.sh sync ==="
-foreach ($modId in @("flatmap", "deckview", "playfast")) {
+foreach ($modId in @("flatmap", "deckview", "playfast", "trainmode")) {
     $modDir = Join-Path $root $modId
     $rtPath = Join-Path (Join-Path $modDir "Runtime") "ModRuntime.cs"
     $rtText = [IO.File]::ReadAllText($rtPath)
 
     $catalog = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($m in [regex]::Matches($rtText, '\b(?:Method|Field|Property|PropertySetter)\(typeof\(([^)]+)\),\s*"([^"]+)"')) {
+    foreach ($m in [regex]::Matches($rtText, '\b(?:Method|Field|Property|PropertyGetter|PropertySetter)\(typeof\(([^)]+)\),\s*"([^"]+)"')) {
         [void]$catalog.Add("$($m.Groups[1].Value.Trim())|$($m.Groups[2].Value.Trim())")
     }
 
@@ -351,6 +352,64 @@ if ($cardPileCode -notmatch 'AddToCombatAndPreview[\s\S]*?Cmd\.Wait\(1f\)') {
     $fail = 1
 } else {
     Write-Host "PASS  Preview bridge wait targets (1f and 1.25f) intact"
+}
+
+# --- 7. Training Mode RNG/Queue & GeneratedGuideData invariants ---
+Write-Host "=== 7. Training Mode RNG/queue & guide invariants ==="
+$runRngTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Entities.Rngs.RunRngType"))
+$playerRngTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Entities.Rngs.PlayerRngType"))
+$roomSetTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Rooms.RoomSet"))
+$grabBagTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Runs.RelicGrabBag"))
+
+$runRngCount = if ($runRngTd) { @($runRngTd.Fields | Where-Object { $_.IsConst }).Count } else { -1 }
+$playerRngCount = if ($playerRngTd) { @($playerRngTd.Fields | Where-Object { $_.IsConst }).Count } else { -1 }
+$roomSetFieldCount = if ($roomSetTd) { @($roomSetTd.Fields | Where-Object { -not $_.IsStatic }).Count } else { -1 }
+$grabBagFieldCount = if ($grabBagTd) { @($grabBagTd.Fields | Where-Object { -not $_.IsStatic }).Count } else { -1 }
+
+if ($runRngCount -ne 12) {
+    Write-Host "FAIL  RunRngType has $runRngCount values (expected 12 — audit SandboxSanitizer)"
+    $fail = 1
+}
+if ($playerRngCount -ne 4) {
+    Write-Host "FAIL  PlayerRngType has $playerRngCount values (expected 4 — audit SandboxSanitizer)"
+    $fail = 1
+}
+if ($roomSetFieldCount -ne 10) {
+    Write-Host "FAIL  RoomSet has $roomSetFieldCount instance fields (expected 10 — audit SandboxSanitizer & PublicPoolReader)"
+    $fail = 1
+}
+if ($grabBagFieldCount -ne 4) {
+    Write-Host "FAIL  RelicGrabBag has $grabBagFieldCount instance fields (expected 4 — audit SandboxSanitizer)"
+    $fail = 1
+}
+
+$genGuidePath = Join-Segments $root @("trainmode", "Data", "GeneratedGuideData.cs")
+if (-not (Test-Path $genGuidePath)) {
+    Write-Host "FAIL  Missing $genGuidePath (run scripts/generate-guides.ps1)"
+    $fail = 1
+} else {
+    $genGuideText = [IO.File]::ReadAllText($genGuidePath)
+    $dllMonsters = @($ts.MainModule.TypeDefinitions |
+        Where-Object { $_.Namespace -eq "MegaCrit.Sts2.Core.Models.Monsters" -and -not $_.IsAbstract -and -not $_.DeclaringType } |
+        Select-Object -ExpandProperty Name)
+    $dllEvents = @($ts.MainModule.TypeDefinitions |
+        Where-Object { $_.Namespace -eq "MegaCrit.Sts2.Core.Models.Events" -and -not $_.IsAbstract -and -not $_.DeclaringType } |
+        Select-Object -ExpandProperty Name)
+
+    $missingMonsters = @($dllMonsters | Where-Object { $genGuideText -notmatch [regex]::Escape("[`"$_`"] = new MonsterStaticGuide(") })
+    $missingEvents = @($dllEvents | Where-Object { $genGuideText -notmatch [regex]::Escape("[`"$_`"] = new EventStaticGuide(") })
+
+    if ($missingMonsters.Count -gt 0) {
+        Write-Host "FAIL  GeneratedGuideData.cs missing MonsterModel coverage: $($missingMonsters -join ', ')"
+        $fail = 1
+    }
+    if ($missingEvents.Count -gt 0) {
+        Write-Host "FAIL  GeneratedGuideData.cs missing EventModel coverage: $($missingEvents -join ', ')"
+        $fail = 1
+    }
+    if ($fail -eq 0) {
+        Write-Host "PASS  RunRngType=$runRngCount, PlayerRngType=$playerRngCount, RoomSet=$roomSetFieldCount, RelicGrabBag=$grabBagFieldCount; guides cover $($dllMonsters.Count) monsters & $($dllEvents.Count) events"
+    }
 }
 
 Write-Host ""

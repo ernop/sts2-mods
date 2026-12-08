@@ -1,4 +1,4 @@
-# Build deterministic, user-installable archives for all mods (FlatMap, DeckView, Play Fast).
+# Build deterministic, user-installable archives for all mods (FlatMap, DeckView, Play Fast, Training Mode).
 [CmdletBinding()]
 param(
     # CI-only: package prebuilt/stub DLLs (<id>/bin/<id>.dll) without
@@ -27,9 +27,10 @@ if (-not $SkipBuild) {
 }
 
 $mods = @(
-    @{ Id = "flatmap";  Dll = Join-Segments $root @("flatmap", "bin", "flatmap.dll");   Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
-    @{ Id = "deckview"; Dll = Join-Segments $root @("deckview", "bin", "deckview.dll"); Manifest = Join-Segments $root @("deckview", "deckview.json") }
-    @{ Id = "playfast"; Dll = Join-Segments $root @("playfast", "bin", "playfast.dll"); Manifest = Join-Segments $root @("playfast", "playfast.json") }
+    @{ Id = "flatmap";   Dll = Join-Segments $root @("flatmap", "bin", "flatmap.dll");     Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
+    @{ Id = "deckview";  Dll = Join-Segments $root @("deckview", "bin", "deckview.dll");   Manifest = Join-Segments $root @("deckview", "deckview.json") }
+    @{ Id = "playfast";  Dll = Join-Segments $root @("playfast", "bin", "playfast.dll");   Manifest = Join-Segments $root @("playfast", "playfast.json") }
+    @{ Id = "trainmode"; Dll = Join-Segments $root @("trainmode", "bin", "trainmode.dll"); Manifest = Join-Segments $root @("trainmode", "trainmode.json") }
 )
 
 Add-Type -AssemblyName System.IO.Compression

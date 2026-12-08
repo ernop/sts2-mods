@@ -1,4 +1,4 @@
-# Build all mods (FlatMap map + DeckView mini-cards + Play Fast pacing) and (optionally) install
+# Build all mods (FlatMap map + DeckView mini-cards + Play Fast pacing + Training Mode) and (optionally) install
 # them into the game's mods folder. Works on both Linux (pwsh) and Windows (powershell/pwsh).
 # Each mod is fully independent; this script builds them side by side.
 #
@@ -16,7 +16,7 @@ param(
     [switch]$Install,
     [switch]$CleanLocal,
     [switch]$Public,
-    [ValidateSet("flatmap", "deckview", "playfast")][string]$Only
+    [ValidateSet("flatmap", "deckview", "playfast", "trainmode")][string]$Only
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,9 +42,10 @@ $dataDirName = if ($onLinux) { "data_sts2_linuxbsd_x86_64" } else { "data_sts2_w
 $data = Join-Path $game $dataDirName
 
 $mods = @(
-    @{ Id = "flatmap";  Csproj = Join-Segments $root @("flatmap", "flatmap.csproj");   Out = Join-Segments $root @("flatmap", "bin");  Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
-    @{ Id = "deckview"; Csproj = Join-Segments $root @("deckview", "deckview.csproj"); Out = Join-Segments $root @("deckview", "bin"); Manifest = Join-Segments $root @("deckview", "deckview.json") }
-    @{ Id = "playfast"; Csproj = Join-Segments $root @("playfast", "playfast.csproj"); Out = Join-Segments $root @("playfast", "bin"); Manifest = Join-Segments $root @("playfast", "playfast.json") }
+    @{ Id = "flatmap";   Csproj = Join-Segments $root @("flatmap", "flatmap.csproj");     Out = Join-Segments $root @("flatmap", "bin");   Manifest = Join-Segments $root @("flatmap", "flatmap.json") }
+    @{ Id = "deckview";  Csproj = Join-Segments $root @("deckview", "deckview.csproj");   Out = Join-Segments $root @("deckview", "bin");  Manifest = Join-Segments $root @("deckview", "deckview.json") }
+    @{ Id = "playfast";  Csproj = Join-Segments $root @("playfast", "playfast.csproj");   Out = Join-Segments $root @("playfast", "bin");  Manifest = Join-Segments $root @("playfast", "playfast.json") }
+    @{ Id = "trainmode"; Csproj = Join-Segments $root @("trainmode", "trainmode.csproj"); Out = Join-Segments $root @("trainmode", "bin"); Manifest = Join-Segments $root @("trainmode", "trainmode.json") }
 )
 if ($Only) { $mods = @($mods | Where-Object { $_.Id -eq $Only }) }
 

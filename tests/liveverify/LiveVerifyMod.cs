@@ -5,6 +5,9 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
@@ -72,13 +75,19 @@ public static class LiveVerifyMod
         var failures = new List<string>();
         try
         {
-            await StartEphemeralRunAsync(menu, failures);
+            Assembly? trainModeAsm = AppDomain.CurrentDomain
+                .GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "trainmode", StringComparison.OrdinalIgnoreCase));
+
+            await StartEphemeralRunAsync(menu, failures, trainModeAsm);
             NMapScreen? mapScreen = await WaitForMapScreenAsync(failures);
             if (mapScreen != null)
             {
                 await RunFlatMapChecksAsync(mapScreen, failures);
                 await RunDeckViewChecksAsync(mapScreen, failures);
-                await RunSettingsChecksAsync(mapScreen, failures);
+                await RunSettingsChecksAsync(mapScreen, failures, trainModeAsm);
+                if (trainModeAsm != null)
+                    await RunTrainModeChecksAsync(mapScreen, failures, trainModeAsm);
             }
         }
         catch (Exception ex)
@@ -98,7 +107,7 @@ public static class LiveVerifyMod
         }
     }
 
-    private static async Task StartEphemeralRunAsync(NMainMenu menu, List<string> failures)
+    private static async Task StartEphemeralRunAsync(NMainMenu menu, List<string> failures, Assembly? trainModeAsm)
     {
         for (int i = 0; i < 100 && (NGame.Instance?.Transition?.InTransition ?? false); i++)
             await Task.Delay(50);
@@ -122,7 +131,7 @@ public static class LiveVerifyMod
         List<ActModel> acts = ActModel.GetRandomList(rng, UnlockState.all, isMultiplayer: true).ToList();
         Player player = Player.CreateForNewRun<Ironclad>(UnlockState.all, (ulong)NetSingleplayerGameService.defaultNetId);
         Log.Info("[LiveVerify] Starting ephemeral non-saving singleplayer run (shouldSave: false)");
-        await game.StartNewSingleplayerRun(
+        Task startTask = game.StartNewSingleplayerRun(
             player,
             shouldSave: false,
             acts,
@@ -131,6 +140,31 @@ public static class LiveVerifyMod
             GameMode.Standard,
             isCustomGame: false,
             ascensionLevel: 0);
+
+        // When Training Mode is active, Floor 1 Neow entry opens NStagingScreen while startTask awaits.
+        MethodInfo? getActiveScreen = trainModeAsm?.GetType("TrainMode.Staging.StagingController")?.GetMethod("GetActiveScreenForTest", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        MethodInfo? confirmEnterReal = trainModeAsm?.GetType("TrainMode.Staging.StagingController")?.GetMethod("ConfirmEnterRealForTest", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        bool confirmedNeow = false;
+        for (int i = 0; i < 900 && !startTask.IsCompleted; i++)
+        {
+            if (!confirmedNeow && getActiveScreen != null && confirmEnterReal != null && getActiveScreen.Invoke(null, null) != null)
+            {
+                confirmedNeow = true;
+                await AwaitFrames(game, 2);
+                Log.Info("[LiveVerify] Confirming Neow staging screen during ephemeral run startup");
+                confirmEnterReal.Invoke(null, null);
+            }
+            await Task.Delay(100);
+        }
+
+        if (!startTask.IsCompleted)
+        {
+            Fail(failures, "Timed out waiting for StartNewSingleplayerRun to finish");
+            return;
+        }
+
+        await startTask;
     }
 
     private static async Task<NMapScreen?> WaitForMapScreenAsync(List<string> failures)
@@ -566,7 +600,7 @@ public static class LiveVerifyMod
             Fail(failures, "DeckView did not close cleanly");
     }
 
-    private static async Task RunSettingsChecksAsync(Node contextNode, List<string> failures)
+    private static async Task RunSettingsChecksAsync(Node contextNode, List<string> failures, Assembly? trainModeAsm)
     {
         Log.Info("[LiveVerify] Running Settings -> General checks (DeckView + PlayFast)...");
         NGlobalUi? globalUi = NRun.Instance?.GlobalUi;
@@ -614,11 +648,294 @@ public static class LiveVerifyMod
                 if (row == null || !row.Visible)
                     Fail(failures, $"Settings row missing or hidden: {rowName}");
             }
-            Log.Info("[LiveVerify] Verified all 5 DeckView + PlayFast Settings -> General rows");
+            if (trainModeAsm != null)
+            {
+                string[] tmRows =
+                {
+                    "TrainModeStaging",
+                    "TrainModeUtilityRooms",
+                    "TrainModeWhatIf",
+                    "TrainModeMapPredictor",
+                };
+                foreach (string rowName in tmRows)
+                {
+                    Control? row = content.GetNodeOrNull<Control>(rowName);
+                    if (row == null || !row.Visible)
+                        Fail(failures, $"Training Mode settings row missing or hidden: {rowName}");
+                }
+            }
+            Log.Info("[LiveVerify] Verified Settings -> General rows");
         }
 
         NCapstoneContainer.Instance?.Close();
         await AwaitFrames(contextNode, 8);
+    }
+
+    private static async Task RunTrainModeChecksAsync(NMapScreen mapScreen, List<string> failures, Assembly trainModeAsm)
+    {
+        Log.Info("[LiveVerify] Running TrainingMode checks...");
+        const BindingFlags AllStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        const BindingFlags AllInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        Type modRuntimeType = trainModeAsm.GetType("TrainMode.ModRuntime")
+            ?? throw new MissingMemberException("TrainMode.ModRuntime");
+        PropertyInfo enabledProp = modRuntimeType.GetProperty("Enabled", AllStatic)!;
+        if (!(bool)enabledProp.GetValue(null)!)
+        {
+            Fail(failures, "TrainMode.ModRuntime.Enabled is false");
+            return;
+        }
+
+        RunManager? rm = RunManager.Instance;
+        if (rm == null)
+        {
+            Fail(failures, "RunManager.Instance is null during TrainingMode checks");
+            return;
+        }
+
+        FieldInfo rmStateField = AccessTools.Field(typeof(RunManager), "<State>k__BackingField")!;
+        var state = rmStateField.GetValue(rm) as RunState;
+        if (state == null)
+        {
+            Fail(failures, "RunState is null during TrainingMode checks");
+            return;
+        }
+
+        static string SnapshotGameStateJson(RunManager runManager)
+        {
+            SerializableRun save = runManager.ToSave(null);
+            save.SaveTime = 0;
+            save.RunTime = 0;
+            return SaveManager.ToJson(save);
+        }
+
+        static void AssertJsonUnchanged(List<string> failList, string baseline, string current, string label)
+        {
+            if (string.Equals(baseline, current, StringComparison.Ordinal))
+                return;
+            int minLen = Math.Min(baseline.Length, current.Length);
+            int diffIdx = 0;
+            while (diffIdx < minLen && baseline[diffIdx] == current[diffIdx])
+                diffIdx++;
+            int start = Math.Max(0, diffIdx - 40);
+            string baseCtx = baseline.Substring(start, Math.Min(100, baseline.Length - start));
+            string curCtx = current.Substring(start, Math.Min(100, current.Length - start));
+            Fail(failList, $"{label} diff@{diffIdx}: before='{baseCtx}' vs after='{curCtx}'");
+        }
+
+        string jsonBefore = SnapshotGameStateJson(rm);
+        Player? me = LocalContext.GetMe(state);
+        int baselineDeckCount = me != null ? PileType.Deck.GetPile(me).Cards.Count : 0;
+
+        // 1. MapNodePredictor ex-seed distribution checks
+        Log.Info("[LiveVerify] TrainingMode 1/4: MapNodePredictor");
+        Type predictorType = trainModeAsm.GetType("TrainMode.MapPredictor.MapNodePredictor")!;
+        MethodInfo predictMethod = predictorType.GetMethod("Predict", AllStatic)!;
+
+        List<MapPoint> allPoints = state.Map.GetAllMapPoints().ToList();
+        MapPoint? unvisitedMonster = allPoints.FirstOrDefault(p => p.PointType == MapPointType.Monster && p.coord.row >= 0);
+        MapPoint? unvisitedElite = allPoints.FirstOrDefault(p => p.PointType == MapPointType.Elite);
+        MapPoint? unvisitedUnknown = allPoints.FirstOrDefault(p => p.PointType == MapPointType.Unknown);
+
+        static double SumProbabilities(object distObj)
+        {
+            var enumerable = (System.Collections.IEnumerable)distObj;
+            double sum = 0.0;
+            PropertyInfo? probProp = null;
+            foreach (object item in enumerable)
+            {
+                probProp ??= item.GetType().GetProperty("Probability", AllInst)!;
+                sum += (double)probProp.GetValue(item)!;
+            }
+            return sum;
+        }
+
+        if (unvisitedMonster != null)
+        {
+            object res = predictMethod.Invoke(null, new object[] { state, unvisitedMonster })!;
+            object mDist = res.GetType().GetProperty("MonsterDistribution", AllInst)!.GetValue(res)!;
+            int count = ((System.Collections.ICollection)mDist).Count;
+            double sum = SumProbabilities(mDist);
+            if (count == 0 || Math.Abs(sum - 1.0) > 1e-3)
+                Fail(failures, $"MapNodePredictor Monster dist invalid: count={count}, sum={sum:F5}");
+        }
+        if (unvisitedElite != null)
+        {
+            object res = predictMethod.Invoke(null, new object[] { state, unvisitedElite })!;
+            object eDist = res.GetType().GetProperty("EliteDistribution", AllInst)!.GetValue(res)!;
+            int count = ((System.Collections.ICollection)eDist).Count;
+            double sum = SumProbabilities(eDist);
+            if (count == 0 || Math.Abs(sum - 1.0) > 1e-3)
+                Fail(failures, $"MapNodePredictor Elite dist invalid: count={count}, sum={sum:F5}");
+        }
+        if (unvisitedUnknown != null)
+        {
+            object res = predictMethod.Invoke(null, new object[] { state, unvisitedUnknown })!;
+            object? uOdds = res.GetType().GetProperty("UnknownRoomOdds", AllInst)!.GetValue(res);
+            if (uOdds == null)
+            {
+                Fail(failures, "MapNodePredictor UnknownRoomOdds was null for Unknown node");
+            }
+            else
+            {
+                double sum =
+                    (double)uOdds.GetType().GetProperty("Event", AllInst)!.GetValue(uOdds)! +
+                    (double)uOdds.GetType().GetProperty("Monster", AllInst)!.GetValue(uOdds)! +
+                    (double)uOdds.GetType().GetProperty("Shop", AllInst)!.GetValue(uOdds)! +
+                    (double)uOdds.GetType().GetProperty("Treasure", AllInst)!.GetValue(uOdds)! +
+                    (double)uOdds.GetType().GetProperty("Elite", AllInst)!.GetValue(uOdds)!;
+                if (Math.Abs(sum - 1.0) > 1e-3)
+                    Fail(failures, $"MapNodePredictor UnknownRoomOdds sum={sum:F5} != 1.0");
+            }
+        }
+
+        string jsonAfterPredict = SnapshotGameStateJson(rm);
+        AssertJsonUnchanged(failures, jsonBefore, jsonAfterPredict, "MapNodePredictor");
+
+        // 2. Detached Alt-Seed Combat Sandbox + Save Invariance
+        Log.Info("[LiveVerify] TrainingMode 2/4: Detached alt-seed combat sandbox");
+        Type scenarioType = trainModeAsm.GetType("TrainMode.Sandbox.SandboxScenario")!;
+        Type roomKindEnum = trainModeAsm.GetType("TrainMode.Sandbox.SandboxRoomKind")!;
+        Type mutKindEnum = trainModeAsm.GetType("TrainMode.Sandbox.HypotheticalMutationKind")!;
+        Type mutType = trainModeAsm.GetType("TrainMode.Sandbox.HypotheticalMutation")!;
+        Type runnerType = trainModeAsm.GetType("TrainMode.Sandbox.DetachedSandboxRunner")!;
+        Type sessionType = trainModeAsm.GetType("TrainMode.Sandbox.SandboxSession")!;
+
+        MethodInfo runSandboxAsync = runnerType.GetMethod("RunAsync", AllStatic)!;
+        PropertyInfo isInSandboxProp = sessionType.GetProperty("IsInSandbox", AllStatic)!;
+        MethodInfo notifyEndedEarly = sessionType.GetMethod("NotifyEndedEarly", AllStatic)!;
+
+        EncounterModel firstWeak = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance;
+        object combatScenario = Activator.CreateInstance(scenarioType)!;
+        scenarioType.GetProperty("RoomKind")!.SetValue(combatScenario, Enum.Parse(roomKindEnum, "Combat"));
+        scenarioType.GetProperty("CanonicalEncounter")!.SetValue(combatScenario, firstWeak);
+        scenarioType.GetProperty("AltSeed")!.SetValue(combatScenario, "LIVEALT001");
+        scenarioType.GetProperty("CandidateLabel")!.SetValue(combatScenario, "Alt Test");
+        scenarioType.GetProperty("TargetName")!.SetValue(combatScenario, "LiveVerify Weak Combat");
+
+        var sandboxTask = (Task)runSandboxAsync.Invoke(null, new[] { combatScenario })!;
+        bool sawSandboxCombat = false;
+        string? observedSandboxSeed = null;
+        for (int i = 0; i < 120 && !sandboxTask.IsCompleted; i++)
+        {
+            await Task.Delay(100);
+            if ((bool)isInSandboxProp.GetValue(null)! && CombatManager.Instance.IsInProgress)
+            {
+                sawSandboxCombat = true;
+                var sbState = rmStateField.GetValue(RunManager.Instance) as RunState;
+                observedSandboxSeed = sbState?.Rng.StringSeed;
+                notifyEndedEarly.Invoke(null, null);
+                break;
+            }
+        }
+        for (int i = 0; i < 100 && !sandboxTask.IsCompleted; i++)
+            await Task.Delay(100);
+
+        if (!sandboxTask.IsCompleted)
+            Fail(failures, "Detached alt-seed sandbox did not complete after NotifyEndedEarly");
+        else
+        {
+            await sandboxTask;
+            object summary = sandboxTask.GetType().GetProperty("Result")!.GetValue(sandboxTask)!;
+            string summarySeed = (string)summary.GetType().GetProperty("AltSeed")!.GetValue(summary)!;
+            if (!sawSandboxCombat || observedSandboxSeed != "LIVEALT001" || summarySeed != "LIVEALT001")
+                Fail(failures, $"Alt-seed sandbox check failed (saw={sawSandboxCombat}, activeSeed={observedSandboxSeed}, summarySeed={summarySeed})");
+        }
+        if ((bool)isInSandboxProp.GetValue(null)!)
+            Fail(failures, "SandboxSession.IsInSandbox still true after Restore");
+
+        string jsonAfterSandbox = SnapshotGameStateJson(rm);
+        AssertJsonUnchanged(failures, jsonBefore, jsonAfterSandbox, "Detached alt-seed combat");
+
+        // 3. What-If +Card Boss Sandbox + Save Invariance
+        Log.Info("[LiveVerify] TrainingMode 3/4: What-If +Card Boss sandbox");
+        CardModel addCard = ModelDb.AllCards.First().CanonicalInstance;
+        object mut = Activator.CreateInstance(
+            mutType,
+            new object?[] { Enum.Parse(mutKindEnum, "AddCard"), "What-If Card", addCard, false, -1, null, null, 0 })!;
+        Array mutArray = Array.CreateInstance(mutType, 1);
+        mutArray.SetValue(mut, 0);
+
+        EncounterModel bossEnc = state.Act.BossEncounter.CanonicalInstance;
+        object whatIfScenario = Activator.CreateInstance(scenarioType)!;
+        scenarioType.GetProperty("RoomKind")!.SetValue(whatIfScenario, Enum.Parse(roomKindEnum, "Combat"));
+        scenarioType.GetProperty("CanonicalEncounter")!.SetValue(whatIfScenario, bossEnc);
+        scenarioType.GetProperty("AltSeed")!.SetValue(whatIfScenario, "LIVEWHATIF1");
+        scenarioType.GetProperty("CandidateLabel")!.SetValue(whatIfScenario, "+1 Card");
+        scenarioType.GetProperty("TargetName")!.SetValue(whatIfScenario, "Boss What-If");
+        scenarioType.GetProperty("Mutations")!.SetValue(whatIfScenario, mutArray);
+
+        var whatIfTask = (Task)runSandboxAsync.Invoke(null, new[] { whatIfScenario })!;
+        int? observedWhatIfDeckCount = null;
+        for (int i = 0; i < 120 && !whatIfTask.IsCompleted; i++)
+        {
+            await Task.Delay(100);
+            if ((bool)isInSandboxProp.GetValue(null)! && CombatManager.Instance.IsInProgress)
+            {
+                var sbState = rmStateField.GetValue(RunManager.Instance) as RunState;
+                Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+                if (sbMe != null)
+                    observedWhatIfDeckCount = PileType.Deck.GetPile(sbMe).Cards.Count;
+                notifyEndedEarly.Invoke(null, null);
+                break;
+            }
+        }
+        for (int i = 0; i < 100 && !whatIfTask.IsCompleted; i++)
+            await Task.Delay(100);
+
+        if (!whatIfTask.IsCompleted)
+            Fail(failures, "What-If Boss sandbox did not complete");
+        else
+        {
+            await whatIfTask;
+            if (observedWhatIfDeckCount != baselineDeckCount + 1)
+                Fail(failures, $"What-If +Card deck count expected {baselineDeckCount + 1}, got {observedWhatIfDeckCount}");
+        }
+
+        string jsonAfterWhatIf = SnapshotGameStateJson(rm);
+        AssertJsonUnchanged(failures, jsonBefore, jsonAfterWhatIf, "What-If Boss simulation");
+
+        // 4. Combat Staging pre-RNG interception check
+        Log.Info("[LiveVerify] TrainingMode 4/4: Combat staging pre-RNG interception");
+        Type stagingType = trainModeAsm.GetType("TrainMode.Staging.StagingController")!;
+        MethodInfo getActiveScreen = stagingType.GetMethod("GetActiveScreenForTest", AllStatic)!;
+        MethodInfo confirmEnterReal = stagingType.GetMethod("ConfirmEnterRealForTest", AllStatic)!;
+
+        EncounterModel mutWeak = firstWeak.ToMutable();
+        var combatRoom = new CombatRoom(mutWeak, state);
+        Task enterTask = rm.EnterRoom(combatRoom);
+
+        bool stagedBeforeRng = false;
+        for (int i = 0; i < 80 && !enterTask.IsCompleted; i++)
+        {
+            await Task.Delay(100);
+            if (getActiveScreen.Invoke(null, null) != null)
+            {
+                stagedBeforeRng = !mutWeak.HaveMonstersBeenGenerated;
+                if (!stagedBeforeRng)
+                    Fail(failures, "Monsters were already generated BEFORE Enter Real Room was clicked!");
+                AssertJsonUnchanged(failures, jsonBefore, SnapshotGameStateJson(rm), "Parked on NStagingScreen");
+                await AwaitFrames(mapScreen, 2);
+                confirmEnterReal.Invoke(null, null);
+                break;
+            }
+        }
+
+        for (int i = 0; i < 100 && !enterTask.IsCompleted; i++)
+            await Task.Delay(100);
+
+        if (!stagedBeforeRng)
+            Fail(failures, "Staging screen did not intercept CombatRoom before monster RNG");
+        else if (!enterTask.IsCompleted)
+            Fail(failures, "Real CombatRoom entry timed out after ConfirmEnterRealForTest");
+        else
+        {
+            await enterTask;
+            if (!mutWeak.HaveMonstersBeenGenerated)
+                Fail(failures, "Monsters were not generated even after confirming Enter Real Room");
+        }
+
+        Log.Info("[LiveVerify] TrainingMode checks passed");
     }
 
     private static List<Line2D> GetAllLines(NMapDrawings drawings)

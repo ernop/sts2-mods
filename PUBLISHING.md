@@ -39,9 +39,9 @@ After the fast checks above:
 pwsh ./scripts/package.ps1
 ```
 
-This creates `dist/flatmap-0.6.6-sts2-0.114.0.zip`, `dist/deckview-0.3.5-sts2-0.114.0.zip`, and
-`dist/playfast-0.1.1-sts2-0.114.0.zip` with SHA-256 files. Each archive contains `<id>/<id>.dll` +
-`<id>/<id>.json`.
+This creates `dist/flatmap-0.6.6-sts2-0.114.0.zip`, `dist/deckview-0.3.5-sts2-0.114.0.zip`,
+`dist/playfast-0.1.1-sts2-0.114.0.zip`, and `dist/trainmode-0.1.0-sts2-0.114.0.zip` with SHA-256
+files. Each archive contains `<id>/<id>.dll` + `<id>/<id>.json`.
 
 Upload the files to a GitHub Release named `FlatMap 0.6.6, DeckView 0.3.5 & Play Fast 0.1.1 for STS2 v0.114.0`.
 Never bundle `sts2.dll`, `GodotSharp.dll`, or `0Harmony.dll`.

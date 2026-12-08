@@ -62,6 +62,7 @@ internal static class Runner
         PropertyTests(seedCount: 500);
         SmoothLayoutTests(seedCount: 300);
         DeckSortAndSelectionTests();
+        TrainModeTests.RunAll(Expect);
 
         Console.WriteLine();
         Console.WriteLine(_failures == 0 ? "ALL GATES PASSED" : $"{_failures} FAILURE(S)");

@@ -1,0 +1,47 @@
+using System.Collections.Generic;
+using MegaCrit.Sts2.Core.Models;
+
+namespace TrainMode.Sandbox;
+
+internal enum SandboxRoomKind
+{
+    Combat,
+    Event,
+    Shop,
+    Treasure,
+    RestSite,
+}
+
+internal enum HypotheticalMutationKind
+{
+    AddCard,
+    UpgradeDeckCard,
+    RemoveDeckCard,
+    ObtainRelic,
+    ProcurePotion,
+    SpendGold,
+    HealHp,
+    SetHp,
+}
+
+internal sealed record HypotheticalMutation(
+    HypotheticalMutationKind Kind,
+    string Description,
+    CardModel? Card = null,
+    bool Upgraded = false,
+    int DeckCardIndex = -1,
+    RelicModel? Relic = null,
+    PotionModel? Potion = null,
+    int Amount = 0);
+
+internal sealed class SandboxScenario
+{
+    public SandboxRoomKind RoomKind { get; init; } = SandboxRoomKind.Combat;
+    public EncounterModel? CanonicalEncounter { get; init; }
+    public EventModel? CanonicalEvent { get; init; }
+    public string AltSeed { get; init; } = "";
+    public string CandidateLabel { get; init; } = "Current State";
+    public string TargetName { get; init; } = "";
+    public IReadOnlyList<HypotheticalMutation> Mutations { get; init; } = System.Array.Empty<HypotheticalMutation>();
+    public int? OverrideStartHp { get; init; }
+}

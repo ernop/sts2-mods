@@ -1,0 +1,440 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.MonsterMoves;
+using MegaCrit.Sts2.Core.MonsterMoves.Intents;
+using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
+using MegaCrit.Sts2.Core.Odds;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using TrainMode.Data;
+
+namespace TrainMode.Guides;
+
+internal sealed record MonsterMoveGuide(
+    string StateId,
+    string IntentsSummary,
+    string ExtractedDetails,
+    string FollowUpText);
+
+internal sealed record MonsterGuide(
+    string ClassName,
+    string Name,
+    int MinHp,
+    int MaxHp,
+    string InitialStateId,
+    IReadOnlyList<string> StartingPowers,
+    IReadOnlyList<MonsterMoveGuide> Moves,
+    IReadOnlyList<string> Branches);
+
+internal sealed record CombatGuide(
+    string EncounterTitle,
+    string RoomTypeLabel,
+    bool HasVariableComposition,
+    string GoldRangeText,
+    string PotionChanceText,
+    string CardRarityOddsText,
+    IReadOnlyList<MonsterGuide> Monsters)
+{
+    public string FormatRichSummary()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Encounter: {EncounterTitle} ({RoomTypeLabel})");
+        if (HasVariableComposition)
+            sb.AppendLine("Note: Variable enemy composition/order (generated on entry from real seed; hidden until real entry).");
+        sb.AppendLine($"Gold Range: {GoldRangeText}");
+        sb.AppendLine($"Potion Drop Chance: {PotionChanceText}");
+        sb.AppendLine($"Card Rarity Odds: {CardRarityOddsText}");
+        sb.AppendLine();
+
+        foreach (MonsterGuide mg in Monsters)
+        {
+            string hpText = mg.MinHp == mg.MaxHp ? $"{mg.MinHp} HP" : $"{mg.MinHp}-{mg.MaxHp} HP";
+            sb.AppendLine($"=== {mg.Name} ({hpText}) ===");
+            if (mg.StartingPowers.Count > 0)
+                sb.AppendLine("  Starting Powers: " + string.Join(", ", mg.StartingPowers));
+            if (!string.IsNullOrEmpty(mg.InitialStateId))
+                sb.AppendLine($"  Initial State: {mg.InitialStateId}");
+            foreach (MonsterMoveGuide mv in mg.Moves)
+            {
+                string detailPart = string.IsNullOrEmpty(mv.ExtractedDetails) ? "" : $" | {mv.ExtractedDetails}";
+                string nextPart = string.IsNullOrEmpty(mv.FollowUpText) ? "" : $" -> {mv.FollowUpText}";
+                sb.AppendLine($"  * {mv.StateId}: [{mv.IntentsSummary}]{detailPart}{nextPart}");
+            }
+            foreach (string br in mg.Branches)
+                sb.AppendLine($"  ? {br}");
+            sb.AppendLine();
+        }
+        return sb.ToString().TrimEnd();
+    }
+}
+
+internal sealed record EventGuide(
+    string Title,
+    string Description,
+    string IsAllowedNote,
+    IReadOnlyList<string> OptionSummaries,
+    CombatGuide? LinkedCombatGuide)
+{
+    public string FormatRichSummary()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Event: {Title}");
+        if (!string.IsNullOrEmpty(IsAllowedNote))
+            sb.AppendLine($"Requirement: {IsAllowedNote}");
+        if (!string.IsNullOrEmpty(Description))
+        {
+            sb.AppendLine();
+            sb.AppendLine(Description);
+        }
+        sb.AppendLine();
+        sb.AppendLine("Options (DLL-extracted):");
+        if (OptionSummaries.Count == 0)
+            sb.AppendLine("  (Dynamic/procedural options — try Alt Seed preview to inspect)");
+        else
+            foreach (string opt in OptionSummaries)
+                sb.AppendLine($"  * {opt}");
+
+        if (LinkedCombatGuide != null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("--- Linked Event Combat ---");
+            sb.AppendLine(LinkedCombatGuide.FormatRichSummary());
+        }
+        return sb.ToString().TrimEnd();
+    }
+}
+
+internal static class GuideResolver
+{
+    private static readonly MethodInfo GenerateMoveStateMachineMethod =
+        Reflect.Method(typeof(MonsterModel), "GenerateMoveStateMachine", Type.EmptyTypes);
+
+    private static readonly FieldInfo InitialStateField =
+        Reflect.Field(typeof(MonsterMoveStateMachine), "_initialState");
+
+    private static readonly MethodInfo ConditionalStatesGetter =
+        Reflect.PropertyGetter(typeof(ConditionalBranchState), "States");
+
+    private static readonly FieldInfo ConditionalBranchIdField =
+        AccessTools.Field(typeof(ConditionalBranchState).GetNestedType("ConditionalBranch", BindingFlags.NonPublic)!, "id")
+        ?? throw new MissingFieldException("ConditionalBranch.id");
+
+    internal static CombatGuide BuildCombatGuide(EncounterModel encounter, IRunState runState)
+    {
+        EncounterModel canonical = encounter.CanonicalInstance;
+        string title = SafeLocText(canonical.Title, canonical.Id.Entry);
+        string roomTypeLabel = canonical.RoomType switch
+        {
+            RoomType.Boss => "Boss",
+            RoomType.Elite => "Elite",
+            RoomType.Monster => canonical.IsWeak ? "Hallway (Weak Pool)" : "Hallway (Regular Pool)",
+            _ => canonical.RoomType.ToString(),
+        };
+
+        bool variable = IsVariableEncounter(canonical);
+        string goldRange = canonical.ShouldGiveRewards
+            ? (canonical.MinGoldReward == canonical.MaxGoldReward
+                ? $"{canonical.MinGoldReward}g"
+                : $"{canonical.MinGoldReward}-{canonical.MaxGoldReward}g")
+            : "No combat rewards";
+
+        Player? me = LocalContext.GetMe(runState);
+        string potionText = FormatPotionOdds(me, runState, canonical.RoomType, canonical.ShouldGiveRewards);
+        string cardOddsText = FormatCardRarityOdds(me, canonical.RoomType, canonical.ShouldGiveRewards);
+
+        var monsters = new List<MonsterGuide>();
+        var seenTypes = new HashSet<Type>();
+        foreach (MonsterModel canonicalMonster in canonical.AllPossibleMonsters)
+        {
+            if (!seenTypes.Add(canonicalMonster.GetType()))
+                continue;
+            monsters.Add(BuildMonsterGuide(canonicalMonster, canonical, runState));
+        }
+
+        return new CombatGuide(title, roomTypeLabel, variable, goldRange, potionText, cardOddsText, monsters);
+    }
+
+    internal static EventGuide BuildEventGuide(EventModel eventModel, IRunState runState)
+    {
+        EventModel canonical = eventModel.CanonicalInstance;
+        string title = SafeLocText(canonical.Title, canonical.Id.Entry);
+        string desc = SafeLocText(canonical.InitialDescription, "");
+
+        GeneratedGuideData.Events.TryGetValue(canonical.GetType().Name, out EventStaticGuide? staticGuide);
+        string allowedNote = staticGuide?.IsAllowedSummary ?? "";
+        IReadOnlyList<string> opts = staticGuide?.OptionSummaries ?? Array.Empty<string>();
+
+        CombatGuide? linkedCombat = null;
+        if (canonical.CanonicalEncounter != null)
+        {
+            linkedCombat = BuildCombatGuide(canonical.CanonicalEncounter, runState);
+        }
+        else if (staticGuide != null && !string.IsNullOrEmpty(staticGuide.EncounterClass))
+        {
+            EncounterModel? enc = ModelDb.AllEncounters.FirstOrDefault(e => e.GetType().Name == staticGuide.EncounterClass);
+            if (enc != null)
+                linkedCombat = BuildCombatGuide(enc, runState);
+        }
+
+        return new EventGuide(title, desc, allowedNote, opts, linkedCombat);
+    }
+
+    internal static string BuildUtilityRoomGuide(AbstractRoom room, IRunState runState)
+    {
+        Player? me = LocalContext.GetMe(runState);
+        var sb = new StringBuilder();
+
+        if (room is MerchantRoom)
+        {
+            var removal = me != null ? new MerchantCardRemovalEntry(me) : null;
+            sb.AppendLine("Room: Merchant Shop");
+            if (me != null)
+                sb.AppendLine($"Your Gold: {me.Gold}g");
+            if (removal != null)
+            {
+                bool allowRemoval = Hook.ShouldAllowMerchantCardRemoval(runState, me!);
+                sb.AppendLine($"Card Removal Cost: {removal.Cost}g ({(allowRemoval ? "Available" : "Disabled by relic/modifier")})");
+            }
+            sb.AppendLine();
+            sb.AppendLine("Shop Card Rarity Odds (base):");
+            sb.AppendLine($"  Common: {CardRarityOdds.ShopCommonOdds * 100f:0.0}% | Uncommon: {0.37f * 100f:0.0}% | Rare: {CardRarityOdds.ShopRareOdds * 100f:0.0}%");
+            sb.AppendLine("Relic Pool Draw: Pulls from back of your Relic Grab Bag (order randomized in Alt-Seed preview).");
+            sb.AppendLine("Tip: Use What-If Simulator inside the real shop to test purchases before spending gold.");
+        }
+        else if (room is TreasureRoom)
+        {
+            sb.AppendLine("Room: Treasure Chest");
+            sb.AppendLine("Relic Rarity Roll (RelicFactory.RollRarity):");
+            sb.AppendLine("  Common: 50.0% | Uncommon: 33.0% | Rare: 17.0%");
+            sb.AppendLine("Note: Specific relic is pulled from the front of your Relic Grab Bag (hidden until Enter Real Treasure).");
+        }
+        else if (room is RestSiteRoom)
+        {
+            sb.AppendLine("Room: Rest Site (Campfire)");
+            if (me != null)
+            {
+                int healAmt = (int)HealRestSiteOption.GetHealAmount(me);
+                int upgradable = PileType.Deck.GetPile(me).Cards.Count(c => c.IsUpgradable);
+                sb.AppendLine($"Current HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp}");
+                sb.AppendLine($"Rest Heal Amount: +{healAmt} HP (capped at {me.Creature.MaxHp})");
+                sb.AppendLine($"Smith: {upgradable} upgradable card(s) in deck");
+            }
+            sb.AppendLine("Tip: Inside the Rest Site, use What-If Simulator to test Rest vs Smithing specific cards against Boss/Elites.");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    private static MonsterGuide BuildMonsterGuide(MonsterModel canonicalMonster, EncounterModel canonicalEncounter, IRunState runState)
+    {
+        MonsterModel mutable = canonicalMonster.ToMutable();
+        string className = mutable.GetType().Name;
+        string name = SafeLocText(mutable.Title, className);
+
+        int minHp = mutable.MinInitialHp;
+        int maxHp = mutable.MaxInitialHp;
+        int playerCount = runState.Players.Count;
+        if (playerCount > 1)
+        {
+            minHp = (int)Creature.ScaleHpForMultiplayer(minHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
+            maxHp = (int)Creature.ScaleHpForMultiplayer(maxHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
+        }
+
+        GeneratedGuideData.Monsters.TryGetValue(className, out MonsterStaticGuide? staticGuide);
+        IReadOnlyList<string> startingPowers = staticGuide?.StartingPowers ?? Array.Empty<string>();
+
+        var moves = new List<MonsterMoveGuide>();
+        var branches = new List<string>();
+        string initialStateId = "";
+
+        // All 122 STS2 MonsterModels build their MoveStateMachine cleanly without live Creature dereferencing;
+        // if a third-party modded monster touches Creature/CombatState eagerly, fall back cleanly to static data.
+        MonsterMoveStateMachine? sm = null;
+        try
+        {
+            sm = (MonsterMoveStateMachine?)GenerateMoveStateMachineMethod.Invoke(mutable, null);
+        }
+        catch
+        {
+            sm = null;
+        }
+
+        if (sm != null)
+        {
+            if (InitialStateField.GetValue(sm) is MonsterState initState)
+                initialStateId = initState.Id;
+
+            foreach (KeyValuePair<string, MonsterState> kv in sm.States)
+            {
+                if (kv.Value is MoveState ms)
+                {
+                    string intentsText = FormatIntents(ms.Intents);
+                    string? details = null;
+                    staticGuide?.MoveDetails.TryGetValue(ms.StateId, out details);
+                    string next = ms.FollowUpState?.Id ?? ms.FollowUpStateId ?? "";
+                    if (ms.MustPerformOnceBeforeTransitioning && !string.IsNullOrEmpty(next))
+                        next += " (once first)";
+                    moves.Add(new MonsterMoveGuide(ms.StateId, intentsText, details ?? "", next));
+                }
+                else if (kv.Value is RandomBranchState rbs)
+                {
+                    float totalWeight = 0f;
+                    foreach (RandomBranchState.StateWeight sw in rbs.States)
+                        totalWeight += Math.Max(0f, sw.GetWeight());
+
+                    var opts = new List<string>();
+                    foreach (RandomBranchState.StateWeight sw in rbs.States)
+                    {
+                        float w = Math.Max(0f, sw.GetWeight());
+                        string pct = totalWeight > 0f ? $"{(w / totalWeight) * 100f:0.#}%" : "?%";
+                        string repeatRule = sw.repeatType switch
+                        {
+                            MoveRepeatType.CannotRepeat => "no repeat",
+                            MoveRepeatType.UseOnlyOnce => "once",
+                            MoveRepeatType.CanRepeatXTimes => $"max {sw.maxTimes}x",
+                            MoveRepeatType.CanRepeatForever => "any repeat",
+                            _ => sw.repeatType.ToString(),
+                        };
+                        string cd = sw.cooldown > 0 ? $", cd {sw.cooldown}" : "";
+                        opts.Add($"{sw.stateId} ({pct}, {repeatRule}{cd})");
+                    }
+                    branches.Add($"Random [{rbs.Id}]: " + string.Join(" | ", opts));
+                }
+                else if (kv.Value is ConditionalBranchState cbs)
+                {
+                    var targets = new List<string>();
+                    if (ConditionalStatesGetter.Invoke(cbs, null) is IList branchList)
+                    {
+                        foreach (object? item in branchList)
+                        {
+                            if (item != null && ConditionalBranchIdField.GetValue(item) is string tid)
+                                targets.Add(tid);
+                        }
+                    }
+                    string condHint = "";
+                    if (staticGuide != null && staticGuide.BranchConditions.Length > 0)
+                        condHint = " (" + string.Join("; ", staticGuide.BranchConditions) + ")";
+                    branches.Add($"Condition [{cbs.BranchId}] -> {string.Join(" / ", targets)}{condHint}");
+                }
+            }
+        }
+        else if (staticGuide != null)
+        {
+            foreach (var (mvId, detail) in staticGuide.MoveDetails)
+                moves.Add(new MonsterMoveGuide(mvId, "Move", detail, ""));
+            foreach (string bc in staticGuide.BranchConditions)
+                branches.Add(bc);
+        }
+
+        return new MonsterGuide(className, name, minHp, maxHp, initialStateId, startingPowers, moves, branches);
+    }
+
+    private static string FormatIntents(IReadOnlyList<AbstractIntent> intents)
+    {
+        if (intents.Count == 0)
+            return "None";
+        var parts = new List<string>(intents.Count);
+        foreach (AbstractIntent intent in intents)
+        {
+            switch (intent)
+            {
+                case MultiAttackIntent multi:
+                {
+                    int dmg = SafeEval(() => (int)(multi.DamageCalc?.Invoke() ?? 0m), -1);
+                    int rep = SafeEval(() => multi.Repeats, -1);
+                    if (dmg >= 0 && rep > 0)
+                        parts.Add($"Attack {dmg}x{rep} ({dmg * rep})");
+                    else
+                        parts.Add("Multi-Attack");
+                    break;
+                }
+                case SingleAttackIntent single:
+                {
+                    int dmg = SafeEval(() => (int)(single.DamageCalc?.Invoke() ?? 0m), -1);
+                    parts.Add(dmg >= 0 ? $"Attack {dmg}" : "Attack");
+                    break;
+                }
+                case StatusIntent status:
+                    parts.Add($"{status.CardCount} Status");
+                    break;
+                default:
+                    parts.Add(intent.IntentType.ToString());
+                    break;
+            }
+        }
+        return string.Join(" + ", parts);
+    }
+
+    private static T SafeEval<T>(Func<T> fn, T fallback)
+    {
+        try { return fn(); }
+        catch { return fallback; }
+    }
+
+    private static bool IsVariableEncounter(EncounterModel canonical)
+    {
+        return canonical.GetType().Name is
+            "BowlbugsNormal" or "BowlbugsWeak" or
+            "CorpseSlugsNormal" or "CorpseSlugsWeak" or
+            "DecimillipedeElite" or "FlyconidNormal" or
+            "PunchOffEventEncounter" or "RubyRaidersNormal" or
+            "ScrollsOfBitingNormal" or "ScrollsOfBitingWeak" or
+            "SlimesNormal" or "SlimesWeak" or
+            "SlitheringStranglerNormal" or "TwoTailedRatsNormal";
+    }
+
+    private static string FormatPotionOdds(Player? me, IRunState runState, RoomType roomType, bool shouldGiveRewards)
+    {
+        if (!shouldGiveRewards || me == null)
+            return "N/A";
+        if (Hook.ShouldForcePotionReward(runState, me, roomType))
+            return "100.0% (guaranteed by relic/hook)";
+        float baseCur = me.PlayerOdds.PotionReward.CurrentValue;
+        float eliteExtra = roomType == RoomType.Elite ? PotionRewardOdds.eliteBonus * 0.5f : 0f;
+        float total = Math.Clamp(baseCur + eliteExtra, 0f, 1f);
+        string eliteNote = roomType == RoomType.Elite ? $" (base {baseCur * 100f:0.#}% + {eliteExtra * 100f:0.#}% Elite bonus)" : "";
+        return $"{total * 100f:0.#}%{eliteNote} | pity -10% on drop, +10% on miss";
+    }
+
+    private static string FormatCardRarityOdds(Player? me, RoomType roomType, bool shouldGiveRewards)
+    {
+        if (!shouldGiveRewards || me == null)
+            return "N/A";
+        if (roomType == RoomType.Boss)
+            return "100% Rare (Boss card reward)";
+
+        float offset = me.PlayerOdds.CardRarity.CurrentValue;
+        float baseRare = roomType == RoomType.Elite ? CardRarityOdds.EliteRareOdds : CardRarityOdds.RegularRareOdds;
+        float baseUncommon = roomType == RoomType.Elite ? CardRarityOdds.eliteUncommonOdds : CardRarityOdds.regularUncommonOdds;
+        float rare = Math.Clamp(baseRare + offset, 0f, 1f);
+        float uncommon = Math.Clamp(baseUncommon, 0f, Math.Max(0f, 1f - rare));
+        float common = Math.Max(0f, 1f - rare - uncommon);
+        return $"Rare {rare * 100f:0.#}% | Uncommon {uncommon * 100f:0.#}% | Common {common * 100f:0.#}% (pity offset {offset * 100f:+0.#;-0.#;0}%)";
+    }
+
+    internal static string SafeLocText(LocString? loc, string fallback)
+    {
+        if (loc == null) return fallback;
+        try
+        {
+            return loc.Exists() ? loc.GetFormattedText() : fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+}
