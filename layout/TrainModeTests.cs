@@ -117,6 +117,88 @@ internal static class TrainModeTests
         expect(PublicDistributionMath.FormatPercent(1.0 / 6.0) == "16.7%",
             $"FormatPercent(1/6) expected 16.7%, got {PublicDistributionMath.FormatPercent(1.0 / 6.0)}");
 
-        Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, and percent formatting: ok");
+        // 7. SandboxBannerFormatter compact contextual strings (never leaks raw seed hash)
+        string stText = SandboxBannerFormatter.Format(
+            isWhatIf: false, targetName: "Jaw Worm", targetContextTag: null,
+            candidateLabel: "Current State", hasMutations: false, overrideStartHp: null, originFloor: 2);
+        expect(stText == "Training: alt seed", $"Staging banner expected 'Training: alt seed', got '{stText}'");
+
+        string wfCardBoss = SandboxBannerFormatter.Format(
+            isWhatIf: true, targetName: "The Guardian", targetContextTag: "Boss",
+            candidateLabel: "+Pommel Strike", hasMutations: true, overrideStartHp: null, originFloor: 6);
+        expect(wfCardBoss == "Sim vs The Guardian (Boss) · if +Pommel Strike (F6)",
+            $"What-If Boss banner unexpected: '{wfCardBoss}'");
+
+        string wfBase = SandboxBannerFormatter.Format(
+            isWhatIf: true, targetName: "Lagavulin", targetContextTag: null,
+            candidateLabel: "Skip (Current Deck)", hasMutations: false, overrideStartHp: null, originFloor: 8);
+        expect(wfBase == "Sim vs Lagavulin · current deck (F8)",
+            $"What-If baseline banner unexpected: '{wfBase}'");
+
+        string wfHp = SandboxBannerFormatter.Format(
+            isWhatIf: true, targetName: "Gremlin Nob", targetContextTag: null,
+            candidateLabel: "Current State", hasMutations: false, overrideStartHp: 35, originFloor: 5);
+        expect(wfHp == "Sim vs Gremlin Nob · at 35 HP (F5)",
+            $"What-If custom HP banner unexpected: '{wfHp}'");
+
+        // 8. OutcomeRangeStats (odd & even counts) & TrialTableLogic sort/formatters
+        SandboxRunSummary MkTrial(
+            string seed,
+            string cand,
+            SandboxOutcome outcome,
+            int startHp,
+            int endHp,
+            int turns,
+            string[]? potUsed = null,
+            string[]? potGained = null,
+            int goldDelta = 0,
+            string[]? deckChanges = null) => new(
+                seed, cand, "Jaw Worm", outcome, turns,
+                startHp, 80, endHp, endHp, 80, goldDelta,
+                potUsed ?? Array.Empty<string>(),
+                potGained ?? Array.Empty<string>(),
+                deckChanges ?? Array.Empty<string>(),
+                Array.Empty<string>(),
+                outcome == SandboxOutcome.Victory ? "" : "Jaw Worm (12/42)");
+
+        var histSession = new AltSeedSession("REALSEED1234");
+        var t1 = MkTrial("ALT111", "Baseline", SandboxOutcome.Victory, 60, 48, 4, potUsed: new[] { "FIRE_POTION" }); // -12 HP
+        var t2 = MkTrial("ALT222", "+Anger", SandboxOutcome.Victory, 60, 60, 3); // 0 HP
+        var t3 = MkTrial("ALT333", "+Anger", SandboxOutcome.Victory, 60, 64, 5, goldDelta: 15); // +4 HP
+        histSession.RecordSummary(t1);
+        histSession.RecordSummary(t2);
+        histSession.RecordSummary(t3);
+
+        OutcomeRangeStats oddStats = histSession.GetOutcomeRangeStats();
+        expect(oddStats.Trials == 3 && oddStats.Wins == 3 && oddStats.Defeats == 0, "odd stats win/loss counts");
+        expect(oddStats.MinHpLost == 0 && Math.Abs(oddStats.MedianHpLost - 0.0) < 1e-6 && oddStats.MaxHpLost == 12,
+            $"odd HP lost range expected 0/0/12, got {oddStats.MinHpLost}/{oddStats.MedianHpLost}/{oddStats.MaxHpLost}");
+        expect(oddStats.BestNetHpDelta == 4 && oddStats.WorstNetHpDelta == -12 && Math.Abs(oddStats.MedianNetHpDelta - 0.0) < 1e-6,
+            "odd net HP range expected -12..+4 med 0");
+        expect(oddStats.MinTurns == 3 && oddStats.MaxTurns == 5 && oddStats.TotalPotionsUsed == 1 && oddStats.TrialsUsingPotions == 1,
+            "odd turns/potions stats");
+
+        var t4 = MkTrial("ALT444", "Baseline", SandboxOutcome.Defeat, 60, 0, 7, potUsed: new[] { "BLOCK_POTION", "STRENGTH_POTION" }); // -60 HP
+        histSession.RecordSummary(t4);
+        OutcomeRangeStats evenStats = histSession.GetOutcomeRangeStats();
+        expect(evenStats.Trials == 4 && evenStats.Defeats == 1 && evenStats.MinHpLost == 0 && evenStats.MaxHpLost == 60,
+            "even stats with defeat");
+        expect(Math.Abs(evenStats.MedianHpLost - 6.0) < 1e-6, $"even median HP lost expected 6, got {evenStats.MedianHpLost}");
+        expect(evenStats.TotalPotionsUsed == 3 && evenStats.TrialsUsingPotions == 2, "even potion totals");
+
+        List<IndexedTrial> defSort = TrialTableLogic.Sort(histSession.History, TrialSortColumn.TrialNumber, descending: true);
+        expect(defSort.Select(x => x.TrialNumber).SequenceEqual(new[] { 4, 3, 2, 1 }), "default sort newest-first 4,3,2,1");
+        List<IndexedTrial> hpDesc = TrialTableLogic.Sort(histSession.History, TrialSortColumn.HpLost, descending: true);
+        expect(hpDesc.Select(x => x.TrialNumber).SequenceEqual(new[] { 4, 1, 2, 3 }), "HpLost desc puts -60 then -12 then 0 then +4");
+        List<IndexedTrial> resAsc = TrialTableLogic.Sort(histSession.History, TrialSortColumn.Result, descending: false);
+        expect(resAsc[^1].TrialNumber == 4, "Result asc puts Victory before Defeat");
+
+        expect(TrialTableLogic.FormatPotionDelta(t2) == "—", "no potion delta -> em dash");
+        expect(TrialTableLogic.FormatPotionDelta(t1) == "-1 Fire", $"1 potion used expected '-1 Fire', got '{TrialTableLogic.FormatPotionDelta(t1)}'");
+        expect(TrialTableLogic.FormatPotionDelta(t4) == "-2 pot", "2 potions used -> '-2 pot'");
+        expect(TrialTableLogic.FormatOtherChanges(t3).Contains("+15g", StringComparison.Ordinal), "gold delta in Changes");
+        expect(TrialTableLogic.FormatOtherChanges(t2) == "—", "no extra changes -> em dash");
+
+        Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
 }

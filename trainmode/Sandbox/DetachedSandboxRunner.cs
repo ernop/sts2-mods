@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
@@ -16,11 +17,14 @@ namespace TrainMode.Sandbox;
 
 /// <summary>
 /// Runs an interactive practice combat, event, shop, treasure, or rest-site scenario inside a
-/// detached NRun + sanitized RunState, mounts an End Test & Return banner, and restores the real
-/// run identically when finished.
+/// detached NRun + sanitized RunState, mounts a compact upper-right Training pill inside
+/// GlobalUi, and restores the real run identically when finished.
 /// </summary>
 internal static class DetachedSandboxRunner
 {
+    private const string SandboxBannerName = "TrainModeSandboxBanner";
+    private const string SandboxBannerLabelName = "TrainModeSandboxBannerLabel";
+
     internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario)
     {
         if (SandboxSession.IsInSandbox)
@@ -28,7 +32,7 @@ internal static class DetachedSandboxRunner
 
         SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
         RunContextSwapper.SavedContext? saved = null;
-        CanvasLayer? hudLayer = null;
+        PanelContainer? sandboxBanner = null;
 
         SandboxSession.Begin();
         try
@@ -38,7 +42,7 @@ internal static class DetachedSandboxRunner
             // Safety-net subscription directly on sandbox CombatManager in case NCombatUi didn't fire OnCombatWon.
             CombatManager.Instance.CombatWon += OnSandboxCombatWon;
 
-            hudLayer = MountSandboxBanner(saved.SandboxNRun!, scenario);
+            sandboxBanner = MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario);
 
             // Execute hypothetical What-If mutations via STS2 Cmd pipelines inside the isolated sandbox.
             RunManager.Instance.ActionExecutor.Unpause();
@@ -61,8 +65,11 @@ internal static class DetachedSandboxRunner
         finally
         {
             CombatManager.Instance.CombatWon -= OnSandboxCombatWon;
-            if (hudLayer != null && GodotObject.IsInstanceValid(hudLayer))
-                hudLayer.QueueFree();
+            if (sandboxBanner != null && GodotObject.IsInstanceValid(sandboxBanner))
+            {
+                sandboxBanner.GetParent()?.RemoveChild(sandboxBanner);
+                sandboxBanner.QueueFree();
+            }
             if (saved != null)
                 RunContextSwapper.Restore(saved);
             SandboxSession.End();
@@ -87,66 +94,212 @@ internal static class DetachedSandboxRunner
         };
     }
 
-    private static CanvasLayer MountSandboxBanner(Control host, SandboxScenario scenario)
+    private static PanelContainer MountSandboxBanner(NGlobalUi globalUi, SandboxScenario scenario)
     {
-        var layer = new CanvasLayer
+        var banner = new PanelContainer
         {
-            Name = "TrainModeSandboxHud",
-            Layer = 120,
-        };
-
-        var bar = new PanelContainer
-        {
-            AnchorLeft = 0.25f,
-            AnchorRight = 0.75f,
-            AnchorTop = 0f,
-            AnchorBottom = 0f,
-            OffsetTop = 6f,
-            OffsetBottom = 48f,
+            Name = SandboxBannerName,
+            ZIndex = 45,
             MouseFilter = Control.MouseFilterEnum.Stop,
+            ClipContents = true,
         };
         var style = new StyleBoxFlat
         {
-            BgColor = new Color(0.11f, 0.14f, 0.20f, 0.94f),
-            BorderColor = new Color(0.88f, 0.68f, 0.24f, 0.95f),
-            BorderWidthBottom = 2,
-            BorderWidthLeft = 2,
-            BorderWidthRight = 2,
-            BorderWidthTop = 2,
+            BgColor = new Color(0.06f, 0.08f, 0.13f, 0.90f),
+            BorderColor = new Color(0.94f, 0.78f, 0.32f, 0.78f),
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
             CornerRadiusBottomLeft = 6,
             CornerRadiusBottomRight = 6,
             CornerRadiusTopLeft = 6,
             CornerRadiusTopRight = 6,
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
+            ContentMarginTop = 4,
+            ContentMarginBottom = 4,
         };
-        bar.AddThemeStyleboxOverride("panel", style);
+        banner.AddThemeStyleboxOverride("panel", style);
+
+        Font? kreon = ResourceLoader.Exists("res://themes/kreon_regular_shared.tres")
+            ? GD.Load<Font>("res://themes/kreon_regular_shared.tres")
+            : null;
 
         var hbox = new HBoxContainer
         {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
             Alignment = BoxContainer.AlignmentMode.Center,
         };
-        hbox.AddThemeConstantOverride("separation", 16);
+        hbox.AddThemeConstantOverride("separation", 8);
 
         var label = new Label
         {
-            Text = $"TRAINING SANDBOX  |  Alt Seed: {scenario.AltSeed}  |  {scenario.CandidateLabel} vs {scenario.TargetName}",
+            Name = SandboxBannerLabelName,
+            Text = scenario.BuildBannerText(),
             VerticalAlignment = VerticalAlignment.Center,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
-        label.AddThemeColorOverride("font_color", new Color(0.96f, 0.89f, 0.70f));
+        label.AddThemeFontSizeOverride("font_size", 13);
+        label.AddThemeColorOverride("font_color", StsColors.cream);
+        if (kreon != null)
+            label.AddThemeFontOverride("font", kreon);
         hbox.AddChild(label);
 
         var endBtn = new Button
         {
             Name = "TrainModeEndSandboxButton",
-            Text = "End Test & Return",
-            CustomMinimumSize = new Vector2(160f, 30f),
+            Text = "End Test",
+            CustomMinimumSize = new Vector2(78f, 24f),
+            FocusMode = Control.FocusModeEnum.None,
         };
+        endBtn.AddThemeFontSizeOverride("font_size", 13);
+        endBtn.AddThemeColorOverride("font_color", StsColors.cream);
+        endBtn.AddThemeColorOverride("font_hover_color", StsColors.cream);
+        endBtn.AddThemeColorOverride("font_pressed_color", StsColors.cream);
+        if (kreon != null)
+            endBtn.AddThemeFontOverride("font", kreon);
+        ApplyPillButtonStyles(endBtn,
+            normalBg: new Color("3C1B24"),
+            hoverBg: new Color("572532"),
+            pressedBg: new Color("2B1218"),
+            borderColor: new Color("B65B6E"));
         endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => SandboxSession.NotifyEndedEarly()));
         hbox.AddChild(endBtn);
 
-        bar.AddChild(hbox);
-        layer.AddChild(bar);
-        host.AddChild(layer);
-        return layer;
+        banner.AddChild(hbox);
+        globalUi.AddChild(banner);
+
+        Action updatePos = () => PositionBanner(globalUi, banner, label, endBtn, kreon);
+        globalUi.Resized += updatePos;
+        banner.TreeExiting += () =>
+        {
+            if (GodotObject.IsInstanceValid(globalUi))
+                globalUi.Resized -= updatePos;
+        };
+
+        updatePos();
+        Callable.From(updatePos).CallDeferred();
+        return banner;
+    }
+
+    private static void PositionBanner(
+        NGlobalUi globalUi,
+        PanelContainer banner,
+        Label label,
+        Button endBtn,
+        Font? font)
+    {
+        if (!GodotObject.IsInstanceValid(globalUi) || !GodotObject.IsInstanceValid(banner))
+            return;
+
+        Vector2 vp = globalUi.GetViewportRect().Size;
+        if (vp.X <= 0f || vp.Y <= 0f)
+            vp = new Vector2(1920f, 1080f);
+
+        float topY = 82f;
+        if (globalUi.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
+        {
+            Rect2 tb = globalUi.TopBar.GetGlobalRect();
+            if (tb.Size.Y > 10f && tb.End.Y < vp.Y * 0.4f)
+                topY = Math.Max(82f, tb.End.Y + 6f);
+        }
+
+        // Keep clear to the left of STS2's upper-right DebugInfo strip (hash, MODDED, version).
+        float leftmostDebugX = vp.X - 220f;
+        if (globalUi.DebugInfo != null && GodotObject.IsInstanceValid(globalUi.DebugInfo))
+            leftmostDebugX = FindLeftmostDebugTextX(globalUi.DebugInfo, vp.X, topY, leftmostDebugX);
+
+        float rightEdge = Math.Clamp(Math.Min(vp.X - 235f, leftmostDebugX - 14f), Math.Min(vp.X - 16f, 440f), vp.X - 16f);
+        float maxAllowedW = Math.Max(220f, rightEdge - Math.Min(420f, rightEdge - 220f));
+
+        Font? measureFont = font ?? label.GetThemeDefaultFont();
+        float textW = measureFont != null
+            ? measureFont.GetStringSize(label.Text, HorizontalAlignment.Left, -1, 13).X + 4f
+            : label.Text.Length * 7.5f;
+        float btnW = Math.Max(78f, endBtn.GetCombinedMinimumSize().X);
+        float desiredW = textW + btnW + 30f; // 20f margins + 8f separation + 2f border
+        float w = Math.Min(desiredW, maxAllowedW);
+        float labelCapW = Math.Max(60f, w - btnW - 30f);
+
+        label.CustomMinimumSize = new Vector2(labelCapW, 0f);
+        float h = Math.Max(32f, banner.GetCombinedMinimumSize().Y);
+        banner.CustomMinimumSize = new Vector2(w, h);
+        banner.Size = new Vector2(w, h);
+        banner.GlobalPosition = new Vector2(Math.Max(16f, rightEdge - w), topY);
+    }
+
+    private static float FindLeftmostDebugTextX(Node root, float vpX, float topY, float initialMinX)
+    {
+        float minX = initialMinX;
+        void Walk(Node node)
+        {
+            if (!GodotObject.IsInstanceValid(node))
+                return;
+            if (node is Control ctrl)
+            {
+                if (!ctrl.IsVisibleInTree())
+                    return;
+
+                Rect2 cr = ctrl.GetGlobalRect();
+                if (cr.Size.X > 1f && cr.Size.Y > 1f && cr.End.X > vpX * 0.55f && cr.Position.Y < topY + 180f)
+                {
+                    if (ctrl is Label lbl && !string.IsNullOrWhiteSpace(lbl.Text))
+                    {
+                        float candidateX = cr.Position.X;
+                        if (lbl.HorizontalAlignment == HorizontalAlignment.Right)
+                        {
+                            Font? f = lbl.GetThemeFont("font");
+                            int fsz = lbl.GetThemeFontSize("font_size");
+                            float maxLineW = 0f;
+                            if (f != null && fsz > 0)
+                            {
+                                foreach (string line in lbl.Text.Split('\n'))
+                                    maxLineW = Math.Max(maxLineW, f.GetStringSize(line, HorizontalAlignment.Left, -1, fsz).X);
+                            }
+                            if (maxLineW > 1f)
+                                candidateX = Math.Max(cr.Position.X, cr.End.X - maxLineW - 8f);
+                        }
+                        if (candidateX > vpX * 0.55f)
+                            minX = Math.Min(minX, candidateX);
+                    }
+                }
+            }
+            foreach (Node ch in node.GetChildren())
+                Walk(ch);
+        }
+        Walk(root);
+        return minX;
+    }
+
+    private static void ApplyPillButtonStyles(
+        Button btn,
+        Color normalBg,
+        Color hoverBg,
+        Color pressedBg,
+        Color borderColor)
+    {
+        static StyleBoxFlat MakeStyle(Color bg, Color border) => new()
+        {
+            BgColor = bg,
+            BorderColor = border,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            ContentMarginLeft = 8,
+            ContentMarginRight = 8,
+            ContentMarginTop = 2,
+            ContentMarginBottom = 2,
+        };
+        btn.AddThemeStyleboxOverride("normal", MakeStyle(normalBg, borderColor));
+        btn.AddThemeStyleboxOverride("hover", MakeStyle(hoverBg, borderColor));
+        btn.AddThemeStyleboxOverride("pressed", MakeStyle(pressedBg, borderColor));
+        btn.AddThemeStyleboxOverride("focus", MakeStyle(hoverBg, borderColor));
     }
 
     private static SandboxRunSummary BuildSummary(

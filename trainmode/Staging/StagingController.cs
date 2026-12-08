@@ -137,6 +137,8 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
+                IsWhatIf = false,
+                OriginFloor = state.TotalFloor,
             },
             EventRoom er => new SandboxScenario
             {
@@ -145,6 +147,8 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = GuideResolver.SafeLocText(er.CanonicalEvent.Title, er.CanonicalEvent.Id.Entry),
+                IsWhatIf = false,
+                OriginFloor = state.TotalFloor,
             },
             MerchantRoom => new SandboxScenario
             {
@@ -152,6 +156,8 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = "Merchant Shop",
+                IsWhatIf = false,
+                OriginFloor = state.TotalFloor,
             },
             TreasureRoom => new SandboxScenario
             {
@@ -159,6 +165,8 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = "Treasure Chest",
+                IsWhatIf = false,
+                OriginFloor = state.TotalFloor,
             },
             RestSiteRoom => new SandboxScenario
             {
@@ -167,6 +175,9 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = GuideResolver.SafeLocText(state.Act.BossEncounter.Title, "Act Boss"),
+                IsWhatIf = true,
+                OriginFloor = state.TotalFloor,
+                TargetContextTag = "Boss",
             },
             _ => new SandboxScenario
             {
@@ -175,6 +186,9 @@ internal static class StagingController
                 AltSeed = altSeed,
                 CandidateLabel = "Current State",
                 TargetName = "Boss",
+                IsWhatIf = true,
+                OriginFloor = state.TotalFloor,
+                TargetContextTag = "Boss",
             },
         };
     }

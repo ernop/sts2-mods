@@ -257,19 +257,31 @@ internal static class TrainModeLiveScenario
                     12000,
                     "What-If sandbox combat to begin");
 
+                string? whatIfAltSeed = null;
                 if (enteredCombat)
                 {
                     await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
-                    Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+                    Vector2 vpSize = NRun.Instance!.GetViewportRect().Size;
+                    Vector2 vpCenter = vpSize * 0.5f;
                     ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "What-If sandbox combat");
                     ctx.SaveDebugScreenshot(NRun.Instance!, "whatif_sandbox_combat");
 
                     RunState? sbState = rm.DebugOnlyGetState();
                     Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+                    whatIfAltSeed = sbState?.Rng.StringSeed;
                     ctx.Assert(sbState != null && sbState.Rng.StringSeed != state.Rng.StringSeed,
                         $"Sandbox RNG seed matched real seed ({sbState?.Rng.StringSeed})");
                     ctx.Assert(sbMe != null && PileType.Deck.GetPile(sbMe).Cards.Count == baselineDeckCount + 1,
                         $"What-If +Card deck count expected {baselineDeckCount + 1}, got {(sbMe != null ? PileType.Deck.GetPile(sbMe).Cards.Count : -1)}");
+
+                    VerifySandboxBanner(
+                        ctx,
+                        NRun.Instance!.GlobalUi,
+                        vpSize,
+                        expectedExactText: null,
+                        expectedPrefix: "Sim vs",
+                        forbiddenSeed: whatIfAltSeed,
+                        contextLabel: "What-If sandbox");
 
                     Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
                     ctx.ClickButton(endBtn, "TrainModeEndSandboxButton");
@@ -283,9 +295,23 @@ internal static class TrainModeLiveScenario
                 if (restoredToPanel)
                 {
                     await LiveVerifyContext.AwaitFrames(panel, 2);
-                    RichTextLabel? scLabel = FindFirstRichTextLabel(panel);
-                    ctx.Assert(scLabel != null && scLabel.Text.Contains("1x", StringComparison.Ordinal),
-                        $"NWhatIfPanel scorecard missing '1x' trial result: '{scLabel?.Text}'");
+                    Control? rangeStrip = LiveVerifyContext.FindControlByName(panel, "TrainModeOutcomeRangeStrip");
+                    Control? trialTable = LiveVerifyContext.FindControlByName(panel, "TrainModeTrialHistoryTable");
+                    Control? compTable = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfComparisonTable");
+                    ctx.Assert(rangeStrip != null && rangeStrip.Visible, "NWhatIfPanel missing visible TrainModeOutcomeRangeStrip");
+                    ctx.Assert(trialTable != null && trialTable.Visible, "NWhatIfPanel missing visible TrainModeTrialHistoryTable");
+                    ctx.Assert(compTable != null && compTable.Visible, "NWhatIfPanel missing visible TrainModeWhatIfComparisonTable");
+
+                    List<string> labels = CollectVisibleLabelTexts(compTable);
+                    labels.AddRange(CollectVisibleLabelTexts(rangeStrip));
+                    labels.AddRange(CollectVisibleLabelTexts(trialTable));
+                    ctx.Assert(labels.Any(t => string.Equals(t, "1x", StringComparison.Ordinal)),
+                        $"NWhatIfPanel comparison table missing '1x' trial count (saw: {string.Join(" | ", labels)})");
+                    if (!string.IsNullOrEmpty(whatIfAltSeed))
+                    {
+                        ctx.Assert(labels.All(t => !t.Contains(whatIfAltSeed, StringComparison.Ordinal)),
+                            $"NWhatIfPanel visible table leaked raw alt seed '{whatIfAltSeed}'");
+                    }
 
                     Button? closeBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfClose");
                     ctx.ClickButton(closeBtn, "TrainModeWhatIfClose");
@@ -396,17 +422,29 @@ internal static class TrainModeLiveScenario
             12000,
             "Staging practice alt-seed combat to begin");
 
+        string? stagingAltSeed = null;
         if (practiceStarted)
         {
             ctx.LogInfo("4/4: Practice combat started");
             await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
-            Vector2 vpCenter = NRun.Instance!.GetViewportRect().Size * 0.5f;
+            Vector2 vpSize = NRun.Instance!.GetViewportRect().Size;
+            Vector2 vpCenter = vpSize * 0.5f;
             ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "Staging practice combat");
             ctx.SaveDebugScreenshot(NRun.Instance!, "staging_practice_combat");
 
             RunState? sbState = rm.DebugOnlyGetState();
+            stagingAltSeed = sbState?.Rng.StringSeed;
             ctx.Assert(sbState != null && sbState.Rng.StringSeed != state.Rng.StringSeed,
                 $"Staging practice seed matched real seed ({sbState?.Rng.StringSeed})");
+
+            VerifySandboxBanner(
+                ctx,
+                NRun.Instance!.GlobalUi,
+                vpSize,
+                expectedExactText: "Training: alt seed",
+                expectedPrefix: null,
+                forbiddenSeed: stagingAltSeed,
+                contextLabel: "Staging practice");
 
             Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
             ctx.LogInfo("4/4: Practice combat unoccluded, clicking End Test & Return");
@@ -424,6 +462,30 @@ internal static class TrainModeLiveScenario
             ctx.Assert(!mutWeak.HaveMonstersBeenGenerated, "Monsters generated during alt-seed staging practice!");
             ctx.AssertGameStateUnchanged(rm, baselineJson, "Staging returned after alt-seed practice");
 
+            Control? rangeStrip = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeOutcomeRangeStrip");
+            Control? trialTable = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeTrialHistoryTable");
+            ctx.Assert(rangeStrip != null && rangeStrip.Visible, "NStagingScreen missing visible TrainModeOutcomeRangeStrip after trial");
+            ctx.Assert(trialTable != null && trialTable.Visible, "NStagingScreen missing visible TrainModeTrialHistoryTable after trial");
+
+            if (trialTable != null)
+            {
+                List<string> headerAndBtnTexts = CollectVisibleHeaderAndLabelTexts(trialTable);
+                foreach (string col in new[] { "#", "Result", "HP Lost", "End HP", "Turns", "Potions", "Changes" })
+                {
+                    ctx.Assert(headerAndBtnTexts.Any(t => t.StartsWith(col, StringComparison.Ordinal)),
+                        $"Staging trial datatable missing header '{col}' (saw: {string.Join(" | ", headerAndBtnTexts)})");
+                }
+                Node? rowsNode = LiveVerifyContext.FindControlByName(trialTable, "TrialRows");
+                ctx.Assert(rowsNode != null && rowsNode.GetChildCount() == 1,
+                    $"Staging TrialRows expected 1 row, got {rowsNode?.GetChildCount() ?? -1}");
+                if (!string.IsNullOrEmpty(stagingAltSeed))
+                {
+                    ctx.Assert(headerAndBtnTexts.All(t => !t.Contains(stagingAltSeed, StringComparison.Ordinal)),
+                        $"Staging trial datatable leaked raw alt seed '{stagingAltSeed}'");
+                }
+            }
+            ctx.SaveDebugScreenshot(stagingScreen, "staging_after_trial");
+
             Button? enterRealBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
             ctx.LogInfo("4/4: Restored to NStagingScreen, clicking Enter Real");
             ctx.ClickButton(enterRealBtn, "TrainModeStagingEnterRealBtn");
@@ -438,17 +500,82 @@ internal static class TrainModeLiveScenario
         }
     }
 
-    private static RichTextLabel? FindFirstRichTextLabel(Node root)
+    private static void VerifySandboxBanner(
+        LiveVerifyContext ctx,
+        MegaCrit.Sts2.Core.Nodes.CommonUi.NGlobalUi? globalUi,
+        Vector2 vpSize,
+        string? expectedExactText,
+        string? expectedPrefix,
+        string? forbiddenSeed,
+        string contextLabel)
     {
-        RichTextLabel? last = null;
+        Control? banner = LiveVerifyContext.FindControlByName(globalUi, "TrainModeSandboxBanner");
+        if (!ctx.Assert(banner != null && banner.Visible, $"{contextLabel}: TrainModeSandboxBanner missing or hidden"))
+            return;
+
+        Rect2 br = banner!.GetGlobalRect();
+        if (globalUi?.TopBar != null && GodotObject.IsInstanceValid(globalUi.TopBar))
+        {
+            Rect2 tb = globalUi.TopBar.GetGlobalRect();
+            ctx.Assert(br.Position.Y >= tb.End.Y - 1f,
+                $"{contextLabel}: Banner Y={br.Position.Y:F1} overlaps TopBar End.Y={tb.End.Y:F1}");
+        }
+        ctx.Assert(br.End.X <= vpSize.X - 180f,
+            $"{contextLabel}: Banner End.X={br.End.X:F1} intrudes on upper-right DebugInfo area (vpX={vpSize.X:F1})");
+
+        Label? lbl = LiveVerifyContext.FindControlByName(banner, "TrainModeSandboxBannerLabel") as Label;
+        ctx.Assert(lbl != null, $"{contextLabel}: TrainModeSandboxBannerLabel missing");
+        if (lbl != null)
+        {
+            if (expectedExactText != null)
+                ctx.Assert(string.Equals(lbl.Text, expectedExactText, StringComparison.Ordinal),
+                    $"{contextLabel}: Banner expected '{expectedExactText}', got '{lbl.Text}'");
+            if (expectedPrefix != null)
+                ctx.Assert(lbl.Text.StartsWith(expectedPrefix, StringComparison.Ordinal),
+                    $"{contextLabel}: Banner expected prefix '{expectedPrefix}', got '{lbl.Text}'");
+            if (!string.IsNullOrEmpty(forbiddenSeed))
+                ctx.Assert(!lbl.Text.Contains(forbiddenSeed, StringComparison.Ordinal),
+                    $"{contextLabel}: Banner leaked raw alt seed '{forbiddenSeed}' in '{lbl.Text}'");
+        }
+
+        Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(globalUi, "TrainModeEndSandboxButton");
+        ctx.Assert(endBtn != null && string.Equals(endBtn.Text, "End Test", StringComparison.Ordinal),
+            $"{contextLabel}: End button expected 'End Test', got '{endBtn?.Text}'");
+    }
+
+    private static List<string> CollectVisibleLabelTexts(Node? root)
+    {
+        var list = new List<string>();
+        if (root == null || !GodotObject.IsInstanceValid(root))
+            return list;
         void Walk(Node n)
         {
-            if (n is RichTextLabel rtl)
-                last = rtl;
+            if (n is Control c && !c.Visible) return;
+            if (n is Label l && !string.IsNullOrWhiteSpace(l.Text))
+                list.Add(l.Text);
             foreach (Node ch in n.GetChildren())
                 Walk(ch);
         }
         Walk(root);
-        return last;
+        return list;
+    }
+
+    private static List<string> CollectVisibleHeaderAndLabelTexts(Node? root)
+    {
+        var list = new List<string>();
+        if (root == null || !GodotObject.IsInstanceValid(root))
+            return list;
+        void Walk(Node n)
+        {
+            if (n is Control c && !c.Visible) return;
+            if (n is Label l && !string.IsNullOrWhiteSpace(l.Text))
+                list.Add(l.Text);
+            else if (n is Button b && !string.IsNullOrWhiteSpace(b.Text))
+                list.Add(b.Text);
+            foreach (Node ch in n.GetChildren())
+                Walk(ch);
+        }
+        Walk(root);
+        return list;
     }
 }

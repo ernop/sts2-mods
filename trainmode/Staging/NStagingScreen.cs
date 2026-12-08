@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Helpers;
@@ -12,6 +10,7 @@ using MegaCrit.Sts2.Core.Runs;
 using TrainMode.Core;
 using TrainMode.Guides;
 using TrainMode.Sandbox;
+using TrainMode.UI;
 
 namespace TrainMode.Staging;
 
@@ -53,7 +52,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly Func<string, bool, System.Threading.Tasks.Task> _onRunAltSeed;
 
     private RichTextLabel _guideLabel = null!;
-    private RichTextLabel _summaryLabel = null!;
+    private Label _emptyHintLabel = null!;
+    private NOutcomeRangeStrip _rangeStrip = null!;
+    private NTrialHistoryTable _historyTable = null!;
     private Button _practiceBtn = null!;
     private Button _replayBtn = null!;
     private Button _enterRealBtn = null!;
@@ -144,7 +145,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         rootVbox.AddChild(hSplit);
 
         // Left: DLL-extracted Guide & Odds
-        var leftPanel = CreateCardPanel(0.58f);
+        var leftPanel = CreateCardPanel(0.50f);
         hSplit.AddChild(leftPanel);
 
         var leftBox = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -171,8 +172,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _guideLabel.AddThemeColorOverride("default_color", new Color(0.90f, 0.92f, 0.96f));
         guideScroll.AddChild(_guideLabel);
 
-        // Right: Actions + Last Run Summary & History
-        var rightPanel = CreateCardPanel(0.42f);
+        // Right: Actions + Outcome Range Strip + Sortable Trial DataTable
+        var rightPanel = CreateCardPanel(0.50f);
         hSplit.AddChild(rightPanel);
 
         var rightBox = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -213,75 +214,45 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _enterRealBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnEnterRealPressed));
         rightBox.AddChild(_enterRealBtn);
 
-        var summaryHeader = new Label { Text = "Last Test Summary & Session History" };
+        var summaryHeader = new Label { Text = "Test Fights & Outcome Spread" };
         summaryHeader.AddThemeFontSizeOverride("font_size", 16);
         summaryHeader.AddThemeColorOverride("font_color", new Color(0.80f, 0.86f, 0.94f));
         rightBox.AddChild(summaryHeader);
 
-        var summaryScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        rightBox.AddChild(summaryScroll);
-
-        _summaryLabel = new RichTextLabel
+        _emptyHintLabel = new Label
         {
-            BbcodeEnabled = false,
-            FitContent = true,
-            ScrollActive = false,
+            Text = "No test runs yet on this floor.\n\n" +
+                   "Practice fights use a completely fresh randomized seed (draw order, " +
+                   "reshuffles, enemy AI, enemy HPs, variable spawns, and reward rolls) " +
+                   "and leave your real HP, potions, relics, deck, and save untouched.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        _summaryLabel.AddThemeFontSizeOverride("normal_font_size", 14);
-        _summaryLabel.AddThemeColorOverride("default_color", new Color(0.86f, 0.89f, 0.94f));
-        summaryScroll.AddChild(_summaryLabel);
+        TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, 14, TrainModeStyle.MutedGray);
+        rightBox.AddChild(_emptyHintLabel);
+
+        _rangeStrip = new NOutcomeRangeStrip();
+        rightBox.AddChild(_rangeStrip);
+
+        _historyTable = new NTrialHistoryTable(showCandidateColumn: false);
+        rightBox.AddChild(_historyTable);
     }
 
     internal void RefreshSummary()
     {
-        _replayBtn.Visible = !string.IsNullOrEmpty(_altSeeds.LastAltSeed);
-        if (_altSeeds.LastAltSeed != null)
-            _replayBtn.Text = $"Replay Alt Seed ({_altSeeds.LastAltSeed})";
-
-        SandboxRunSummary? last = _altSeeds.LastSummary;
-        if (last == null)
+        bool hasSeed = !string.IsNullOrEmpty(_altSeeds.LastAltSeed);
+        _replayBtn.Visible = hasSeed;
+        if (hasSeed)
         {
-            _summaryLabel.Text = "No test runs yet on this floor.\n\n" +
-                                 "Practice fights use a completely fresh randomized seed (draw order, " +
-                                 "rescuffles, enemy AI, enemy HPs, variable compositions, combat card/potion " +
-                                 "rolls) and leave your real HP, potions, relics, deck, and save untouched.";
-            return;
+            int count = _altSeeds.History.Count;
+            _replayBtn.Text = count > 0 ? $"Replay Last Alt Seed (#{count})" : "Replay Last Alt Seed";
+            _replayBtn.TooltipText = $"Alt Seed: {_altSeeds.LastAltSeed}";
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"LAST RUN — {last.Outcome}  (Seed: {last.AltSeed})");
-        sb.AppendLine($"  Turns: {last.TurnsTaken} | HP: {last.StartHp} -> {last.EndHpFinal}/{last.EndMaxHp} (net {last.NetHpDelta:+0;-0;0}, pre-heal {last.CombatOnlyHpDelta:+0;-0;0})");
-        if (last.GoldDelta != 0)
-            sb.AppendLine($"  Gold: {last.GoldDelta:+0;-0;0}g");
-        if (last.PotionsUsed.Count > 0)
-            sb.AppendLine($"  Potions Used: {string.Join(", ", last.PotionsUsed)}");
-        if (last.PotionsGained.Count > 0)
-            sb.AppendLine($"  Potions Gained: {string.Join(", ", last.PotionsGained)}");
-        if (last.DeckChanges.Count > 0)
-            sb.AppendLine($"  Deck Changes: {string.Join(", ", last.DeckChanges)}");
-        if (last.RelicCounterChanges.Count > 0)
-            sb.AppendLine($"  Relic Deltas: {string.Join(", ", last.RelicCounterChanges)}");
-        if (!string.IsNullOrEmpty(last.RemainingEnemiesSummary))
-            sb.AppendLine($"  Alive Enemies: {last.RemainingEnemiesSummary}");
-
-        AggregateStats stats = _altSeeds.GetAggregateStats();
-        sb.AppendLine();
-        sb.AppendLine($"SESSION STATS ({stats.Trials} trial(s)): {stats.Wins}W / {stats.Defeats}L / {stats.EndedEarly} Ended");
-        sb.AppendLine($"  Avg Net HP: {stats.AvgNetHpDelta:+0.0;-0.0;0.0} | Avg Turns: {stats.AvgTurns:0.0}");
-
-        if (_altSeeds.History.Count > 1)
-        {
-            sb.AppendLine();
-            sb.AppendLine("Recent Trials:");
-            for (int i = _altSeeds.History.Count - 1; i >= Math.Max(0, _altSeeds.History.Count - 8); i--)
-            {
-                SandboxRunSummary s = _altSeeds.History[i];
-                sb.AppendLine($"  #{i + 1} [{s.AltSeed}] {s.Outcome} | HP {s.NetHpDelta:+0;-0;0} | {s.TurnsTaken}t | Pot -{s.PotionsUsed.Count}");
-            }
-        }
-
-        _summaryLabel.Text = sb.ToString().TrimEnd();
+        IReadOnlyList<SandboxRunSummary> history = _altSeeds.History;
+        _emptyHintLabel.Visible = history.Count == 0;
+        _rangeStrip.UpdateHistory(history, _altSeeds.GetOutcomeRangeStats());
+        _historyTable.SetHistory(history);
     }
 
     private async void OnPracticePressed()

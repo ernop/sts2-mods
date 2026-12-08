@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using MegaCrit.Sts2.Core.Models;
+using TrainMode.Core;
 
 namespace TrainMode.Sandbox;
 
@@ -42,6 +43,18 @@ internal sealed class SandboxScenario
     public string AltSeed { get; init; } = "";
     public string CandidateLabel { get; init; } = "Current State";
     public string TargetName { get; init; } = "";
+    public bool IsWhatIf { get; init; }
+    public int OriginFloor { get; init; }
+    public string? TargetContextTag { get; init; }
     public IReadOnlyList<HypotheticalMutation> Mutations { get; init; } = System.Array.Empty<HypotheticalMutation>();
     public int? OverrideStartHp { get; init; }
+
+    public string BuildBannerText() => SandboxBannerFormatter.Format(
+        IsWhatIf,
+        TargetName,
+        TargetContextTag,
+        CandidateLabel,
+        hasMutations: Mutations.Count > 0,
+        OverrideStartHp,
+        OriginFloor);
 }
