@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
@@ -30,6 +31,11 @@ internal static class DetachedSandboxRunner
         if (SandboxSession.IsInSandbox)
             throw new InvalidOperationException("Cannot nest a sandbox session inside another sandbox session.");
 
+        RunManager? realRm = RunManager.Instance;
+        bool realShouldSave = realRm?.ShouldSave ?? false;
+        RunState? realState = realRm?.DebugOnlyGetState();
+        Player? realPlayer = realState != null ? LocalContext.GetMe(realState) : null;
+
         SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
         RunContextSwapper.SavedContext? saved = null;
         PanelContainer? sandboxBanner = null;
@@ -50,6 +56,8 @@ internal static class DetachedSandboxRunner
                 prep.SandboxState, prep.SandboxPlayer, scenario);
             prep = prep.WithPostMutationBaseline(appliedNotes);
 
+            StateSnapshot effectiveState = RunStateRecorder.BuildStateSnapshot(prep.SandboxState, prep.SandboxPlayer);
+
             AbstractRoom room = CreateSandboxRoom(prep, scenario);
             await RunManager.Instance.EnterRoom(room);
 
@@ -60,7 +68,9 @@ internal static class DetachedSandboxRunner
             if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
                 await saved.SandboxNRun.ToSignal(saved.SandboxNRun.GetTree(), SceneTree.SignalName.ProcessFrame);
 
-            return BuildSummary(scenario, prep, outcome, room);
+            SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
+            return RunStateRecorder.RecordSandboxTrial(
+                realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
         }
         finally
         {
@@ -309,89 +319,34 @@ internal static class DetachedSandboxRunner
         AbstractRoom room)
     {
         Player me = prep.SandboxPlayer;
-        int endHpFinal = me.Creature.CurrentHp;
-        int preHealHp = SandboxSession.PreHealEndHp >= 0 ? SandboxSession.PreHealEndHp : endHpFinal;
-
         int turns = me.PlayerCombatState?.TurnNumber ?? 0;
         if (turns == 0 && room is CombatRoom cr)
             turns = Math.Max(0, cr.CombatState.RoundNumber);
 
-        // Diff potions (multiset counts so duplicate potions track accurately).
-        var endPotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
-        var (potionsUsed, potionsGained) = DiffLists(prep.PreStartPotions, endPotions);
+        string? encounterId = (room as CombatRoom)?.Encounter.Id.Entry
+            ?? scenario.CanonicalEncounter?.Id.Entry
+            ?? scenario.CanonicalEvent?.Id.Entry;
 
-        // Diff deck cards.
-        var endDeckCounts = SandboxSanitizer.CountDeckEntries(me);
-        var deckChanges = new List<string>(prep.AppliedMutationNotes);
-        foreach (string key in prep.PreStartDeckCounts.Keys.Union(endDeckCounts.Keys).OrderBy(k => k, StringComparer.Ordinal))
-        {
-            int before = prep.PreStartDeckCounts.GetValueOrDefault(key);
-            int after = endDeckCounts.GetValueOrDefault(key);
-            if (after > before)
-                deckChanges.Add($"+{after - before} {key}");
-            else if (after < before)
-                deckChanges.Add($"-{before - after} {key}");
-        }
+        int sourceFloor = scenario.OriginFloor > 0 ? scenario.OriginFloor : prep.SandboxState.TotalFloor;
 
-        // Diff relic counters.
-        var endRelics = SandboxSanitizer.CaptureRelicAmounts(me);
-        var relicChanges = new List<string>();
-        foreach (string key in prep.PreStartRelicAmounts.Keys.Union(endRelics.Keys).OrderBy(k => k, StringComparer.Ordinal))
-        {
-            int before = prep.PreStartRelicAmounts.GetValueOrDefault(key);
-            int after = endRelics.GetValueOrDefault(key);
-            if (before != after)
-                relicChanges.Add($"{key}: {before} -> {after}");
-        }
-
-        string remainingEnemies = "";
-        if (outcome != SandboxOutcome.Victory && room is CombatRoom combatRoom)
-        {
-            var alive = combatRoom.CombatState.Enemies
-                .Where(e => e.IsAlive)
-                .Select(e => $"{(e.Monster?.Title.Exists() == true ? e.Monster.Title.GetFormattedText() : e.Name)} ({e.CurrentHp}/{e.MaxHp})")
-                .ToList();
-            if (alive.Count > 0)
-                remainingEnemies = string.Join(", ", alive);
-        }
-
-        return new SandboxRunSummary(
+        return CombatDiffHelper.BuildOutcomeSummary(
             scenario.AltSeed,
             scenario.CandidateLabel,
             scenario.TargetName,
+            encounterId,
             outcome,
             turns,
             prep.PreStartHp,
             prep.PreStartMaxHp,
-            preHealHp,
-            endHpFinal,
-            me.Creature.MaxHp,
-            me.Gold - prep.PreStartGold,
-            potionsUsed,
-            potionsGained,
-            deckChanges,
-            relicChanges,
-            remainingEnemies);
-    }
-
-    private static (List<string> Used, List<string> Gained) DiffLists(
-        IReadOnlyList<string> before,
-        IReadOnlyList<string> after)
-    {
-        var bCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (string x in before) bCounts[x] = bCounts.GetValueOrDefault(x) + 1;
-        var aCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (string x in after) aCounts[x] = aCounts.GetValueOrDefault(x) + 1;
-
-        var used = new List<string>();
-        var gained = new List<string>();
-        foreach (string k in bCounts.Keys.Union(aCounts.Keys).OrderBy(x => x, StringComparer.Ordinal))
-        {
-            int b = bCounts.GetValueOrDefault(k);
-            int a = aCounts.GetValueOrDefault(k);
-            for (int i = 0; i < b - a; i++) used.Add(k);
-            for (int i = 0; i < a - b; i++) gained.Add(k);
-        }
-        return (used, gained);
+            SandboxSession.PreHealEndHp,
+            prep.PreStartGold,
+            prep.PreStartPotions,
+            prep.PreStartDeckCounts,
+            prep.PreStartRelicAmounts,
+            prep.AppliedMutationNotes,
+            me,
+            (room as CombatRoom)?.CombatState,
+            isReal: false,
+            sourceFloor: sourceFloor);
     }
 }

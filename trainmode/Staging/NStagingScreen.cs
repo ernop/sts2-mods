@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
@@ -50,8 +51,12 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly AltSeedSession _altSeeds;
     private readonly Action _onEnterReal;
     private readonly Func<string, bool, System.Threading.Tasks.Task> _onRunAltSeed;
+    private readonly StateSnapshot _currentStateSnapshot;
+    private readonly string? _encounterId;
 
     private RichTextLabel _guideLabel = null!;
+    private NMatchScopeBar _scopeBar = null!;
+    private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
     private Label _emptyHintLabel = null!;
     private NOutcomeRangeStrip _rangeStrip = null!;
     private NTrialHistoryTable _historyTable = null!;
@@ -73,6 +78,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _altSeeds = altSeeds;
         _onEnterReal = onEnterReal;
         _onRunAltSeed = onRunAltSeed;
+        _currentStateSnapshot = RunStateRecorder.BuildStateSnapshot(runState, LocalContext.GetMe(runState)!);
+        _encounterId = (_room as CombatRoom)?.Encounter?.Id.Entry;
 
         Name = "TrainModeStagingScreen";
         AnchorLeft = 0f;
@@ -219,6 +226,14 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         summaryHeader.AddThemeColorOverride("font_color", new Color(0.80f, 0.86f, 0.94f));
         rightBox.AddChild(summaryHeader);
 
+        _scopeBar = new NMatchScopeBar();
+        _scopeBar.ScopeChanged += scope =>
+        {
+            _activeScope = scope;
+            RefreshSummary();
+        };
+        rightBox.AddChild(_scopeBar);
+
         _emptyHintLabel = new Label
         {
             Text = "No test runs yet on this floor.\n\n" +
@@ -249,10 +264,32 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             _replayBtn.TooltipText = $"Alt Seed: {_altSeeds.LastAltSeed}";
         }
 
-        IReadOnlyList<SandboxRunSummary> history = _altSeeds.History;
-        _emptyHintLabel.Visible = history.Count == 0;
-        _rangeStrip.UpdateHistory(history, _altSeeds.GetOutcomeRangeStats());
-        _historyTable.SetHistory(history);
+        IReadOnlyList<SandboxRunSummary> sessionHistory = _altSeeds.History;
+        var exactMatches = new List<SandboxRunSummary>();
+        var nearHpMatches = new List<SandboxRunSummary>();
+        if (!string.IsNullOrEmpty(_encounterId))
+        {
+            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(_currentStateSnapshot, _encounterId, StateMatchScope.ExactState))
+                exactMatches.Add(StateTrialStore.ToSandboxRunSummary(m));
+            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(_currentStateSnapshot, _encounterId, StateMatchScope.SameLoadoutWithinHp, maxHpDiff: 5))
+                nearHpMatches.Add(StateTrialStore.ToSandboxRunSummary(m));
+        }
+
+        List<SandboxRunSummary> exactMerged = TrialTableLogic.MergeWithMatches(sessionHistory, exactMatches);
+        List<SandboxRunSummary> nearMerged = TrialTableLogic.MergeWithMatches(sessionHistory, nearHpMatches);
+        _scopeBar.UpdateCounts(sessionHistory.Count, exactMerged.Count, nearMerged.Count);
+
+        IReadOnlyList<SandboxRunSummary> displayed = _activeScope switch
+        {
+            StateMatchScope.ExactState => exactMerged,
+            StateMatchScope.SameLoadoutWithinHp => nearMerged,
+            _ => sessionHistory,
+        };
+
+        _historyTable.SetShowSourceColumn(_activeScope != StateMatchScope.CurrentSession);
+        _emptyHintLabel.Visible = displayed.Count == 0;
+        _rangeStrip.UpdateHistory(displayed, AltSeedSession.ComputeOutcomeRangeStats(displayed));
+        _historyTable.SetHistory(displayed);
     }
 
     private async void OnPracticePressed()

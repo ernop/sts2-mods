@@ -15,6 +15,7 @@
     <Compile Include="..\deckview\Sort\DeckSortLogic.cs" Link="DeckSortLogic.cs" />
     <Compile Include="..\trainmode\Core\PublicDistributionMath.cs" Link="PublicDistributionMath.cs" />
     <Compile Include="..\trainmode\Core\AltSeedManager.cs" Link="AltSeedManager.cs" />
+    <Compile Include="..\trainmode\Core\StateTrialStore.cs" Link="StateTrialStore.cs" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -60,17 +61,39 @@ internal static class TrainModeLiveScenario
         PropertyInfo isInSandboxProp = sessionType.GetProperty("IsInSandbox", AllStatic)!;
         bool IsSandbox() => (bool)isInSandboxProp.GetValue(null)!;
 
-        // 2. Map Hover Predictor UI + Distribution check
-        await VerifyMapPredictorUiAsync(ctx, rm, state, mapScreen, trainModeAsm, baselineJson);
+        // Verify non-saving LiveVerify runs never auto-persist to user://trainmode_store
+        Type recorderType = trainModeAsm.GetType("TrainMode.Core.RunStateRecorder")
+            ?? throw new MissingMemberException("TrainMode.Core.RunStateRecorder");
+        MethodInfo shouldPersistMethod = recorderType.GetMethod("ShouldPersist", AllStatic)
+            ?? throw new MissingMemberException("RunStateRecorder.ShouldPersist");
+        MethodInfo setOverrideDirMethod = recorderType.GetMethod("SetOverrideDirectoryForTest", AllStatic)
+            ?? throw new MissingMemberException("RunStateRecorder.SetOverrideDirectoryForTest");
 
-        // 3. What-If UI Overlay + Occlusion + Strawberry RelicCmd check
-        await VerifyWhatIfUiAndRelicCmdAsync(
-            ctx, rm, state, me, mapScreen, trainModeAsm,
-            IsSandbox, baselineDeckCount, baselineMaxHp, baselineJson);
+        bool wouldPersistDefault = (bool)shouldPersistMethod.Invoke(null, new object?[] { rm, null })!;
+        ctx.Assert(!wouldPersistDefault, "RunStateRecorder.ShouldPersist should be false for non-saving LiveVerify run");
 
-        // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
-        await VerifyStagingUiFlowAsync(
-            ctx, rm, state, mapScreen, IsSandbox, baselineJson);
+        string tempStoreDir = Path.Combine(Path.GetTempPath(), $"trainmode_live_store_{Guid.NewGuid():N}");
+        setOverrideDirMethod.Invoke(null, new object?[] { tempStoreDir });
+        try
+        {
+            // 2. Map Hover Predictor UI + Distribution check
+            await VerifyMapPredictorUiAsync(ctx, rm, state, mapScreen, trainModeAsm, baselineJson);
+
+            // 3. What-If UI Overlay + Multi-Target + Occlusion + Strawberry RelicCmd check
+            await VerifyWhatIfUiAndRelicCmdAsync(
+                ctx, rm, state, me, mapScreen, trainModeAsm,
+                IsSandbox, baselineDeckCount, baselineMaxHp, baselineJson);
+
+            // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
+            await VerifyStagingUiFlowAsync(
+                ctx, rm, state, mapScreen, IsSandbox, baselineJson, recorderType, tempStoreDir);
+        }
+        finally
+        {
+            setOverrideDirMethod.Invoke(null, new object?[] { null });
+            if (Directory.Exists(tempStoreDir))
+                Directory.Delete(tempStoreDir, recursive: true);
+        }
 
         ctx.LogInfo("TrainingMode checks passed");
     }
@@ -295,22 +318,103 @@ internal static class TrainModeLiveScenario
                 if (restoredToPanel)
                 {
                     await LiveVerifyContext.AwaitFrames(panel, 2);
-                    Control? rangeStrip = LiveVerifyContext.FindControlByName(panel, "TrainModeOutcomeRangeStrip");
-                    Control? trialTable = LiveVerifyContext.FindControlByName(panel, "TrainModeTrialHistoryTable");
-                    Control? compTable = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfComparisonTable");
-                    ctx.Assert(rangeStrip != null && rangeStrip.Visible, "NWhatIfPanel missing visible TrainModeOutcomeRangeStrip");
-                    ctx.Assert(trialTable != null && trialTable.Visible, "NWhatIfPanel missing visible TrainModeTrialHistoryTable");
-                    ctx.Assert(compTable != null && compTable.Visible, "NWhatIfPanel missing visible TrainModeWhatIfComparisonTable");
+                    Control? sectionsBox = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSections");
+                    ctx.Assert(sectionsBox != null && sectionsBox.GetChildCount() == 1,
+                        $"NWhatIfPanel expected 1 target section after 1st sim, got {sectionsBox?.GetChildCount() ?? -1}");
 
-                    List<string> labels = CollectVisibleLabelTexts(compTable);
-                    labels.AddRange(CollectVisibleLabelTexts(rangeStrip));
-                    labels.AddRange(CollectVisibleLabelTexts(trialTable));
-                    ctx.Assert(labels.Any(t => string.Equals(t, "1x", StringComparison.Ordinal)),
-                        $"NWhatIfPanel comparison table missing '1x' trial count (saw: {string.Join(" | ", labels)})");
-                    if (!string.IsNullOrEmpty(whatIfAltSeed))
+                    // Simulate against a 2nd target and verify strictly separated per-target sections
+                    Button? target1Btn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfTargetBtn_1");
+                    ctx.Assert(target1Btn != null, "NWhatIfPanel missing TrainModeWhatIfTargetBtn_1");
+                    ctx.ClickButton(target1Btn, "TrainModeWhatIfTargetBtn_1");
+                    await LiveVerifyContext.AwaitFrames(panel, 2);
+
+                    Button? simBtn2 = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
+                    ctx.ClickButton(simBtn2, "TrainModeWhatIfSimFresh (Target 2)");
+
+                    bool enteredCombat2 = await ctx.WaitUntilAsync(
+                        () => isSandbox() && CombatManager.Instance.IsInProgress,
+                        12000,
+                        "What-If 2nd target sandbox combat to begin");
+
+                    string? whatIfAltSeed2 = null;
+                    if (enteredCombat2)
                     {
-                        ctx.Assert(labels.All(t => !t.Contains(whatIfAltSeed, StringComparison.Ordinal)),
-                            $"NWhatIfPanel visible table leaked raw alt seed '{whatIfAltSeed}'");
+                        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                        whatIfAltSeed2 = rm.DebugOnlyGetState()?.Rng.StringSeed;
+                        Button? endBtn2 = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+                        ctx.ClickButton(endBtn2, "TrainModeEndSandboxButton (Target 2)");
+                    }
+
+                    bool restoredToPanel2 = await ctx.WaitUntilAsync(
+                        () => !isSandbox() && GodotObject.IsInstanceValid(panel) && NOverlayStack.Instance?.Peek() == (IOverlayScreen)panel && panel.Visible,
+                        10000,
+                        "What-If 2nd target sandbox to restore back to visible NWhatIfPanel");
+
+                    if (restoredToPanel2)
+                    {
+                        await LiveVerifyContext.AwaitFrames(panel, 2);
+                        sectionsBox = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSections");
+                        ctx.Assert(sectionsBox != null && sectionsBox.GetChildCount() == 2,
+                            $"NWhatIfPanel expected 2 per-target sections, got {sectionsBox?.GetChildCount() ?? -1}");
+
+                        Control? sec0 = LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_0");
+                        Control? sec1 = LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_1");
+                        ctx.Assert(sec0 != null && sec0.Visible && sec1 != null && sec1.Visible,
+                            "NWhatIfPanel missing visible TrainModeTargetSection_0 or TrainModeTargetSection_1");
+
+                        Label? title0 = LiveVerifyContext.FindControlByName(sec0, "TrainModeTargetSectionTitle") as Label;
+                        Label? title1 = LiveVerifyContext.FindControlByName(sec1, "TrainModeTargetSectionTitle") as Label;
+                        ctx.Assert(title0 != null && title1 != null &&
+                                   !string.IsNullOrWhiteSpace(title0.Text) &&
+                                   !string.IsNullOrWhiteSpace(title1.Text) &&
+                                   !string.Equals(title0.Text, title1.Text, StringComparison.Ordinal),
+                            $"NWhatIfPanel target sections should have distinct titles ('{title0?.Text}' vs '{title1?.Text}')");
+
+                        foreach ((int secIdx, Control? sec) in new[] { (0, sec0), (1, sec1) })
+                        {
+                            Control? compTable = LiveVerifyContext.FindControlByName(sec, "TrainModeWhatIfComparisonTable");
+                            Control? rangeStrip = LiveVerifyContext.FindControlByName(sec, "TrainModeOutcomeRangeStrip");
+                            Control? trialTable = LiveVerifyContext.FindControlByName(sec, "TrainModeTrialHistoryTable");
+                            ctx.Assert(compTable != null && compTable.Visible, $"Section {secIdx} missing TrainModeWhatIfComparisonTable");
+                            ctx.Assert(rangeStrip != null && rangeStrip.Visible, $"Section {secIdx} missing TrainModeOutcomeRangeStrip");
+                            ctx.Assert(trialTable != null && trialTable.Visible, $"Section {secIdx} missing TrainModeTrialHistoryTable");
+
+                            Node? secRows = LiveVerifyContext.FindControlByName(trialTable, "TrialRows");
+                            ctx.Assert(secRows != null && secRows.GetChildCount() == 1,
+                                $"Section {secIdx} expected exactly 1 isolated row (no cross-target mixing), got {secRows?.GetChildCount() ?? -1}");
+
+                            List<string> labels = CollectVisibleLabelTexts(compTable);
+                            labels.AddRange(CollectVisibleLabelTexts(rangeStrip));
+                            labels.AddRange(CollectVisibleLabelTexts(trialTable));
+                            ctx.Assert(labels.Any(t => string.Equals(t, "1x", StringComparison.Ordinal)),
+                                $"Section {secIdx} comparison table missing '1x' trial count (saw: {string.Join(" | ", labels)})");
+                            foreach (string? forbidden in new[] { whatIfAltSeed, whatIfAltSeed2 })
+                            {
+                                if (!string.IsNullOrEmpty(forbidden))
+                                {
+                                    ctx.Assert(labels.All(t => !t.Contains(forbidden, StringComparison.Ordinal)),
+                                        $"Section {secIdx} leaked raw alt seed '{forbidden}'");
+                                }
+                            }
+                        }
+
+                        Control? scopeBar = LiveVerifyContext.FindControlByName(panel, "TrainModeMatchScopeBar");
+                        ctx.Assert(scopeBar != null && scopeBar.Visible, "NWhatIfPanel missing visible TrainModeMatchScopeBar");
+                        Button? exactBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeScopeExact");
+                        ctx.ClickButton(exactBtn, "TrainModeScopeExact (WhatIf)");
+                        await LiveVerifyContext.AwaitFrames(panel, 2);
+
+                        sectionsBox = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSections");
+                        ctx.Assert(sectionsBox != null && sectionsBox.GetChildCount() == 2,
+                            $"Exact scope should keep 2 per-target sections, got {sectionsBox?.GetChildCount() ?? -1}");
+                        Control? sec0Scoped = LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_0");
+                        Control? tbl0Scoped = LiveVerifyContext.FindControlByName(sec0Scoped, "TrainModeTrialHistoryTable");
+                        List<string> scopedTexts = CollectVisibleHeaderAndLabelTexts(tbl0Scoped);
+                        ctx.Assert(scopedTexts.Any(t => t.StartsWith("Src", StringComparison.Ordinal)) &&
+                                   scopedTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
+                            $"WhatIf Exact scope should display 'Src' header and 'Sim' badge (saw: {string.Join(" | ", scopedTexts)})");
+
+                        ctx.SaveDebugScreenshot(panel, "whatif_multi_target");
                     }
 
                     Button? closeBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfClose");
@@ -384,7 +488,9 @@ internal static class TrainModeLiveScenario
         RunState state,
         NMapScreen mapScreen,
         Func<bool> isSandbox,
-        string baselineJson)
+        string baselineJson,
+        Type recorderType,
+        string tempStoreDir)
     {
         ctx.LogInfo("TrainingMode 4/4: Real Staging IOverlayScreen -> Practice Fight -> End Test -> Enter Real");
         EncounterModel firstWeak = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance;
@@ -462,6 +568,9 @@ internal static class TrainModeLiveScenario
             ctx.Assert(!mutWeak.HaveMonstersBeenGenerated, "Monsters generated during alt-seed staging practice!");
             ctx.AssertGameStateUnchanged(rm, baselineJson, "Staging returned after alt-seed practice");
 
+            Control? scopeBar = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeMatchScopeBar");
+            ctx.Assert(scopeBar != null && scopeBar.Visible, "NStagingScreen missing visible TrainModeMatchScopeBar");
+
             Control? rangeStrip = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeOutcomeRangeStrip");
             Control? trialTable = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeTrialHistoryTable");
             ctx.Assert(rangeStrip != null && rangeStrip.Visible, "NStagingScreen missing visible TrainModeOutcomeRangeStrip after trial");
@@ -483,6 +592,34 @@ internal static class TrainModeLiveScenario
                     ctx.Assert(headerAndBtnTexts.All(t => !t.Contains(stagingAltSeed, StringComparison.Ordinal)),
                         $"Staging trial datatable leaked raw alt seed '{stagingAltSeed}'");
                 }
+
+                // Exact State scope must deduplicate TrialId with persisted store (1 row, with Src='Sim')
+                Button? exactBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeScopeExact");
+                ctx.ClickButton(exactBtn, "TrainModeScopeExact (Staging)");
+                await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
+                Node? exactRows = LiveVerifyContext.FindControlByName(trialTable, "TrialRows");
+                ctx.Assert(exactRows != null && exactRows.GetChildCount() == 1,
+                    $"Staging Exact scope TrialId dedup expected 1 row, got {exactRows?.GetChildCount() ?? -1}");
+                List<string> exactTexts = CollectVisibleHeaderAndLabelTexts(trialTable);
+                ctx.Assert(exactTexts.Any(t => t.StartsWith("Src", StringComparison.Ordinal)) &&
+                           exactTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
+                    $"Staging Exact scope should display 'Src' header and 'Sim' badge (saw: {string.Join(" | ", exactTexts)})");
+                Button? sessionBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeScopeSession");
+                ctx.ClickButton(sessionBtn, "TrainModeScopeSession (Staging)");
+                await LiveVerifyContext.AwaitFrames(stagingScreen, 1);
+            }
+
+            string trialsJsonlPath = Path.Combine(tempStoreDir, "trials.jsonl");
+            ctx.Assert(File.Exists(trialsJsonlPath), $"Expected persisted trials.jsonl at '{trialsJsonlPath}'");
+            if (File.Exists(trialsJsonlPath))
+            {
+                string trialsContent = File.ReadAllText(trialsJsonlPath);
+                ctx.Assert(trialsContent.Contains("StagingPractice", StringComparison.Ordinal),
+                    "trials.jsonl missing StagingPractice record");
+                ctx.Assert(trialsContent.Contains("\"isReal\":false", StringComparison.Ordinal),
+                    "trials.jsonl missing isReal:false provenance flag");
+                ctx.Assert(trialsContent.Contains("WhatIfSim", StringComparison.Ordinal),
+                    "trials.jsonl missing WhatIfSim record");
             }
             ctx.SaveDebugScreenshot(stagingScreen, "staging_after_trial");
 
@@ -496,7 +633,13 @@ internal static class TrainModeLiveScenario
         {
             await enterTask;
             ctx.Assert(mutWeak.HaveMonstersBeenGenerated, "Monsters were not generated after clicking Enter Real");
-            ctx.LogInfo("4/4: Enter Real completed & monsters generated");
+            string statesJsonlPath = Path.Combine(tempStoreDir, "states.jsonl");
+            ctx.Assert(File.Exists(statesJsonlPath) && File.ReadAllLines(statesJsonlPath).Any(l => !string.IsNullOrWhiteSpace(l)),
+                $"Expected non-empty states.jsonl after CombatSetUp at '{statesJsonlPath}'");
+            object storeObj = recorderType.GetProperty("Store", AllStatic)!.GetValue(null)!;
+            int stateCount = (int)storeObj.GetType().GetProperty("StateCount")!.GetValue(storeObj)!;
+            ctx.Assert(stateCount >= 1, $"Expected RunStateRecorder.Store.StateCount >= 1 after Enter Real, got {stateCount}");
+            ctx.LogInfo("4/4: Enter Real completed, monsters generated, and CombatSetUp state recorded");
         }
     }
 

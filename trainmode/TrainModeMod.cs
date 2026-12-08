@@ -26,6 +26,7 @@ public static class TrainModeMod
             return;
 
         WhatIf.WhatIfHost.Initialize();
+        Core.RunStateRecorder.Initialize();
 
         string? gameVersion = ReleaseInfoManager.Instance.ReleaseInfo?.Version;
         string versionNote = gameVersion == TestedGameVersion

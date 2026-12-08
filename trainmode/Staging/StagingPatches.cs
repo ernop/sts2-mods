@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using TrainMode.Core;
 
 namespace TrainMode.Staging;
 
@@ -11,6 +12,7 @@ internal static class RunManager_EnterRoomInternal_StagingPatch
     private static bool Prefix(RunManager __instance, AbstractRoom room, bool isRestoringRoomStackBase, ref Task __result)
     {
         if (!ModRuntime.Enabled) return true;
+        RunStateRecorder.EnsureSubscribed();
         if (StagingController.ConsumeApprovedRealRoom(room))
             return true;
         if (!StagingController.ShouldStage(__instance, room, isRestoringRoomStackBase))

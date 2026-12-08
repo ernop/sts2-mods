@@ -18,6 +18,7 @@ internal enum SandboxOutcome
 internal enum TrialSortColumn
 {
     TrialNumber,
+    Source,
     Result,
     HpLost,
     EndHp,
@@ -44,7 +45,14 @@ internal sealed record SandboxRunSummary(
     IReadOnlyList<string> PotionsGained,
     IReadOnlyList<string> DeckChanges,
     IReadOnlyList<string> RelicCounterChanges,
-    string RemainingEnemiesSummary)
+    string RemainingEnemiesSummary,
+    bool IsReal = false,
+    bool IsCrossRun = false,
+    int SourceFloor = 0,
+    int HpDiffFromCurrent = 0,
+    string? RecordedAtUtc = null,
+    string? EncounterId = null,
+    string? TrialId = null)
 {
     public int NetHpDelta => EndHpFinal - StartHp;
     public int CombatOnlyHpDelta => EndHpBeforePostCombatHeals - StartHp;
@@ -150,9 +158,11 @@ internal sealed class AltSeedSession
         return new AggregateStats(items.Count, wins, defeats, early, avgHp, avgTurns);
     }
 
-    public OutcomeRangeStats GetOutcomeRangeStats(string? candidateLabel = null, string? targetName = null)
+    public OutcomeRangeStats GetOutcomeRangeStats(string? candidateLabel = null, string? targetName = null) =>
+        ComputeOutcomeRangeStats(FilterHistory(candidateLabel, targetName));
+
+    public static OutcomeRangeStats ComputeOutcomeRangeStats(IReadOnlyList<SandboxRunSummary> items)
     {
-        List<SandboxRunSummary> items = FilterHistory(candidateLabel, targetName);
         if (items.Count == 0)
         {
             return new OutcomeRangeStats(0, 0, 0, 0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0, 0.0, 0, 0);
@@ -229,6 +239,7 @@ internal static class TrialTableLogic
     public static bool DefaultDescending(TrialSortColumn col) => col switch
     {
         TrialSortColumn.TrialNumber => true,
+        TrialSortColumn.Source => false,
         TrialSortColumn.HpLost => true,
         TrialSortColumn.Turns => true,
         TrialSortColumn.Potions => true,
@@ -260,6 +271,7 @@ internal static class TrialTableLogic
     private static int ComparePrimary(IndexedTrial a, IndexedTrial b, TrialSortColumn column) => column switch
     {
         TrialSortColumn.TrialNumber => a.TrialNumber.CompareTo(b.TrialNumber),
+        TrialSortColumn.Source => (a.Summary.IsReal ? 0 : 1).CompareTo(b.Summary.IsReal ? 0 : 1),
         TrialSortColumn.Result => OutcomeRank(a.Summary.Outcome).CompareTo(OutcomeRank(b.Summary.Outcome)),
         TrialSortColumn.HpLost => (-a.Summary.NetHpDelta).CompareTo(-b.Summary.NetHpDelta),
         TrialSortColumn.EndHp => a.Summary.EndHpFinal.CompareTo(b.Summary.EndHpFinal),
@@ -284,6 +296,9 @@ internal static class TrialTableLogic
         if (cmp != 0) return cmp;
         return a.PotionsGained.Count.CompareTo(b.PotionsGained.Count);
     }
+
+    public static string FormatSourceBadge(SandboxRunSummary s) =>
+        s.IsReal ? "Real" : "Sim";
 
     public static string FormatOutcome(SandboxOutcome outcome) => outcome switch
     {
@@ -338,8 +353,13 @@ internal static class TrialTableLogic
     public static string BuildRowTooltip(int trialNumber, SandboxRunSummary s)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"Trial #{trialNumber} — {FormatOutcome(s.Outcome)} | Seed: {s.AltSeed}");
+        string originLabel = s.IsReal ? "Real Play" : "Alt-Seed Sim";
+        sb.AppendLine($"Trial #{trialNumber} — {FormatOutcome(s.Outcome)} ({originLabel}) | Seed: {s.AltSeed}");
         sb.AppendLine($"Scenario: {s.CandidateLabel} vs {s.TargetName}");
+        if (s.IsCrossRun || s.SourceFloor > 0 || !string.IsNullOrEmpty(s.RecordedAtUtc))
+            sb.AppendLine($"Provenance: {(s.IsCrossRun ? "Cross-Run" : "Current Session")} | Floor {s.SourceFloor}{(!string.IsNullOrEmpty(s.RecordedAtUtc) ? $" | {s.RecordedAtUtc}" : "")}");
+        if (s.HpDiffFromCurrent != 0)
+            sb.AppendLine($"Start HP diff vs current: {(s.HpDiffFromCurrent > 0 ? $"+{s.HpDiffFromCurrent}" : $"{s.HpDiffFromCurrent}")} HP");
         sb.AppendLine($"HP: {s.StartHp} -> {s.EndHpFinal}/{s.EndMaxHp} (net {FormatHpDelta(s)}, pre-heal {s.EndHpBeforePostCombatHeals}/{s.EndMaxHp}) | Turns: {s.TurnsTaken}");
         if (s.PotionsUsed.Count > 0)
             sb.AppendLine($"Potions Used: {string.Join(", ", s.PotionsUsed)}");
@@ -354,6 +374,47 @@ internal static class TrialTableLogic
         if (!string.IsNullOrEmpty(s.RemainingEnemiesSummary))
             sb.AppendLine($"Alive Enemies: {s.RemainingEnemiesSummary}");
         return sb.ToString().TrimEnd();
+    }
+
+    public static List<SandboxRunSummary> MergeWithMatches(
+        IReadOnlyList<SandboxRunSummary> sessionTrials,
+        IReadOnlyList<SandboxRunSummary> matchedTrials)
+    {
+        var merged = new List<SandboxRunSummary>(sessionTrials.Count + matchedTrials.Count);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SandboxRunSummary s in sessionTrials)
+        {
+            merged.Add(s);
+            if (!string.IsNullOrEmpty(s.TrialId))
+                seenIds.Add(s.TrialId);
+        }
+        foreach (SandboxRunSummary m in matchedTrials)
+        {
+            if (!string.IsNullOrEmpty(m.TrialId) && !seenIds.Add(m.TrialId))
+                continue;
+            merged.Add(m);
+        }
+        return merged;
+    }
+
+    public static List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> GroupByTarget(
+        IReadOnlyList<SandboxRunSummary> trials)
+    {
+        var result = new List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)>();
+        var indexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (SandboxRunSummary s in trials)
+        {
+            string key = !string.IsNullOrEmpty(s.EncounterId) ? s.EncounterId : s.TargetName;
+            string name = !string.IsNullOrEmpty(s.TargetName) ? s.TargetName : key;
+            if (!indexByKey.TryGetValue(key, out int idx))
+            {
+                idx = result.Count;
+                indexByKey[key] = idx;
+                result.Add((key, name, new List<SandboxRunSummary>()));
+            }
+            result[idx].Trials.Add(s);
+        }
+        return result;
     }
 
     private static string ShortenPotionName(string rawId, int maxLen)

@@ -466,6 +466,210 @@ internal sealed partial class HpDeltaCell : Control
 }
 
 /// <summary>
+/// Compact cross-run match scope toggle strip: Session (current overlay) vs Exact State
+/// vs Loadout within ±5 HP (ignoring potions slot/gold/floor/order).
+/// </summary>
+internal sealed partial class NMatchScopeBar : HBoxContainer
+{
+    private readonly Button _sessionBtn;
+    private readonly Button _exactBtn;
+    private readonly Button _nearHpBtn;
+
+    internal StateMatchScope ActiveScope { get; private set; } = StateMatchScope.CurrentSession;
+    internal event Action<StateMatchScope>? ScopeChanged;
+
+    internal NMatchScopeBar()
+    {
+        Name = "TrainModeMatchScopeBar";
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        AddThemeConstantOverride("separation", 6);
+
+        _sessionBtn = BuildScopeButton("TrainModeScopeSession", "Session (0)", StateMatchScope.CurrentSession,
+            "Show only trials run in this current window.");
+        _exactBtn = BuildScopeButton("TrainModeScopeExact", "Exact (0)", StateMatchScope.ExactState,
+            "Include real and simulated trials from prior runs matching this exact combat state (version, character, asc, HP/MaxHP, deck, relics, potions).");
+        _nearHpBtn = BuildScopeButton("TrainModeScopeNearHp", "±5 HP (0)", StateMatchScope.SameLoadoutWithinHp,
+            "Include cross-run trials with identical deck, relics, potions, MaxHP, version, and character within ±5 starting HP.");
+
+        AddChild(_sessionBtn);
+        AddChild(_exactBtn);
+        AddChild(_nearHpBtn);
+        RefreshStyles();
+    }
+
+    internal void SetActiveScope(StateMatchScope scope, bool emitEvent = false)
+    {
+        if (ActiveScope == scope)
+        {
+            RefreshStyles();
+            return;
+        }
+        ActiveScope = scope;
+        RefreshStyles();
+        if (emitEvent)
+            ScopeChanged?.Invoke(scope);
+    }
+
+    internal void UpdateCounts(int sessionCount, int exactCount, int nearHpCount)
+    {
+        _sessionBtn.Text = $"Session ({sessionCount.ToString(CultureInfo.InvariantCulture)})";
+        _exactBtn.Text = $"Exact ({exactCount.ToString(CultureInfo.InvariantCulture)})";
+        _nearHpBtn.Text = $"±5 HP ({nearHpCount.ToString(CultureInfo.InvariantCulture)})";
+    }
+
+    private Button BuildScopeButton(string name, string label, StateMatchScope scope, string tip)
+    {
+        var btn = new Button
+        {
+            Name = name,
+            Text = label,
+            ToggleMode = true,
+            FocusMode = FocusModeEnum.None,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0f, 26f),
+            TooltipText = tip,
+        };
+        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+        {
+            if (ActiveScope != scope)
+            {
+                ActiveScope = scope;
+                RefreshStyles();
+                ScopeChanged?.Invoke(scope);
+            }
+            else
+            {
+                btn.ButtonPressed = true;
+            }
+        }));
+        return btn;
+    }
+
+    private void RefreshStyles()
+    {
+        ApplyButtonVisual(_sessionBtn, ActiveScope == StateMatchScope.CurrentSession);
+        ApplyButtonVisual(_exactBtn, ActiveScope == StateMatchScope.ExactState);
+        ApplyButtonVisual(_nearHpBtn, ActiveScope == StateMatchScope.SameLoadoutWithinHp);
+    }
+
+    private static void ApplyButtonVisual(Button btn, bool active)
+    {
+        btn.ButtonPressed = active;
+        Color bg = active ? new Color("262112") : TrainModeStyle.RowEvenBg;
+        Color hoverBg = active ? new Color("312B18") : TrainModeStyle.RowHoverBg;
+        Color border = active ? TrainModeStyle.Gold : TrainModeStyle.CardBorder;
+        Color text = active ? TrainModeStyle.Gold : TrainModeStyle.LightSlate;
+
+        btn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(bg, border, 1, 4, 8, 2));
+        btn.AddThemeStyleboxOverride("hover", TrainModeStyle.MakeFlatBox(hoverBg, border, 1, 4, 8, 2));
+        btn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(bg, border, 1, 4, 8, 2));
+        btn.AddThemeStyleboxOverride("focus", TrainModeStyle.MakeFlatBox(bg, border, 1, 4, 8, 2));
+        TrainModeStyle.ApplyButtonTextStyle(btn, 12, text, TrainModeStyle.Cream);
+    }
+}
+
+/// <summary>
+/// Compact per-target summary table comparing candidate choices side-by-side (`1x`, `W/L`, Avg, Range, Turns).
+/// </summary>
+internal sealed partial class NComparisonSummaryTable : PanelContainer
+{
+    private readonly VBoxContainer _rowsBox;
+
+    internal NComparisonSummaryTable()
+    {
+        Name = "TrainModeWhatIfComparisonTable";
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        Visible = false;
+        AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
+            TrainModeStyle.CardBg, TrainModeStyle.CardBorder, borderWidth: 1, radius: 6, padH: 6, padV: 5));
+
+        var vbox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        vbox.AddThemeConstantOverride("separation", 3);
+        AddChild(vbox);
+
+        var headerPad = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        headerPad.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
+            TrainModeStyle.HeaderBg, TrainModeStyle.CardBorder, borderWidth: 0, radius: 3, padH: 4, padV: 2));
+        vbox.AddChild(headerPad);
+
+        var header = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        header.AddThemeConstantOverride("separation", 6);
+        header.AddChild(TrainModeStyle.MakeCellLabel("Choice", 110f, true, HorizontalAlignment.Left, TrainModeStyle.MutedGray, 12));
+        header.AddChild(TrainModeStyle.MakeCellLabel("N", 30f, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, 12));
+        header.AddChild(TrainModeStyle.MakeCellLabel("W/L", 44f, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, 12));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Avg", 48f, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, 12));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Range", 72f, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, 12));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Turns", 42f, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, 12));
+        headerPad.AddChild(header);
+
+        _rowsBox = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _rowsBox.AddThemeConstantOverride("separation", 2);
+        vbox.AddChild(_rowsBox);
+    }
+
+    internal void UpdateGroups(IReadOnlyList<SandboxRunSummary> trials)
+    {
+        foreach (Node ch in _rowsBox.GetChildren())
+        {
+            _rowsBox.RemoveChild(ch);
+            ch.QueueFree();
+        }
+
+        if (trials.Count == 0)
+        {
+            Visible = false;
+            return;
+        }
+
+        Visible = true;
+        var groups = trials.GroupBy(h => h.CandidateLabel, StringComparer.Ordinal).ToList();
+        for (int i = 0; i < groups.Count; i++)
+        {
+            var g = groups[i];
+            List<SandboxRunSummary> items = g.ToList();
+            OutcomeRangeStats st = AltSeedSession.ComputeOutcomeRangeStats(items);
+
+            var rowPanel = new PanelContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                CustomMinimumSize = new Vector2(0f, 24f),
+                MouseFilter = MouseFilterEnum.Stop,
+                TooltipText = $"{g.Key}: {st.Trials} trial(s), HP lost {st.MinHpLost}–{st.MaxHpLost} (med {TrainModeStyle.FormatCompactNumber(st.MedianHpLost)}, avg {st.AvgHpLost.ToString("0.0", CultureInfo.InvariantCulture)})",
+            };
+            rowPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
+                (i & 1) == 1 ? TrainModeStyle.RowOddBg : TrainModeStyle.RowEvenBg,
+                Colors.Transparent,
+                borderWidth: 0,
+                radius: 3,
+                padH: 4,
+                padV: 2));
+
+            var hbox = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+            hbox.AddThemeConstantOverride("separation", 6);
+            rowPanel.AddChild(hbox);
+
+            string avgStr = TrainModeStyle.FormatCompactNumber(st.AvgNetHpDelta);
+            if (st.AvgNetHpDelta > 0.05) avgStr = "+" + avgStr;
+            string rangeStr = st.BestNetHpDelta == st.WorstNetHpDelta
+                ? TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)
+                : $"{TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)}..{TrainModeStyle.FormatSignedInt(st.WorstNetHpDelta)}";
+
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(g.Key, 110f, true, HorizontalAlignment.Left, TrainModeStyle.Cream, 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Trials}x", 30f, false, HorizontalAlignment.Right, TrainModeStyle.Gold, 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Wins}/{st.Defeats}", 44f, false, HorizontalAlignment.Right, st.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen, 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(avgStr, 48f, false, HorizontalAlignment.Right, TrainModeStyle.SeverityColorForDamageValue(st.AvgHpLost), 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(rangeStr, 72f, false, HorizontalAlignment.Right, TrainModeStyle.LightSlate, 12));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(st.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture), 42f, false, HorizontalAlignment.Right, TrainModeStyle.LightSlate, 12));
+            _rowsBox.AddChild(rowPanel);
+        }
+    }
+}
+
+/// <summary>
 /// Sortable, vertically aligned datatable for reviewing past practice and What-If test fights.
 /// </summary>
 internal sealed partial class NTrialHistoryTable : VBoxContainer
@@ -478,44 +682,32 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         HorizontalAlignment Align);
 
     private readonly bool _showCandidateColumn;
-    private readonly ColumnSpec[] _columns;
     private readonly Dictionary<TrialSortColumn, Button> _headerButtons = new();
+    private readonly HBoxContainer _headerRow;
     private readonly VBoxContainer _rowsBox;
 
+    private bool _showSourceColumn;
+    private ColumnSpec[] _columns = Array.Empty<ColumnSpec>();
     private IReadOnlyList<SandboxRunSummary> _history = Array.Empty<SandboxRunSummary>();
     private TrialSortColumn _sortColumn = TrialSortColumn.TrialNumber;
     private bool _sortDescending = true;
 
-    internal NTrialHistoryTable(bool showCandidateColumn, string name = "TrainModeTrialHistoryTable")
+    internal event Action<TrialSortColumn, bool>? SortChanged;
+    internal (TrialSortColumn Col, bool Desc) SortState => (_sortColumn, _sortDescending);
+
+    internal NTrialHistoryTable(
+        bool showCandidateColumn,
+        bool showSourceColumn = false,
+        bool embedWithoutInnerScroll = false,
+        string name = "TrainModeTrialHistoryTable")
     {
         _showCandidateColumn = showCandidateColumn;
+        _showSourceColumn = showSourceColumn;
         Name = name;
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        SizeFlagsVertical = SizeFlags.ExpandFill;
+        SizeFlagsVertical = embedWithoutInnerScroll ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         Visible = false;
         AddThemeConstantOverride("separation", 4);
-
-        _columns = showCandidateColumn
-            ? new ColumnSpec[]
-            {
-                new(TrialSortColumn.TrialNumber, "#", 36f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Candidate, "Choice", 110f, true, HorizontalAlignment.Left),
-                new(TrialSortColumn.Result, "Result", 64f, false, HorizontalAlignment.Left),
-                new(TrialSortColumn.HpLost, "HP Lost", 98f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.EndHp, "End HP", 66f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Turns, "Turns", 54f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Potions, "Potions", 78f, false, HorizontalAlignment.Left),
-            }
-            : new ColumnSpec[]
-            {
-                new(TrialSortColumn.TrialNumber, "#", 36f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Result, "Result", 68f, false, HorizontalAlignment.Left),
-                new(TrialSortColumn.HpLost, "HP Lost", 112f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.EndHp, "End HP", 70f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Turns, "Turns", 58f, false, HorizontalAlignment.Right),
-                new(TrialSortColumn.Potions, "Potions", 88f, false, HorizontalAlignment.Left),
-                new(null, "Changes", 90f, true, HorizontalAlignment.Left),
-            };
 
         var headerPanel = new PanelContainer
         {
@@ -524,10 +716,75 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         headerPanel.AddThemeStyleboxOverride("panel", MakeHeaderStyle());
         AddChild(headerPanel);
 
-        var headerRow = new HBoxContainer();
-        headerRow.AddThemeConstantOverride("separation", 6);
-        headerPanel.AddChild(headerRow);
+        _headerRow = new HBoxContainer();
+        _headerRow.AddThemeConstantOverride("separation", 6);
+        headerPanel.AddChild(_headerRow);
 
+        _rowsBox = new VBoxContainer
+        {
+            Name = "TrialRows",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _rowsBox.AddThemeConstantOverride("separation", 2);
+
+        if (embedWithoutInnerScroll)
+        {
+            AddChild(_rowsBox);
+        }
+        else
+        {
+            var scroll = new ScrollContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill,
+                HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            };
+            AddChild(scroll);
+            scroll.AddChild(_rowsBox);
+        }
+
+        RebuildHeaders();
+    }
+
+    internal void SetShowSourceColumn(bool showSourceColumn)
+    {
+        if (_showSourceColumn == showSourceColumn)
+            return;
+        _showSourceColumn = showSourceColumn;
+        if (!_showSourceColumn && _sortColumn == TrialSortColumn.Source)
+        {
+            _sortColumn = TrialSortColumn.TrialNumber;
+            _sortDescending = true;
+        }
+        RebuildHeaders();
+        RenderRows();
+    }
+
+    internal void SetSort(TrialSortColumn col, bool descending)
+    {
+        _sortColumn = col;
+        _sortDescending = descending;
+        RefreshHeaderVisuals();
+        RenderRows();
+    }
+
+    internal void SetHistory(IReadOnlyList<SandboxRunSummary> history)
+    {
+        _history = history;
+        Visible = history.Count > 0;
+        RenderRows();
+    }
+
+    private void RebuildHeaders()
+    {
+        foreach (Node ch in _headerRow.GetChildren())
+        {
+            _headerRow.RemoveChild(ch);
+            ch.QueueFree();
+        }
+        _headerButtons.Clear();
+
+        _columns = BuildColumnSpecs(_showCandidateColumn, _showSourceColumn);
         foreach (ColumnSpec col in _columns)
         {
             if (col.SortCol is { } sortCol)
@@ -544,40 +801,46 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
                 };
                 StyleHeaderButton(btn);
                 btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => OnHeaderClicked(sortCol)));
-                headerRow.AddChild(btn);
+                _headerRow.AddChild(btn);
                 _headerButtons[sortCol] = btn;
             }
             else
             {
                 Label staticHdr = TrainModeStyle.MakeCellLabel(col.Title, col.Width, col.Expand, col.Align, TrainModeStyle.MutedGray, fontSize: 12);
-                headerRow.AddChild(staticHdr);
+                _headerRow.AddChild(staticHdr);
             }
         }
-
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-        };
-        AddChild(scroll);
-
-        _rowsBox = new VBoxContainer
-        {
-            Name = "TrialRows",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-        };
-        _rowsBox.AddThemeConstantOverride("separation", 2);
-        scroll.AddChild(_rowsBox);
-
         RefreshHeaderVisuals();
     }
 
-    internal void SetHistory(IReadOnlyList<SandboxRunSummary> history)
+    private static ColumnSpec[] BuildColumnSpecs(bool showCandidateColumn, bool showSourceColumn)
     {
-        _history = history;
-        Visible = history.Count > 0;
-        RenderRows();
+        var list = new List<ColumnSpec>(8)
+        {
+            new(TrialSortColumn.TrialNumber, "#", showCandidateColumn ? 34f : 36f, false, HorizontalAlignment.Right),
+        };
+        if (showSourceColumn)
+            list.Add(new(TrialSortColumn.Source, "Src", 44f, false, HorizontalAlignment.Left));
+
+        if (showCandidateColumn)
+        {
+            list.Add(new(TrialSortColumn.Candidate, "Choice", 96f, true, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.Result, "Result", 62f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.HpLost, "HP Lost", 92f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.EndHp, "End HP", 64f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Turns, "Turns", 52f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Potions, "Potions", 74f, false, HorizontalAlignment.Left));
+        }
+        else
+        {
+            list.Add(new(TrialSortColumn.Result, "Result", 68f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.HpLost, "HP Lost", 104f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.EndHp, "End HP", 68f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Turns, "Turns", 56f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Potions, "Potions", 84f, false, HorizontalAlignment.Left));
+            list.Add(new(null, "Changes", 84f, true, HorizontalAlignment.Left));
+        }
+        return list.ToArray();
     }
 
     private void OnHeaderClicked(TrialSortColumn clicked)
@@ -603,6 +866,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
 
         RefreshHeaderVisuals();
         RenderRows();
+        SortChanged?.Invoke(_sortColumn, _sortDescending);
     }
 
     private void RefreshHeaderVisuals()
@@ -679,6 +943,12 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
                     hbox.AddChild(TrainModeStyle.MakeCellLabel(
                         $"#{trialNum.ToString(CultureInfo.InvariantCulture)}",
                         col.Width, col.Expand, col.Align, TrainModeStyle.MutedGray));
+                    break;
+                case TrialSortColumn.Source:
+                    hbox.AddChild(TrainModeStyle.MakeCellLabel(
+                        TrialTableLogic.FormatSourceBadge(s),
+                        col.Width, col.Expand, col.Align,
+                        s.IsReal ? TrainModeStyle.Gold : TrainModeStyle.PotionBlue));
                     break;
                 case TrialSortColumn.Candidate:
                     hbox.AddChild(TrainModeStyle.MakeCellLabel(

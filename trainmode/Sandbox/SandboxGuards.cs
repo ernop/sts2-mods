@@ -165,8 +165,12 @@ internal static class Hook_AfterCombatEnd_SandboxGuard
 {
     private static void Prefix(CombatState combatState)
     {
-        if (ModRuntime.Enabled && SandboxSession.IsInSandbox)
+        if (!ModRuntime.Enabled)
+            return;
+        if (SandboxSession.IsInSandbox)
             SandboxSession.RecordPreHealHp(combatState);
+        else
+            RunStateRecorder.OnRealCombatPreHeal(combatState);
     }
 }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using TrainMode.Core;
 
@@ -198,6 +199,208 @@ internal static class TrainModeTests
         expect(TrialTableLogic.FormatPotionDelta(t4) == "-2 pot", "2 potions used -> '-2 pot'");
         expect(TrialTableLogic.FormatOtherChanges(t3).Contains("+15g", StringComparison.Ordinal), "gold delta in Changes");
         expect(TrialTableLogic.FormatOtherChanges(t2) == "—", "no extra changes -> em dash");
+
+        // Cross-run StateSnapshotHasher invariance & sensitivity
+        var modsA = new List<ModStamp>
+        {
+            new("trainmode", "0.1.0", AffectsGameplay: false),
+            new("balmod", "1.2.0", AffectsGameplay: true),
+        };
+        var modsB = new List<ModStamp>
+        {
+            new("flatmap", "0.9.0", AffectsGameplay: false), // non-gameplay mod ignored
+            new("balmod", "1.2.0", AffectsGameplay: true),
+        };
+        string gpHashA = StateSnapshotHasher.ComputeGameplayModsHash(modsA);
+        string gpHashB = StateSnapshotHasher.ComputeGameplayModsHash(modsB);
+        expect(gpHashA == gpHashB, "ComputeGameplayModsHash ignores non-gameplay mods");
+
+        var gvBase = new GameVersionStamp("v0.114.0", "abc123", "2026-12-01T00:00:00Z", "main", 424242, modsA.Where(m => m.AffectsGameplay).ToList(), gpHashA);
+        var gvDiffNonGp = new GameVersionStamp("v0.114.0", "abc123", "2026-12-01T00:00:00Z", "main", 424242, modsB.Where(m => m.AffectsGameplay).ToList(), gpHashB);
+
+        var cStrike1 = new CardStamp("STRIKE_IRONCLAD", 0, null, 0, new List<string>(), 0);
+        var cDefend1 = new CardStamp("DEFEND_IRONCLAD", 0, null, 0, new List<string>(), 1);
+        var cBash = new CardStamp("BASH", 0, null, 0, new List<string> { "b=1", "a=2" }, 2);
+        var relicBag = new RelicStamp("BURNING_BLOOD", new List<string> { "k=1" }, 0);
+        var relicVajra = new RelicStamp("VAJRA", new List<string>(), 3);
+
+        StateSnapshot snap1 = StateSnapshotHasher.CreateWithHashes(
+            gvBase, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicBag, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) },
+            firstSeenUtc: "2026-12-01T01:00:00Z");
+
+        // Permute deck order, FloorAddedToDeck, potion slot index, modifier order, props order, timestamp, non-gameplay mod
+        StateSnapshot snapInvariant = StateSnapshotHasher.CreateWithHashes(
+            gvDiffNonGp, "IRONCLAD", 20, "Standard", new[] { "MOD_B", "MOD_A" },
+            60, 80, 3, 0, 3,
+            new[]
+            {
+                cBash with { FloorAddedToDeck = 99, Props = new List<string> { "a=2", "b=1" } },
+                cDefend1 with { FloorAddedToDeck = 12 },
+                cStrike1 with { FloorAddedToDeck = 7 },
+            },
+            new[] { relicBag with { FloorAddedToDeck = 1 }, relicVajra with { FloorAddedToDeck = 9 } },
+            new[] { new PotionStamp("BLOCK_POTION", 1), new PotionStamp("FIRE_POTION", 0) },
+            firstSeenUtc: "2026-12-08T12:00:00Z");
+
+        expect(snap1.CombatStateHash == snapInvariant.CombatStateHash,
+            "CombatStateHash invariant to pickup order, floors, potion slots, props order, timestamp, and non-gameplay mods");
+
+        // Sensitivity checks
+        StateSnapshot snapHp55 = StateSnapshotHasher.PreviewMutatedState(snap1, overrideHp: 55);
+        StateSnapshot snapHp54 = StateSnapshotHasher.PreviewMutatedState(snap1, overrideHp: 54);
+        StateSnapshot snapUpgraded = StateSnapshotHasher.PreviewMutatedState(snap1, deckOps: new[] { (0, false) });
+        StateSnapshot snapRemoved = StateSnapshotHasher.PreviewMutatedState(snap1, deckOps: new[] { (0, true) });
+        StateSnapshot snapEnchanted = StateSnapshotHasher.CreateWithHashes(
+            gvBase, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1 with { EnchantmentId = "SHARP", EnchantmentAmount = 2 }, cDefend1, cBash },
+            new[] { relicBag, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) });
+        StateSnapshot snapRelicReordered = StateSnapshotHasher.CreateWithHashes(
+            gvBase, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicVajra, relicBag },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) });
+        StateSnapshot snapRelicProp = StateSnapshotHasher.CreateWithHashes(
+            gvBase, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicBag with { Props = new List<string> { "k=2" } }, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) });
+        var gvDiffBuild = gvBase with { MainAssemblyHash = 999999 };
+        var gvDiffGpMod = gvBase with { GameplayModsHash = "deadbeef00000001" };
+        StateSnapshot snapBuildDiff = StateSnapshotHasher.CreateWithHashes(
+            gvDiffBuild, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicBag, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) });
+        StateSnapshot snapGpModDiff = StateSnapshotHasher.CreateWithHashes(
+            gvDiffGpMod, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicBag, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0), new PotionStamp("BLOCK_POTION", 2) });
+        StateSnapshot snapPotionDiff = StateSnapshotHasher.CreateWithHashes(
+            gvBase, "IRONCLAD", 20, "Standard", new[] { "MOD_A", "MOD_B" },
+            60, 80, 3, 0, 3,
+            new[] { cStrike1, cDefend1, cBash },
+            new[] { relicBag, relicVajra },
+            new[] { new PotionStamp("FIRE_POTION", 0) });
+
+        expect(snap1.CombatStateHash != snapHp55.CombatStateHash, "HP delta changes CombatStateHash");
+        expect(snap1.LoadoutHash == snapHp55.LoadoutHash, "HP delta preserves LoadoutHash");
+        expect(snap1.LoadoutHash != snapPotionDiff.LoadoutHash, "Potion difference changes LoadoutHash");
+        expect(snap1.DeckRelicHash == snapPotionDiff.DeckRelicHash && snap1.DeckRelicHash == snapHp55.DeckRelicHash,
+            "DeckRelicHash ignores both HP and potions");
+        expect(snap1.CombatStateHash != snapUpgraded.CombatStateHash, "Upgrade changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapRemoved.CombatStateHash, "Card removal changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapEnchanted.CombatStateHash, "Enchantment changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapRelicReordered.CombatStateHash, "Relic trigger order changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapRelicProp.CombatStateHash, "Relic counter prop changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapBuildDiff.CombatStateHash, "MainAssemblyHash changes CombatStateHash");
+        expect(snap1.CombatStateHash != snapGpModDiff.CombatStateHash, "GameplayModsHash changes CombatStateHash");
+
+        // Symmetric multiset diff
+        expect(StateSnapshotHasher.ComputeDeckSymmetricDiff(snap1.Deck, snapInvariant.Deck) == 0,
+            "Permuted identical deck has symmetric diff 0");
+        expect(StateSnapshotHasher.ComputeDeckSymmetricDiff(snap1.Deck, snapUpgraded.Deck) == 2,
+            "Upgrading 1 card changes 1 old + 1 new entry (symmetric diff = 2)");
+        expect(StateSnapshotHasher.ComputeDeckSymmetricDiff(snap1.Deck, snapRemoved.Deck) == 1,
+            "Removing 1 card has symmetric diff = 1");
+
+        // StateTrialStore persistence, dedup, corrupt trailing line tolerance, exact vs ±5 HP boundary
+        string tempStoreDir = Path.Combine(Path.GetTempPath(), $"trainmode_unit_store_{Guid.NewGuid():N}");
+        try
+        {
+            static TrialRecord MakeTrial(
+                string id, string ts, bool isReal, TrialSourceKind kind, StateSnapshot st,
+                string encId, string encName, string candLabel, string seed, bool hasOutcome,
+                int hpAfter, int turns) =>
+                new(
+                    StateSnapshotHasher.CurrentSchemaVersion,
+                    id, ts, isReal, kind, st.StateId, st.StateId,
+                    new List<string>(), "run_test", "REALSEED1", "OVERGROWTH", 0, 5, 5, 100,
+                    "Combat", encId, encName, candLabel, seed, hasOutcome,
+                    hasOutcome ? SandboxOutcome.Victory : SandboxOutcome.Completed,
+                    turns, st.CurrentHp, st.MaxHp, hpAfter, hpAfter, st.MaxHp, 15,
+                    new List<string>(), new List<string>(), new List<string>(), new List<string>(), "");
+
+            var store = new StateTrialStore(tempStoreDir);
+            store.RecordState(snap1);
+            store.RecordState(snapInvariant); // identical StateId -> deduplicated
+            expect(store.StateCount == 1, $"Identical states deduplicate to 1, got {store.StateCount}");
+
+            var trReal = MakeTrial("tr_real_1", "2026-12-08T01:00:00Z", true, TrialSourceKind.RealCombat,
+                snap1, "JAW_WORM_WEAK", "Jaw Worm", "Real Play", "REALSEED1", true, 54, 4);
+            var trSimExact = MakeTrial("tr_sim_1", "2026-12-08T02:00:00Z", false, TrialSourceKind.WhatIfSim,
+                snap1, "JAW_WORM_WEAK", "Jaw Worm", "Skip", "ALTSEED1", true, 57, 3);
+            var trSimNear5 = MakeTrial("tr_sim_hp55", "2026-12-08T03:00:00Z", false, TrialSourceKind.StagingPractice,
+                snapHp55, "JAW_WORM_WEAK", "Jaw Worm", "Practice", "ALTSEED2", true, 49, 4);
+            var trSimTooFar6 = MakeTrial("tr_sim_hp54", "2026-12-08T04:00:00Z", false, TrialSourceKind.StagingPractice,
+                snapHp54, "JAW_WORM_WEAK", "Jaw Worm", "Practice", "ALTSEED3", true, 44, 5);
+            var trRoomOnly = MakeTrial("tr_room_1", "2026-12-08T00:30:00Z", true, TrialSourceKind.RealRoomEntry,
+                snap1, "JAW_WORM_WEAK", "Jaw Worm", "Real Play", "REALSEED1", false, 60, 0);
+            var trOtherBoss = MakeTrial("tr_boss_1", "2026-12-08T05:00:00Z", false, TrialSourceKind.WhatIfSim,
+                snap1, "THE_QUEEN_BOSS", "The Queen", "Skip", "ALTSEED4", true, 30, 8);
+
+            store.RecordTrial(snap1, trReal);
+            store.RecordTrial(snap1, trSimExact);
+            store.RecordTrial(snapHp55, trSimNear5);
+            store.RecordTrial(snapHp54, trSimTooFar6);
+            store.RecordTrial(snap1, trRoomOnly);
+            store.RecordTrial(snap1, trOtherBoss);
+
+            // Duplicate TrialId ignored
+            store.RecordTrial(snap1, trReal);
+            expect(store.TrialCount == 6, $"Expected 6 unique trials recorded, got {store.TrialCount}");
+
+            // Simulate crash-truncated trailing line before reloading from disk
+            File.AppendAllText(Path.Combine(tempStoreDir, "trials.jsonl"), "{\"schemaVersion\":1,\"trialId\":\"trunc\n");
+            var reloaded = new StateTrialStore(tempStoreDir);
+            expect(reloaded.LoadedSkippedLines == 1, $"Expected 1 skipped corrupt line on reload, got {reloaded.LoadedSkippedLines}");
+            expect(reloaded.TrialCount == 6 && reloaded.StateCount == 3,
+                $"Reloaded counts expected 6 trials / 3 states, got {reloaded.TrialCount} / {reloaded.StateCount}");
+
+            List<MatchedTrial> exactRes = reloaded.QueryMatchingTrials(snap1, "JAW_WORM_WEAK", StateMatchScope.ExactState);
+            expect(exactRes.Count == 2, $"ExactState should match 2 combat trials (excluding RealRoomEntry & other boss), got {exactRes.Count}");
+            expect(exactRes.Any(m => m.Trial.IsReal && m.Trial.TrialId == "tr_real_1") &&
+                   exactRes.Any(m => !m.Trial.IsReal && m.Trial.TrialId == "tr_sim_1"),
+                "ExactState preserves both Real and Sim provenance");
+
+            List<MatchedTrial> nearRes = reloaded.QueryMatchingTrials(snap1, "JAW_WORM_WEAK", StateMatchScope.SameLoadoutWithinHp, maxHpDiff: 5);
+            expect(nearRes.Count == 3, $"SameLoadoutWithinHp(+-5) should include hp=55 (-5 diff) and exclude hp=54 (-6 diff), got {nearRes.Count}");
+            MatchedTrial? near5 = nearRes.FirstOrDefault(m => m.Trial.TrialId == "tr_sim_hp55");
+            expect(near5 != null && near5.HpDiffFromQuery == -5, $"HpDiffFromQuery expected -5, got {near5?.HpDiffFromQuery}");
+
+            // MergeWithMatches deduplicates overlapping TrialIds and appends cross-run matches
+            SandboxRunSummary sessionReal = StateTrialStore.ToSandboxRunSummary(exactRes.First(m => m.Trial.TrialId == "tr_real_1"), isCurrentSession: true);
+            List<SandboxRunSummary> nearSummaries = nearRes.Select(m => StateTrialStore.ToSandboxRunSummary(m)).ToList();
+            List<SandboxRunSummary> merged = TrialTableLogic.MergeWithMatches(new[] { sessionReal }, nearSummaries);
+            expect(merged.Count == 3, $"MergeWithMatches should dedup tr_real_1 -> 3 total, got {merged.Count}");
+            expect(merged[0].TrialId == "tr_real_1" && !merged[0].IsCrossRun, "Current session entry stays non-cross-run during dedup");
+            expect(TrialTableLogic.FormatSourceBadge(merged[0]) == "Real", "IsReal=true formats as 'Real'");
+            expect(TrialTableLogic.FormatSourceBadge(merged[1]) == "Sim", "IsReal=false formats as 'Sim'");
+
+            // GroupByTarget splits unrelated encounters cleanly
+            List<MatchedTrial> bossRes = reloaded.QueryMatchingTrials(snap1, "THE_QUEEN_BOSS", StateMatchScope.ExactState);
+            List<SandboxRunSummary> mixedTargets = merged.Concat(bossRes.Select(m => StateTrialStore.ToSandboxRunSummary(m))).ToList();
+            var targetGroups = TrialTableLogic.GroupByTarget(mixedTargets);
+            expect(targetGroups.Count == 2 &&
+                   targetGroups[0].TargetKey == "JAW_WORM_WEAK" && targetGroups[0].Trials.Count == 3 &&
+                   targetGroups[1].TargetKey == "THE_QUEEN_BOSS" && targetGroups[1].Trials.Count == 1,
+                "GroupByTarget separates encounters into distinct target buckets");
+        }
+        finally
+        {
+            if (Directory.Exists(tempStoreDir))
+                Directory.Delete(tempStoreDir, recursive: true);
+        }
 
         Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
