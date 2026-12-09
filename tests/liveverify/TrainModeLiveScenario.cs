@@ -603,7 +603,7 @@ internal static class TrainModeLiveScenario
 
         object catalog = Activator.CreateInstance(shopCatalogType, new object?[]
         {
-            me.Gold, me.Potions.Count(), me.MaxPotionCount, cardItems, relicItems, potionItems, (int?)35,
+            me.Gold, me.Potions.Count(), me.MaxPotionCount, cardItems, relicItems, potionItems, (int?)35, false, null,
         })!;
 
         Type mutType = trainModeAsm.GetType("TrainMode.Sandbox.HypotheticalMutation")!;

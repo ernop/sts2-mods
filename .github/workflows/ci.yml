@@ -32,9 +32,11 @@ jobs:
           New-Item -ItemType Directory -Force flatmap/bin | Out-Null
           New-Item -ItemType Directory -Force deckview/bin | Out-Null
           New-Item -ItemType Directory -Force playfast/bin | Out-Null
+          New-Item -ItemType Directory -Force trainmode/bin | Out-Null
           [IO.File]::WriteAllBytes("flatmap/bin/flatmap.dll", [byte[]](1, 2, 3, 4))
           [IO.File]::WriteAllBytes("deckview/bin/deckview.dll", [byte[]](5, 6, 7, 8))
           [IO.File]::WriteAllBytes("playfast/bin/playfast.dll", [byte[]](9, 10, 11, 12))
+          [IO.File]::WriteAllBytes("trainmode/bin/trainmode.dll", [byte[]](13, 14, 15, 16))
           ./scripts/package.ps1 -SkipBuild
 
       - name: Inspect release archives
@@ -43,7 +45,8 @@ jobs:
           import hashlib, json, pathlib, zipfile
           for mod_id, manifest_path in (("flatmap", "flatmap/flatmap.json"),
                                         ("deckview", "deckview/deckview.json"),
-                                        ("playfast", "playfast/playfast.json")):
+                                        ("playfast", "playfast/playfast.json"),
+                                        ("trainmode", "trainmode/trainmode.json")):
               manifest = json.loads(pathlib.Path(manifest_path).read_text())
               name = f"{mod_id}-{manifest['version']}-sts2-{manifest['min_game_version']}.zip"
               path = pathlib.Path("dist") / name
