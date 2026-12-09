@@ -23,6 +23,7 @@ internal enum TrialSortColumn
     Result,
     HpLost,
     EndHp,
+    EnemyHp,
     Turns,
     Potions,
     Candidate,
@@ -283,6 +284,7 @@ internal static class TrialTableLogic
         TrialSortColumn.Potions => true,
         TrialSortColumn.Result => false,
         TrialSortColumn.EndHp => false,
+        TrialSortColumn.EnemyHp => true,
         TrialSortColumn.Candidate => false,
         _ => true,
     };
@@ -313,6 +315,7 @@ internal static class TrialTableLogic
         TrialSortColumn.Result => OutcomeRank(a.Summary).CompareTo(OutcomeRank(b.Summary)),
         TrialSortColumn.HpLost => (-a.Summary.NetHpDelta).CompareTo(-b.Summary.NetHpDelta),
         TrialSortColumn.EndHp => a.Summary.EndHpFinal.CompareTo(b.Summary.EndHpFinal),
+        TrialSortColumn.EnemyHp => ParseTotalEnemyHpLeft(a.Summary).CompareTo(ParseTotalEnemyHpLeft(b.Summary)),
         TrialSortColumn.Turns => a.Summary.TurnsTaken.CompareTo(b.Summary.TurnsTaken),
         TrialSortColumn.Potions => ComparePotions(a.Summary, b.Summary),
         TrialSortColumn.Candidate => string.Compare(a.Summary.CandidateLabel, b.Summary.CandidateLabel, StringComparison.OrdinalIgnoreCase),
@@ -397,6 +400,54 @@ internal static class TrialTableLogic
         return $"-{used.ToString(CultureInfo.InvariantCulture)}/+{gained.ToString(CultureInfo.InvariantCulture)}";
     }
 
+    public static string FormatEnemyHpLeft(SandboxRunSummary s)
+    {
+        if (s.Outcome == SandboxOutcome.Victory || string.IsNullOrWhiteSpace(s.RemainingEnemiesSummary))
+            return "—";
+        var chunks = new List<string>();
+        foreach (string raw in s.RemainingEnemiesSummary.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = raw.Trim();
+            int open = trimmed.LastIndexOf('(');
+            int close = trimmed.LastIndexOf(')');
+            if (open >= 0 && close > open + 1)
+                chunks.Add(trimmed[(open + 1)..close]);
+            else
+                chunks.Add(trimmed);
+        }
+        return chunks.Count > 0 ? string.Join(", ", chunks) : "—";
+    }
+
+    public static int ParseTotalEnemyHpLeft(SandboxRunSummary s)
+    {
+        if (s.Outcome == SandboxOutcome.Victory || string.IsNullOrWhiteSpace(s.RemainingEnemiesSummary))
+            return 0;
+        int total = 0;
+        foreach (string raw in s.RemainingEnemiesSummary.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int open = raw.LastIndexOf('(');
+            int slash = open >= 0 ? raw.IndexOf('/', open) : -1;
+            if (open >= 0 && slash > open + 1 &&
+                int.TryParse(raw[(open + 1)..slash].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int hp))
+            {
+                total += hp;
+            }
+        }
+        return total;
+    }
+
+    public static (string IntPart, string TailPart) SplitDecimalParts(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return ("", "");
+        int dot = text.IndexOf('.');
+        if (dot >= 0)
+            return (text[..dot], text[dot..]);
+        if (text.EndsWith('%'))
+            return (text[..^1], "%");
+        return (text, "");
+    }
+
     public static string FormatOtherChanges(SandboxRunSummary s)
     {
         var parts = new List<string>();
@@ -408,8 +459,6 @@ internal static class TrialTableLogic
             parts.Add(string.Join(", ", s.DeckChanges));
         if (s.RelicCounterChanges.Count > 0)
             parts.Add(string.Join(", ", s.RelicCounterChanges));
-        if (!string.IsNullOrEmpty(s.RemainingEnemiesSummary))
-            parts.Add($"Alive: {s.RemainingEnemiesSummary}");
         return parts.Count > 0 ? string.Join(" · ", parts) : "—";
     }
 

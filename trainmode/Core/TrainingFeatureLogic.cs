@@ -346,3 +346,135 @@ internal static class ShopPackageLogic
     private static string Truncate(string s, int maxLen) =>
         s.Length <= maxLen ? s : s[..(maxLen - 1)] + "…";
 }
+
+internal sealed record MonsterPatternChain(
+    IReadOnlyList<string> PrefixStateIds,
+    IReadOnlyList<string> LoopStateIds,
+    string? TerminalBranchId);
+
+internal static class MonsterPatternLogic
+{
+    public static string HumanizeStateName(string? stateId)
+    {
+        if (string.IsNullOrWhiteSpace(stateId))
+            return string.Empty;
+
+        string s = stateId.Trim();
+        if (s.Equals("randomBranchState", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("RANDOM_BRANCH", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("RANDOM_MOVE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Random";
+        }
+
+        // Split camelCase boundaries before normalizing underscores.
+        var expanded = new StringBuilder(s.Length + 8);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (i > 0 && char.IsUpper(c) && char.IsLower(s[i - 1]))
+                expanded.Append('_');
+            expanded.Append(c);
+        }
+
+        List<string> parts = expanded
+            .ToString()
+            .Split(new[] { '_', '-', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+            .ToList();
+
+        // Drop noisy suffix/infix tokens like MOVE, STATE, BRANCH when other descriptive words exist.
+        var cleaned = new List<string>(parts.Count);
+        foreach (string p in parts)
+        {
+            if ((p.Equals("MOVE", StringComparison.OrdinalIgnoreCase)
+                 || p.Equals("STATE", StringComparison.OrdinalIgnoreCase)
+                 || p.Equals("BRANCH", StringComparison.OrdinalIgnoreCase))
+                && parts.Count > 1)
+            {
+                continue;
+            }
+            cleaned.Add(p);
+        }
+        if (cleaned.Count == 0)
+            cleaned = parts;
+
+        for (int i = 0; i < cleaned.Count; i++)
+        {
+            string w = cleaned[i];
+            if (w.Length == 0 || char.IsDigit(w[0]))
+                continue;
+            cleaned[i] = w.Length == 1
+                ? w.ToUpperInvariant()
+                : char.ToUpperInvariant(w[0]) + w[1..].ToLowerInvariant();
+        }
+        return string.Join(" ", cleaned);
+    }
+
+    public static string CleanEffectText(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        string[] segments = raw.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var formatted = new List<string>(segments.Length);
+        foreach (string seg in segments)
+        {
+            string s = seg.Trim();
+            if (s.EndsWith(" -> Player", StringComparison.OrdinalIgnoreCase))
+                s = s[..^" -> Player".Length].Trim();
+            else if (s.EndsWith(" -> Self", StringComparison.OrdinalIgnoreCase))
+                s = s[..^" -> Self".Length].Trim() + " (self)";
+            else if (s.EndsWith(" (Self)", StringComparison.OrdinalIgnoreCase))
+                s = s[..^" (Self)".Length].Trim();
+
+            if (s.StartsWith("Block +", StringComparison.OrdinalIgnoreCase))
+                s = "+" + s["Block +".Length..].Trim() + " Block";
+            else if (s.StartsWith("Add ", StringComparison.OrdinalIgnoreCase))
+                s = s["Add ".Length..].Trim().Replace(" -> ", " → ", StringComparison.Ordinal);
+            else
+                s = s.Replace(" -> ", " → ", StringComparison.Ordinal);
+
+            if (!string.IsNullOrEmpty(s))
+                formatted.Add(s);
+        }
+        return string.Join(", ", formatted);
+    }
+
+    public static MonsterPatternChain AnalyzePatternChain(
+        string? initialStateId,
+        IReadOnlyList<(string StateId, string NextStateId)> moves)
+    {
+        if (string.IsNullOrEmpty(initialStateId) || moves.Count == 0)
+            return new MonsterPatternChain(Array.Empty<string>(), Array.Empty<string>(), initialStateId);
+
+        var nextByState = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach ((string sid, string nid) in moves)
+            nextByState[sid] = nid;
+
+        var visitedIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        var path = new List<string>();
+        string current = initialStateId;
+
+        while (!string.IsNullOrEmpty(current) && path.Count < 16)
+        {
+            if (visitedIndex.TryGetValue(current, out int loopStart))
+            {
+                List<string> prefix = path.Take(loopStart).ToList();
+                List<string> loop = path.Skip(loopStart).ToList();
+                return new MonsterPatternChain(prefix, loop, null);
+            }
+
+            if (!nextByState.TryGetValue(current, out string? next))
+            {
+                // Hit a random or conditional branch state
+                return new MonsterPatternChain(path, Array.Empty<string>(), current);
+            }
+
+            visitedIndex[current] = path.Count;
+            path.Add(current);
+            current = next;
+        }
+
+        return new MonsterPatternChain(path, Array.Empty<string>(), null);
+    }
+}

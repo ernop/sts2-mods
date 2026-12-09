@@ -1,13 +1,9 @@
 using System;
 using System.Collections.Generic;
 using Godot;
-using MegaCrit.Sts2.Core.Combat;
-using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Nodes.Combat;
-using MegaCrit.Sts2.Core.Random;
-using MegaCrit.Sts2.Core.Runs;
+using TrainMode.UI;
 
 namespace TrainMode.MapPredictor;
 
@@ -244,21 +240,16 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         };
         hbox.AddThemeConstantOverride("separation", 8);
 
-        var pctLabel = new Label
-        {
-            MouseFilter = MouseFilterEnum.Ignore,
-            Text = row.PercentLabel,
-            CustomMinimumSize = new Vector2(50f, thumbH),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        pctLabel.AddThemeFontSizeOverride("font_size", 13);
-        pctLabel.AddThemeColorOverride(
-            "font_color",
-            row.ExcludedByLastTag
-                ? new Color(0.55f, 0.60f, 0.68f)
-                : new Color(0.98f, 0.86f, 0.50f));
-        hbox.AddChild(pctLabel);
+        Color pctColor = row.ExcludedByLastTag
+            ? new Color(0.55f, 0.60f, 0.68f)
+            : new Color(0.98f, 0.86f, 0.50f);
+        hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(
+            row.PercentLabel,
+            intWidth: 28f,
+            tailWidth: 24f,
+            color: pctColor,
+            fontSize: 13,
+            height: thumbH));
 
         var portraitFrame = new Panel
         {
@@ -313,97 +304,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         // Attach row to the live SceneTree first so NCreatureVisuals._Ready() runs
         // synchronously on AddChild and populates SpineBody and Bounds before framing.
         _sectionsBox.AddChild(hbox);
-        PopulateMonsterThumbnails(portraitFrame, row.PreviewMonsters, thumbW, thumbH, row.ExcludedByLastTag);
-    }
-
-    private static void PopulateMonsterThumbnails(
-        Control frame,
-        IReadOnlyList<MonsterModel> monsters,
-        float frameW,
-        float frameH,
-        bool dimmed)
-    {
-        if (monsters.Count == 0)
-            return;
-
-        int count = Math.Min(3, monsters.Count);
-        float subW = frameW / count;
-        const float pad = 3f;
-
-        for (int i = 0; i < count; i++)
-        {
-            MonsterModel canonical = monsters[i];
-            var slot = new Control
-            {
-                MouseFilter = MouseFilterEnum.Ignore,
-                Position = new Vector2(subW * i, 0f),
-                Size = new Vector2(subW, frameH),
-            };
-            frame.AddChild(slot);
-
-            MonsterModel mutable = canonical.ToMutable();
-            mutable.Rng = Rng.Chaotic;
-            mutable.RunRng = new RunRngSet(Rng.Chaotic);
-            _ = new Creature(mutable, CombatSide.Enemy, null);
-
-            NCreatureVisuals visuals = mutable.CreateVisuals();
-            slot.AddChild(visuals);
-            if (visuals.SpineBody != null)
-            {
-                mutable.GenerateAnimator(visuals.SpineBody);
-                visuals.SetUpSkin(mutable);
-            }
-            visuals.UpdatePhobiaMode(mutable);
-
-            Vector2 bPos;
-            Vector2 bSize;
-            if (TryGetLocalBounds(visuals, out Vector2 foundPos, out Vector2 foundSize))
-            {
-                bPos = foundPos;
-                bSize = foundSize;
-            }
-            else
-            {
-                bPos = new Vector2(-80f, -160f);
-                bSize = new Vector2(160f, 160f);
-            }
-
-            float availW = Math.Max(8f, subW - pad * 2f);
-            float availH = Math.Max(8f, frameH - pad * 2f);
-            float scale = Math.Clamp(Math.Min(availW / bSize.X, availH / bSize.Y), 0.03f, 1.25f);
-            visuals.Scale = new Vector2(scale, scale);
-            Vector2 boundsCenter = bPos + bSize * 0.5f;
-            visuals.Position = new Vector2(subW * 0.5f, frameH * 0.5f) - boundsCenter * scale;
-
-            if (dimmed)
-                visuals.Modulate = new Color(0.55f, 0.58f, 0.65f, 0.72f);
-        }
-    }
-
-    private static bool TryGetLocalBounds(NCreatureVisuals visuals, out Vector2 pos, out Vector2 size)
-    {
-        Control? bounds = visuals.Bounds;
-        if (bounds == null || bounds.Size.X <= 1f || bounds.Size.Y <= 1f)
-        {
-            pos = Vector2.Zero;
-            size = Vector2.Zero;
-            return false;
-        }
-
-        Vector2 offset = bounds.Position;
-        Node? parent = bounds.GetParent();
-        while (parent != null && parent != visuals)
-        {
-            if (parent is Node2D n2)
-                offset += n2.Position;
-            else if (parent is Control ctrl)
-                offset += ctrl.Position;
-            parent = parent.GetParent();
-        }
-
-        pos = offset;
-        size = bounds.Size;
-        return true;
+        MonsterPortraitHelper.Populate(portraitFrame, row.PreviewMonsters, thumbW, thumbH, row.ExcludedByLastTag);
     }
 
     private void ClearEncounterSections()

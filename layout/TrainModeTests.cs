@@ -607,6 +607,57 @@ internal static class TrainModeTests
                 Directory.Delete(tempCancelDir, recursive: true);
         }
 
+        // MonsterPatternLogic, Enemy HP left formatting, and Decimal alignment helpers
+        expect(MonsterPatternLogic.HumanizeStateName("SHRINKER_MOVE") == "Shrinker",
+            $"HumanizeStateName SHRINKER_MOVE -> '{MonsterPatternLogic.HumanizeStateName("SHRINKER_MOVE")}'");
+        expect(MonsterPatternLogic.HumanizeStateName("JAB_MOVE_2") == "Jab 2",
+            $"HumanizeStateName JAB_MOVE_2 -> '{MonsterPatternLogic.HumanizeStateName("JAB_MOVE_2")}'");
+        expect(MonsterPatternLogic.HumanizeStateName("TENDERIZING_GOOP_MOVE") == "Tenderizing Goop",
+            $"HumanizeStateName TENDERIZING_GOOP_MOVE -> '{MonsterPatternLogic.HumanizeStateName("TENDERIZING_GOOP_MOVE")}'");
+        expect(MonsterPatternLogic.HumanizeStateName("randomBranchState") == "Random",
+            "HumanizeStateName randomBranchState -> Random");
+
+        expect(MonsterPatternLogic.CleanEffectText("Shrink -1 -> Player") == "Shrink -1",
+            $"CleanEffectText Shrink -> '{MonsterPatternLogic.CleanEffectText("Shrink -1 -> Player")}'");
+        expect(MonsterPatternLogic.CleanEffectText("Block +10 (Self); Strength 2 -> Self") == "+10 Block, Strength 2 (self)",
+            $"CleanEffectText Block/Str -> '{MonsterPatternLogic.CleanEffectText("Block +10 (Self); Strength 2 -> Self")}'");
+
+        MonsterPatternChain beetleChain = MonsterPatternLogic.AnalyzePatternChain("SHRINKER_MOVE", new[]
+        {
+            ("SHRINKER_MOVE", "CHOMP_MOVE"),
+            ("CHOMP_MOVE", "STOMP_MOVE"),
+            ("STOMP_MOVE", "CHOMP_MOVE"),
+        });
+        expect(beetleChain.PrefixStateIds.SequenceEqual(new[] { "SHRINKER_MOVE" }) &&
+               beetleChain.LoopStateIds.SequenceEqual(new[] { "CHOMP_MOVE", "STOMP_MOVE" }) &&
+               beetleChain.TerminalBranchId == null,
+            "Shrinker Beetle pattern extracts T1 prefix + Chomp->Stomp loop");
+
+        MonsterPatternChain branchChain = MonsterPatternLogic.AnalyzePatternChain("INIT_MOVE", new[]
+        {
+            ("INIT_MOVE", "RANDOM_BRANCH"),
+        });
+        expect(branchChain.PrefixStateIds.SequenceEqual(new[] { "INIT_MOVE" }) &&
+               branchChain.LoopStateIds.Count == 0 &&
+               branchChain.TerminalBranchId == "RANDOM_BRANCH",
+            "Branching pattern detects terminal branch state");
+
+        var tLostWithEnemy = MkTrial("ALT_LOSS", "Current State", SandboxOutcome.Defeat, 60, 0, 5) with
+        {
+            RemainingEnemiesSummary = "Shrinker Beetle (14/42)",
+        };
+        expect(TrialTableLogic.FormatEnemyHpLeft(tClean) == "—", "Victory shows em dash for Enemy HP");
+        expect(TrialTableLogic.FormatEnemyHpLeft(tLostWithEnemy) == "14/42",
+            $"Loss shows remaining enemy HP 14/42, got '{TrialTableLogic.FormatEnemyHpLeft(tLostWithEnemy)}'");
+        expect(TrialTableLogic.ParseTotalEnemyHpLeft(tLostWithEnemy) == 14, "ParseTotalEnemyHpLeft parses 14");
+        expect(!TrialTableLogic.FormatOtherChanges(tLostWithEnemy).Contains("Alive:", StringComparison.Ordinal),
+            "Changes column no longer duplicates Alive enemies");
+
+        expect(TrialTableLogic.SplitDecimalParts("9.5%") == ("9", ".5%"), "9.5% splits cleanly on decimal");
+        expect(TrialTableLogic.SplitDecimalParts("8%") == ("8", "%"), "8% aligns ones-digit with 9.5%");
+        expect(TrialTableLogic.SplitDecimalParts("100%") == ("100", "%"), "100% splits cleanly");
+        expect(TrialTableLogic.SplitDecimalParts("-12.4") == ("-12", ".4"), "-12.4 splits cleanly");
+
         Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
 }

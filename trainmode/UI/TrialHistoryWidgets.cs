@@ -183,6 +183,49 @@ internal static class TrainModeStyle
         return lbl;
     }
 
+    internal static Control MakeDecimalAlignedCell(
+        string text,
+        float intWidth,
+        float tailWidth,
+        Color color,
+        int fontSize = 13,
+        float height = 22f)
+    {
+        (string intPart, string tailPart) = TrialTableLogic.SplitDecimalParts(text);
+        var box = new HBoxContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
+            CustomMinimumSize = new Vector2(intWidth + tailWidth, height),
+        };
+        box.AddThemeConstantOverride("separation", 0);
+
+        var left = new Label
+        {
+            Text = intPart,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ClipText = true,
+            CustomMinimumSize = new Vector2(intWidth, height),
+        };
+        ApplyLabelStyle(left, fontSize, color);
+        box.AddChild(left);
+
+        var right = new Label
+        {
+            Text = tailPart,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            ClipText = true,
+            CustomMinimumSize = new Vector2(tailWidth, height),
+        };
+        ApplyLabelStyle(right, fontSize, color);
+        box.AddChild(right);
+        return box;
+    }
+
     internal static void ComputeUpperRightDockBounds(NGlobalUi globalUi, out float topY, out float rightEdge, out Vector2 vp)
     {
         vp = globalUi.GetViewportRect().Size;
@@ -316,7 +359,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
 
         _dotPlot = new OutcomeDotPlot
         {
-            CustomMinimumSize = new Vector2(0f, 28f),
+            CustomMinimumSize = new Vector2(0f, 38f),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         vbox.AddChild(_dotPlot);
@@ -442,7 +485,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 ? $" | Cyan diamond = REAL ({TrialTableLogic.FormatOutcome(realOverlay)}, {TrialTableLogic.FormatHpDelta(realOverlay)} HP, {realOverlay.TurnsTaken}t)"
                 : "";
             TooltipText = $"Outcome spread (left = 0 HP lost, right = {maxScale} HP lost{(_items.Any(x => x.Outcome == SandboxOutcome.Defeat) ? " / Death" : "")}; gold line = median {TrainModeStyle.FormatCompactNumber(stats.MedianHpLost)}){stolenTip}{realTip}.";
-            CustomMinimumSize = new Vector2(0f, realOverlay != null ? 42f : 28f);
+            CustomMinimumSize = new Vector2(0f, realOverlay != null ? 50f : 38f);
             QueueRedraw();
         }
 
@@ -456,7 +499,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             const float leftPad = 8f;
             const float rightPad = 14f;
             float usableW = Math.Max(12f, w - leftPad - rightPad);
-            float trackY = _realOverlay != null ? 22f : 10f;
+            float trackY = _realOverlay != null ? 24f : 13f;
 
             int scaleMax = ComputeScaleMax(_items, _realOverlay);
             bool anyDefeats = _items.Any(s => s.Outcome == SandboxOutcome.Defeat) || _realOverlay?.Outcome == SandboxOutcome.Defeat;
@@ -577,42 +620,66 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
 }
 
 /// <summary>
-/// Single-line cell rendering a right-aligned HP delta over a continuous translucent magnitude bar
-/// without stacking values vertically.
+/// Combined horizontal HP bar showing remaining HP fill plus a vivid overlay of HP lost
+/// (or aqua heal segment), with aligned End HP and delta numbers overlaid cleanly inside.
 /// </summary>
-internal sealed partial class HpDeltaCell : Control
+internal sealed partial class HpOutcomeBarCell : Control
 {
     private readonly SandboxRunSummary _summary;
-    private readonly int _scaleMaxHp;
-    private readonly Color _color;
+    private readonly Color _deltaColor;
 
-    internal HpDeltaCell(SandboxRunSummary summary, int scaleMaxHp, float width, float height = 24f)
+    internal HpOutcomeBarCell(SandboxRunSummary summary, float width, float height = 22f)
     {
         _summary = summary;
-        _scaleMaxHp = Math.Max(1, scaleMaxHp);
-        _color = TrainModeStyle.SeverityColorForSummary(summary);
+        _deltaColor = TrainModeStyle.SeverityColorForSummary(summary);
 
         MouseFilter = MouseFilterEnum.Ignore;
         SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         CustomMinimumSize = new Vector2(width, height);
         Size = CustomMinimumSize;
 
-        var lbl = new Label
+        var row = new HBoxContainer
         {
-            Text = TrialTableLogic.FormatHpDelta(summary),
             AnchorLeft = 0f,
             AnchorTop = 0f,
             AnchorRight = 1f,
             AnchorBottom = 1f,
-            OffsetLeft = 4f,
+            OffsetLeft = 6f,
             OffsetRight = -6f,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        row.AddThemeConstantOverride("separation", 4);
+        AddChild(row);
+
+        bool cancelled = summary.IsCancelledEffective;
+        Color endColor = cancelled
+            ? TrainModeStyle.MutedGray
+            : (summary.Outcome == SandboxOutcome.Defeat ? TrainModeStyle.LossRed : TrainModeStyle.Cream);
+        var endLbl = new Label
+        {
+            Text = TrialTableLogic.FormatEndHp(summary),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true,
+        };
+        TrainModeStyle.ApplyLabelStyle(endLbl, 12, endColor);
+        row.AddChild(endLbl);
+
+        string deltaStr = summary.NetHpDelta == 0 ? "0" : TrialTableLogic.FormatHpDelta(summary);
+        var deltaLbl = new Label
+        {
+            Text = deltaStr,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(36f, height),
             ClipText = true,
         };
-        TrainModeStyle.ApplyLabelStyle(lbl, 13, _color);
-        AddChild(lbl);
+        TrainModeStyle.ApplyLabelStyle(deltaLbl, 12, cancelled ? TrainModeStyle.MutedGray : _deltaColor);
+        row.AddChild(deltaLbl);
+
         Connect(CanvasItem.SignalName.Draw, Callable.From(DrawBar));
     }
 
@@ -620,80 +687,111 @@ internal sealed partial class HpDeltaCell : Control
     {
         float w = Size.X;
         float h = Size.Y;
-        if (w <= 4f || h <= 4f)
+        if (w <= 6f || h <= 4f)
             return;
 
-        float barH = h - 4f;
+        float barX = 1f;
         float barY = 2f;
+        float barW = Math.Max(4f, w - 2f);
+        float barH = Math.Max(4f, h - 4f);
+
+        // Full Max-HP track
+        DrawRect(new Rect2(barX, barY, barW, barH), new Color(0.08f, 0.10f, 0.16f, 0.95f));
+
+        int maxHp = Math.Max(1, Math.Max(_summary.EndMaxHp, _summary.StartMaxHp));
+        float startFrac = Math.Clamp(_summary.StartHp / (float)maxHp, 0f, 1f);
+        float endFrac = Math.Clamp(_summary.EndHpFinal / (float)maxHp, 0f, 1f);
 
         if (_summary.IsCancelledEffective)
-            return;
-
-        if (_summary.Outcome == SandboxOutcome.Defeat)
         {
-            DrawRect(new Rect2(2f, barY, Math.Max(4f, w - 4f), barH),
-                new Color(TrainModeStyle.LossRed.R, TrainModeStyle.LossRed.G, TrainModeStyle.LossRed.B, 0.28f));
-            return;
-        }
-
-        if (_summary.NetHpDelta < 0)
-        {
-            float frac = Math.Clamp((-_summary.NetHpDelta) / (float)_scaleMaxHp, 0.08f, 1f);
-            float fillW = Math.Max(4f, (w - 4f) * frac);
-            DrawRect(new Rect2(w - 2f - fillW, barY, fillW, barH),
-                new Color(_color.R, _color.G, _color.B, 0.24f));
+            if (endFrac > 0f)
+                DrawRect(new Rect2(barX, barY, barW * endFrac, barH), new Color(0.32f, 0.36f, 0.44f, 0.25f));
+            DrawRect(new Rect2(barX, barY, barW, barH), new Color(0.24f, 0.28f, 0.36f, 0.6f), filled: false, width: 1f);
             return;
         }
 
         if (_summary.NetHpDelta > 0)
         {
-            float frac = Math.Clamp(_summary.NetHpDelta / (float)_scaleMaxHp, 0.08f, 1f);
-            float fillW = Math.Max(4f, (w - 4f) * frac);
-            DrawRect(new Rect2(w - 2f - fillW, barY, fillW, barH),
-                new Color(TrainModeStyle.HealAqua.R, TrainModeStyle.HealAqua.G, TrainModeStyle.HealAqua.B, 0.22f));
-            return;
+            // Base HP before combat + aqua healed overlay
+            if (startFrac > 0f)
+                DrawRect(new Rect2(barX, barY, barW * startFrac, barH), new Color(0.22f, 0.56f, 0.38f, 0.48f));
+            float healW = Math.Max(2f, barW * (endFrac - startFrac));
+            DrawRect(new Rect2(barX + barW * startFrac, barY, healW, barH),
+                new Color(TrainModeStyle.HealAqua.R, TrainModeStyle.HealAqua.G, TrainModeStyle.HealAqua.B, 0.46f));
+        }
+        else
+        {
+            // Remaining HP fill
+            if (endFrac > 0f)
+            {
+                Color hpFill = _summary.HasStolenCards
+                    ? new Color(0.60f, 0.38f, 0.22f, 0.46f)
+                    : new Color(0.20f, 0.54f, 0.36f, 0.48f);
+                DrawRect(new Rect2(barX, barY, barW * endFrac, barH), hpFill);
+            }
+
+            // Lost HP overlay segment (from EndHp to StartHp)
+            if (startFrac > endFrac)
+            {
+                float lossX = barX + barW * endFrac;
+                float lossW = Math.Max(2f, barW * (startFrac - endFrac));
+                Color lossColor = _summary.Outcome == SandboxOutcome.Defeat
+                    ? new Color(TrainModeStyle.LossRed.R, TrainModeStyle.LossRed.G, TrainModeStyle.LossRed.B, 0.52f)
+                    : new Color(TrainModeStyle.LossCoral.R, TrainModeStyle.LossCoral.G, TrainModeStyle.LossCoral.B, 0.62f);
+                DrawRect(new Rect2(lossX, barY, lossW, barH), lossColor);
+                // Crisp marker at EndHp boundary
+                if (endFrac > 0f)
+                    DrawLine(new Vector2(lossX, barY), new Vector2(lossX, barY + barH),
+                        new Color(TrainModeStyle.LossRed.R, TrainModeStyle.LossRed.G, TrainModeStyle.LossRed.B, 0.9f), 1.5f);
+            }
+            else if (_summary.NetHpDelta == 0 && endFrac > 0f)
+            {
+                // Clean 0-damage clear tick at current HP edge
+                float edgeX = barX + barW * endFrac;
+                DrawLine(new Vector2(edgeX, barY + 1f), new Vector2(edgeX, barY + barH - 1f),
+                    new Color(TrainModeStyle.WinGreen.R, TrainModeStyle.WinGreen.G, TrainModeStyle.WinGreen.B, 0.85f), 2f);
+            }
         }
 
-        // 0 damage: crisp 2px green marker on the right margin so clean clears stand out immediately.
-        DrawRect(new Rect2(w - 4f, barY + 2f, 2f, Math.Max(4f, barH - 4f)),
-            new Color(TrainModeStyle.WinGreen.R, TrainModeStyle.WinGreen.G, TrainModeStyle.WinGreen.B, 0.85f));
+        // Subtle border around HP track
+        Color border = _summary.Outcome == SandboxOutcome.Defeat
+            ? new Color(TrainModeStyle.LossRed.R, TrainModeStyle.LossRed.G, TrainModeStyle.LossRed.B, 0.55f)
+            : new Color(0.24f, 0.32f, 0.44f, 0.7f);
+        DrawRect(new Rect2(barX, barY, barW, barH), border, filled: false, width: 1f);
     }
 }
 
 /// <summary>
-/// Compact cross-run match scope toggle strip: Session (current overlay) vs Exact State
-/// vs Loadout within ±5 HP (ignoring potions slot/gold/floor/order).
+/// Compact cross-run match scope toggle strip: Session (current overlay) vs Exact State.
 /// </summary>
 internal sealed partial class NMatchScopeBar : HBoxContainer
 {
     private readonly Button _sessionBtn;
     private readonly Button _exactBtn;
-    private readonly Button _nearHpBtn;
 
     internal StateMatchScope ActiveScope { get; private set; } = StateMatchScope.CurrentSession;
     internal event Action<StateMatchScope>? ScopeChanged;
 
-    internal NMatchScopeBar()
+    internal NMatchScopeBar(bool compact = false)
     {
         Name = "TrainModeMatchScopeBar";
-        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        SizeFlagsHorizontal = compact ? SizeFlags.ShrinkEnd : SizeFlags.ExpandFill;
         AddThemeConstantOverride("separation", 6);
 
         _sessionBtn = BuildScopeButton("TrainModeScopeSession", "Session (0)", StateMatchScope.CurrentSession,
-            "Show only trials run in this current window.");
+            "Show only trials run in this current window.", compact);
         _exactBtn = BuildScopeButton("TrainModeScopeExact", "Exact (0)", StateMatchScope.ExactState,
-            "Include real and simulated trials from prior runs matching this exact combat state (version, character, asc, HP/MaxHP, deck, relics, potions).");
-        _nearHpBtn = BuildScopeButton("TrainModeScopeNearHp", "±5 HP (0)", StateMatchScope.SameLoadoutWithinHp,
-            "Include cross-run trials with identical deck, relics, potions, MaxHP, version, and character within ±5 starting HP.");
+            "Include real and simulated trials from prior runs matching this exact combat state (version, character, asc, HP/MaxHP, deck, relics, potions).", compact);
 
         AddChild(_sessionBtn);
         AddChild(_exactBtn);
-        AddChild(_nearHpBtn);
         RefreshStyles();
     }
 
     internal void SetActiveScope(StateMatchScope scope, bool emitEvent = false)
     {
+        if (scope == StateMatchScope.SameLoadoutWithinHp)
+            scope = StateMatchScope.ExactState;
         if (ActiveScope == scope)
         {
             RefreshStyles();
@@ -705,14 +803,13 @@ internal sealed partial class NMatchScopeBar : HBoxContainer
             ScopeChanged?.Invoke(scope);
     }
 
-    internal void UpdateCounts(int sessionCount, int exactCount, int nearHpCount)
+    internal void UpdateCounts(int sessionCount, int exactCount, int _ = 0)
     {
         _sessionBtn.Text = $"Session ({sessionCount.ToString(CultureInfo.InvariantCulture)})";
         _exactBtn.Text = $"Exact ({exactCount.ToString(CultureInfo.InvariantCulture)})";
-        _nearHpBtn.Text = $"±5 HP ({nearHpCount.ToString(CultureInfo.InvariantCulture)})";
     }
 
-    private Button BuildScopeButton(string name, string label, StateMatchScope scope, string tip)
+    private Button BuildScopeButton(string name, string label, StateMatchScope scope, string tip, bool compact)
     {
         var btn = new Button
         {
@@ -720,8 +817,8 @@ internal sealed partial class NMatchScopeBar : HBoxContainer
             Text = label,
             ToggleMode = true,
             FocusMode = FocusModeEnum.None,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(0f, 26f),
+            SizeFlagsHorizontal = compact ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(compact ? 86f : 0f, 24f),
             TooltipText = tip,
         };
         btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
@@ -744,7 +841,6 @@ internal sealed partial class NMatchScopeBar : HBoxContainer
     {
         ApplyButtonVisual(_sessionBtn, ActiveScope == StateMatchScope.CurrentSession);
         ApplyButtonVisual(_exactBtn, ActiveScope == StateMatchScope.ExactState);
-        ApplyButtonVisual(_nearHpBtn, ActiveScope == StateMatchScope.SameLoadoutWithinHp);
     }
 
     private static void ApplyButtonVisual(Button btn, bool active)
@@ -880,9 +976,9 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             hbox.AddChild(TrainModeStyle.MakeCellLabel(g.Key, 110f, true, HorizontalAlignment.Left, isRealRow ? TrainModeStyle.HealAqua : TrainModeStyle.Cream, 12));
             hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Trials}x", 30f, false, HorizontalAlignment.Right, TrainModeStyle.Gold, 12));
             hbox.AddChild(TrainModeStyle.MakeCellLabel(wlText, 44f, false, HorizontalAlignment.Right, wlColor, 12));
-            hbox.AddChild(TrainModeStyle.MakeCellLabel(avgStr, 48f, false, HorizontalAlignment.Right, TrainModeStyle.SeverityColorForDamageValue(st.AvgHpLost), 12));
+            hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(avgStr, 30f, 18f, TrainModeStyle.SeverityColorForDamageValue(st.AvgHpLost), 12, 22f));
             hbox.AddChild(TrainModeStyle.MakeCellLabel(rangeStr, 72f, false, HorizontalAlignment.Right, TrainModeStyle.LightSlate, 12));
-            hbox.AddChild(TrainModeStyle.MakeCellLabel(st.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture), 42f, false, HorizontalAlignment.Right, TrainModeStyle.LightSlate, 12));
+            hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(st.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture), 24f, 18f, TrainModeStyle.LightSlate, 12, 22f));
             _rowsBox.AddChild(rowPanel);
         }
     }
@@ -1065,36 +1161,36 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         bool showChangesColumn,
         bool showCancelAction)
     {
-        var list = new List<ColumnSpec>(9)
+        var list = new List<ColumnSpec>(10)
         {
-            new(TrialSortColumn.TrialNumber, "#", showCandidateColumn ? 32f : 36f, false, HorizontalAlignment.Right),
+            new(TrialSortColumn.TrialNumber, "#", showCandidateColumn ? 30f : 34f, false, HorizontalAlignment.Right),
         };
         if (showSourceColumn)
-            list.Add(new(TrialSortColumn.Source, "Src", 42f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.Source, "Src", 38f, false, HorizontalAlignment.Left));
 
         if (showCandidateColumn)
         {
-            list.Add(new(TrialSortColumn.Candidate, "Choice", 90f, true, HorizontalAlignment.Left));
-            list.Add(new(TrialSortColumn.Result, "Result", 78f, false, HorizontalAlignment.Left));
-            list.Add(new(TrialSortColumn.HpLost, "HP Lost", 84f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.EndHp, "End HP", 60f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.Turns, "Turns", 46f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.Potions, "Potions", 68f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.Candidate, "Choice", 84f, true, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.Result, "Result", 74f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.HpLost, "HP", 132f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 62f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Turns, "Turns", 42f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Potions, "Potions", 64f, false, HorizontalAlignment.Left));
             if (showChangesColumn)
-                list.Add(new(null, "Changes", 86f, true, HorizontalAlignment.Left));
+                list.Add(new(null, "Changes", 78f, true, HorizontalAlignment.Left));
         }
         else
         {
-            list.Add(new(TrialSortColumn.Result, "Result", 84f, false, HorizontalAlignment.Left));
-            list.Add(new(TrialSortColumn.HpLost, "HP Lost", 98f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.EndHp, "End HP", 66f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.Turns, "Turns", 52f, false, HorizontalAlignment.Right));
-            list.Add(new(TrialSortColumn.Potions, "Potions", 80f, false, HorizontalAlignment.Left));
-            list.Add(new(null, "Changes", 88f, true, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.Result, "Result", 82f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.HpLost, "HP", 148f, false, HorizontalAlignment.Left));
+            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 68f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Turns, "Turns", 46f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.Potions, "Potions", 74f, false, HorizontalAlignment.Left));
+            list.Add(new(null, "Changes", 80f, true, HorizontalAlignment.Left));
         }
 
         if (showCancelAction)
-            list.Add(new(null, "", 26f, false, HorizontalAlignment.Center, IsActionColumn: true));
+            list.Add(new(null, "", 24f, false, HorizontalAlignment.Center, IsActionColumn: true));
         return list.ToArray();
     }
 
@@ -1149,25 +1245,15 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         if (_history.Count == 0)
             return;
 
-        int maxScaleHp = 10;
-        foreach (SandboxRunSummary s in _history)
-        {
-            if (s.IsCancelledEffective)
-                continue;
-            maxScaleHp = Math.Max(maxScaleHp, Math.Max(0, -s.NetHpDelta));
-            if (s.Outcome == SandboxOutcome.Defeat)
-                maxScaleHp = Math.Max(maxScaleHp, s.StartHp);
-        }
-
         List<IndexedTrial> sorted = TrialTableLogic.Sort(_history, _sortColumn, _sortDescending);
         for (int i = 0; i < sorted.Count; i++)
         {
             IndexedTrial row = sorted[i];
-            _rowsBox.AddChild(BuildRowControl(row.TrialNumber, row.Summary, isOddRow: (i & 1) == 1, maxScaleHp));
+            _rowsBox.AddChild(BuildRowControl(row.TrialNumber, row.Summary, isOddRow: (i & 1) == 1));
         }
     }
 
-    private PanelContainer BuildRowControl(int trialNum, SandboxRunSummary s, bool isOddRow, int maxScaleHp)
+    private PanelContainer BuildRowControl(int trialNum, SandboxRunSummary s, bool isOddRow)
     {
         StyleBoxFlat normalStyle = MakeRowStyle(isOddRow ? TrainModeStyle.RowOddBg : TrainModeStyle.RowEvenBg);
         StyleBoxFlat hoverStyle = MakeRowStyle(TrainModeStyle.RowHoverBg);
@@ -1254,13 +1340,22 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
                         col.Width, col.Expand, col.Align, TrainModeStyle.OutcomeColor(s)));
                     break;
                 case TrialSortColumn.HpLost:
-                    hbox.AddChild(new HpDeltaCell(s, maxScaleHp, col.Width, height: 22f));
+                    hbox.AddChild(new HpOutcomeBarCell(s, col.Width, height: 22f));
                     break;
                 case TrialSortColumn.EndHp:
                     hbox.AddChild(TrainModeStyle.MakeCellLabel(
                         TrialTableLogic.FormatEndHp(s),
                         col.Width, col.Expand, col.Align,
                         cancelled ? TrainModeStyle.MutedGray : (s.Outcome == SandboxOutcome.Defeat ? TrainModeStyle.LossRed : TrainModeStyle.LightSlate)));
+                    break;
+                case TrialSortColumn.EnemyHp:
+                    string enemyHpText = TrialTableLogic.FormatEnemyHpLeft(s);
+                    Color enemyHpColor = cancelled || enemyHpText == "—"
+                        ? TrainModeStyle.MutedGray
+                        : (s.Outcome == SandboxOutcome.Defeat ? TrainModeStyle.LossRed : TrainModeStyle.WarnAmber);
+                    hbox.AddChild(TrainModeStyle.MakeCellLabel(
+                        enemyHpText,
+                        col.Width, col.Expand, col.Align, enemyHpColor));
                     break;
                 case TrialSortColumn.Turns:
                     hbox.AddChild(TrainModeStyle.MakeCellLabel(
@@ -1321,8 +1416,8 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
             CornerRadiusBottomRight = 3,
             CornerRadiusTopLeft = 3,
             CornerRadiusTopRight = 3,
-            ContentMarginLeft = 3,
-            ContentMarginRight = 3,
+            ContentMarginLeft = 0,
+            ContentMarginRight = 0,
             ContentMarginTop = 1,
             ContentMarginBottom = 1,
         };

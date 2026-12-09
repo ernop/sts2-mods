@@ -20,15 +20,53 @@ using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using TrainMode.Core;
 using TrainMode.Data;
 
 namespace TrainMode.Guides;
+
+internal enum MoveIntentKind
+{
+    Unknown,
+    Attack,
+    MultiAttack,
+    Debuff,
+    Buff,
+    Block,
+    Status,
+    Summon,
+    Escape,
+    Sleep,
+}
 
 internal sealed record MonsterMoveGuide(
     string StateId,
     string IntentsSummary,
     string ExtractedDetails,
-    string FollowUpText);
+    string FollowUpText,
+    string DisplayName = "",
+    MoveIntentKind PrimaryIntent = MoveIntentKind.Unknown,
+    string NextStateId = "",
+    bool MustPerformOnce = false);
+
+internal sealed record MonsterRandomOption(
+    string StateId,
+    string DisplayName,
+    double Probability,
+    string RuleText);
+
+internal sealed record MonsterBranchGuide(
+    string BranchId,
+    bool IsRandom,
+    IReadOnlyList<MonsterRandomOption> RandomOptions,
+    IReadOnlyList<string> ConditionalTargets,
+    string ConditionHint);
+
+internal sealed record MonsterPatternStep(
+    string Label,
+    MoveIntentKind IntentKind,
+    string IntentBadge,
+    bool IsLoopMarker = false);
 
 internal sealed record MonsterGuide(
     string ClassName,
@@ -38,7 +76,9 @@ internal sealed record MonsterGuide(
     string InitialStateId,
     IReadOnlyList<string> StartingPowers,
     IReadOnlyList<MonsterMoveGuide> Moves,
-    IReadOnlyList<string> Branches);
+    IReadOnlyList<string> Branches,
+    MonsterModel? CanonicalMonster = null,
+    IReadOnlyList<MonsterBranchGuide>? StructuredBranches = null);
 
 internal sealed record CombatGuide(
     string EncounterTitle,
@@ -47,7 +87,12 @@ internal sealed record CombatGuide(
     string GoldRangeText,
     string PotionChanceText,
     string CardRarityOddsText,
-    IReadOnlyList<MonsterGuide> Monsters)
+    IReadOnlyList<MonsterGuide> Monsters,
+    double? PotionPercent = null,
+    double? RarePercent = null,
+    double? UncommonPercent = null,
+    double? CommonPercent = null,
+    string? RarityPityText = null)
 {
     public string FormatRichSummary()
     {
@@ -141,7 +186,7 @@ internal static class GuideResolver
         {
             RoomType.Boss => "Boss",
             RoomType.Elite => "Elite",
-            RoomType.Monster => canonical.IsWeak ? "Hallway (Weak Pool)" : "Hallway (Regular Pool)",
+            RoomType.Monster => canonical.IsWeak ? "Weak Pool" : "Regular Pool",
             _ => canonical.RoomType.ToString(),
         };
 
@@ -149,11 +194,13 @@ internal static class GuideResolver
         string goldRange = canonical.ShouldGiveRewards
             ? (canonical.MinGoldReward == canonical.MaxGoldReward
                 ? $"{canonical.MinGoldReward}g"
-                : $"{canonical.MinGoldReward}-{canonical.MaxGoldReward}g")
-            : "No combat rewards";
+                : $"{canonical.MinGoldReward}–{canonical.MaxGoldReward}g")
+            : "None";
 
         Player? me = LocalContext.GetMe(runState);
+        double? potionPct = ComputePotionChance(me, runState, canonical.RoomType, canonical.ShouldGiveRewards);
         string potionText = FormatPotionOdds(me, runState, canonical.RoomType, canonical.ShouldGiveRewards);
+        (double? rarePct, double? uncPct, double? comPct, string? pityText) = ComputeCardRarityBreakdown(me, canonical.RoomType, canonical.ShouldGiveRewards);
         string cardOddsText = FormatCardRarityOdds(me, canonical.RoomType, canonical.ShouldGiveRewards);
 
         var monsters = new List<MonsterGuide>();
@@ -165,7 +212,9 @@ internal static class GuideResolver
             monsters.Add(BuildMonsterGuide(canonicalMonster, canonical, runState));
         }
 
-        return new CombatGuide(title, roomTypeLabel, variable, goldRange, potionText, cardOddsText, monsters);
+        return new CombatGuide(
+            title, roomTypeLabel, variable, goldRange, potionText, cardOddsText, monsters,
+            potionPct, rarePct, uncPct, comPct, pityText);
     }
 
     internal static EventGuide BuildEventGuide(EventModel eventModel, IRunState runState)
@@ -218,6 +267,7 @@ internal static class GuideResolver
 
         var moves = new List<MonsterMoveGuide>();
         var branches = new List<string>();
+        var structuredBranches = new List<MonsterBranchGuide>();
         string initialStateId = "";
 
         // All 122 STS2 MonsterModels build their MoveStateMachine cleanly without live Creature dereferencing;
@@ -242,12 +292,22 @@ internal static class GuideResolver
                 if (kv.Value is MoveState ms)
                 {
                     string intentsText = FormatIntents(ms.Intents);
+                    MoveIntentKind primaryKind = ClassifyIntent(ms.Intents);
                     string? details = null;
                     staticGuide?.MoveDetails.TryGetValue(ms.StateId, out details);
-                    string next = ms.FollowUpState?.Id ?? ms.FollowUpStateId ?? "";
+                    string rawNext = ms.FollowUpState?.Id ?? ms.FollowUpStateId ?? "";
+                    string next = rawNext;
                     if (ms.MustPerformOnceBeforeTransitioning && !string.IsNullOrEmpty(next))
                         next += " (once first)";
-                    moves.Add(new MonsterMoveGuide(ms.StateId, intentsText, details ?? "", next));
+                    moves.Add(new MonsterMoveGuide(
+                        ms.StateId,
+                        intentsText,
+                        details ?? "",
+                        next,
+                        DisplayName: MonsterPatternLogic.HumanizeStateName(ms.StateId),
+                        PrimaryIntent: primaryKind,
+                        NextStateId: rawNext,
+                        MustPerformOnce: ms.MustPerformOnceBeforeTransitioning));
                 }
                 else if (kv.Value is RandomBranchState rbs)
                 {
@@ -256,10 +316,12 @@ internal static class GuideResolver
                         totalWeight += Math.Max(0f, sw.GetWeight());
 
                     var opts = new List<string>();
+                    var structOpts = new List<MonsterRandomOption>();
                     foreach (RandomBranchState.StateWeight sw in rbs.States)
                     {
                         float w = Math.Max(0f, sw.GetWeight());
-                        string pct = totalWeight > 0f ? $"{(w / totalWeight) * 100f:0.#}%" : "?%";
+                        double prob = totalWeight > 0f ? w / (double)totalWeight : 0.0;
+                        string pct = totalWeight > 0f ? $"{prob * 100.0:0.#}%" : "?%";
                         string repeatRule = sw.repeatType switch
                         {
                             MoveRepeatType.CannotRepeat => "no repeat",
@@ -270,8 +332,14 @@ internal static class GuideResolver
                         };
                         string cd = sw.cooldown > 0 ? $", cd {sw.cooldown}" : "";
                         opts.Add($"{sw.stateId} ({pct}, {repeatRule}{cd})");
+                        structOpts.Add(new MonsterRandomOption(
+                            sw.stateId,
+                            MonsterPatternLogic.HumanizeStateName(sw.stateId),
+                            prob,
+                            $"{repeatRule}{cd}"));
                     }
                     branches.Add($"Random [{rbs.Id}]: " + string.Join(" | ", opts));
+                    structuredBranches.Add(new MonsterBranchGuide(rbs.Id, IsRandom: true, structOpts, Array.Empty<string>(), ""));
                 }
                 else if (kv.Value is ConditionalBranchState cbs)
                 {
@@ -286,20 +354,30 @@ internal static class GuideResolver
                     }
                     string condHint = "";
                     if (staticGuide != null && staticGuide.BranchConditions.Length > 0)
-                        condHint = " (" + string.Join("; ", staticGuide.BranchConditions) + ")";
-                    branches.Add($"Condition [{cbs.BranchId}] -> {string.Join(" / ", targets)}{condHint}");
+                        condHint = string.Join("; ", staticGuide.BranchConditions);
+                    string condSuffix = string.IsNullOrEmpty(condHint) ? "" : $" ({condHint})";
+                    branches.Add($"Condition [{cbs.BranchId}] -> {string.Join(" / ", targets)}{condSuffix}");
+                    structuredBranches.Add(new MonsterBranchGuide(
+                        cbs.BranchId,
+                        IsRandom: false,
+                        Array.Empty<MonsterRandomOption>(),
+                        targets.Select(MonsterPatternLogic.HumanizeStateName).ToList(),
+                        condHint));
                 }
             }
         }
         else if (staticGuide != null)
         {
             foreach (var (mvId, detail) in staticGuide.MoveDetails)
-                moves.Add(new MonsterMoveGuide(mvId, "Move", detail, ""));
+                moves.Add(new MonsterMoveGuide(mvId, "Move", detail, "", DisplayName: MonsterPatternLogic.HumanizeStateName(mvId)));
             foreach (string bc in staticGuide.BranchConditions)
                 branches.Add(bc);
         }
 
-        return new MonsterGuide(className, name, minHp, maxHp, initialStateId, startingPowers, moves, branches);
+        return new MonsterGuide(
+            className, name, minHp, maxHp, initialStateId, startingPowers, moves, branches,
+            CanonicalMonster: canonicalMonster,
+            StructuredBranches: structuredBranches);
     }
 
     private static string FormatIntents(IReadOnlyList<AbstractIntent> intents)
@@ -336,6 +414,57 @@ internal static class GuideResolver
             }
         }
         return string.Join(" + ", parts);
+    }
+
+    private static MoveIntentKind ClassifyIntent(IReadOnlyList<AbstractIntent> intents)
+    {
+        if (intents.Count == 0)
+            return MoveIntentKind.Unknown;
+        foreach (AbstractIntent intent in intents)
+        {
+            if (intent is MultiAttackIntent) return MoveIntentKind.MultiAttack;
+            if (intent is SingleAttackIntent) return MoveIntentKind.Attack;
+        }
+        foreach (AbstractIntent intent in intents)
+        {
+            if (intent is StatusIntent) return MoveIntentKind.Status;
+            string name = intent.IntentType.ToString();
+            if (name.Contains("Debuff", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Debuff;
+            if (name.Contains("Defend", StringComparison.OrdinalIgnoreCase) || name.Contains("Block", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Block;
+            if (name.Contains("Buff", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Buff;
+            if (name.Contains("Summon", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Summon;
+            if (name.Contains("Escape", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Escape;
+            if (name.Contains("Sleep", StringComparison.OrdinalIgnoreCase) || name.Contains("Stun", StringComparison.OrdinalIgnoreCase)) return MoveIntentKind.Sleep;
+        }
+        return MoveIntentKind.Unknown;
+    }
+
+    private static double? ComputePotionChance(Player? me, IRunState runState, RoomType roomType, bool shouldGiveRewards)
+    {
+        if (!shouldGiveRewards || me == null)
+            return null;
+        if (Hook.ShouldForcePotionReward(runState, me, roomType))
+            return 1.0;
+        float baseCur = me.PlayerOdds.PotionReward.CurrentValue;
+        float eliteExtra = roomType == RoomType.Elite ? PotionRewardOdds.eliteBonus * 0.5f : 0f;
+        return Math.Clamp(baseCur + eliteExtra, 0f, 1f);
+    }
+
+    private static (double? Rare, double? Uncommon, double? Common, string? PityText) ComputeCardRarityBreakdown(
+        Player? me, RoomType roomType, bool shouldGiveRewards)
+    {
+        if (!shouldGiveRewards || me == null)
+            return (null, null, null, null);
+        if (roomType == RoomType.Boss)
+            return (1.0, 0.0, 0.0, "Boss");
+        float offset = me.PlayerOdds.CardRarity.CurrentValue;
+        float baseRare = roomType == RoomType.Elite ? CardRarityOdds.EliteRareOdds : CardRarityOdds.RegularRareOdds;
+        float baseUncommon = roomType == RoomType.Elite ? CardRarityOdds.eliteUncommonOdds : CardRarityOdds.regularUncommonOdds;
+        double rare = Math.Clamp(baseRare + offset, 0f, 1f);
+        double uncommon = Math.Clamp(baseUncommon, 0f, Math.Max(0f, 1f - (float)rare));
+        double common = Math.Max(0.0, 1.0 - rare - uncommon);
+        string pity = $"pity {offset * 100f:+0.#;-0.#;0}%";
+        return (rare, uncommon, common, pity);
     }
 
     private static T SafeEval<T>(Func<T> fn, T fallback)

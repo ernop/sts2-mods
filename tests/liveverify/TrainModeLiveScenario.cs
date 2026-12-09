@@ -818,7 +818,7 @@ internal static class TrainModeLiveScenario
             if (trialTable != null)
             {
                 List<string> headerAndBtnTexts = CollectVisibleHeaderAndLabelTexts(trialTable);
-                foreach (string col in new[] { "#", "Result", "HP Lost", "End HP", "Turns", "Potions", "Changes" })
+                foreach (string col in new[] { "#", "Result", "HP", "Enemy HP", "Turns", "Potions", "Changes" })
                 {
                     ctx.Assert(headerAndBtnTexts.Any(t => t.StartsWith(col, StringComparison.Ordinal)),
                         $"Staging trial datatable missing header '{col}' (saw: {string.Join(" | ", headerAndBtnTexts)})");

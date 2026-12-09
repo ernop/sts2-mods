@@ -77,7 +77,12 @@ internal static class StagingController
         NMapScreen.Instance?.SetTravelEnabled(enabled: false);
 
         var altSeeds = new AltSeedSession(state.Rng.StringSeed);
-        string guideText = BuildGuideText(room, state);
+        CombatGuide? combatGuide = room is CombatRoom crGuide
+            ? GuideResolver.BuildCombatGuide(crGuide.Encounter, state)
+            : null;
+        EventGuide? eventGuide = room is EventRoom erGuide
+            ? GuideResolver.BuildEventGuide(erGuide.CanonicalEvent, state)
+            : null;
 
         var proceedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         NTransition? transition = NGame.Instance?.Transition;
@@ -95,7 +100,8 @@ internal static class StagingController
             room,
             state,
             altSeeds,
-            guideText,
+            combatGuide,
+            eventGuide,
             onEnterReal: () => proceedTcs.TrySetResult(),
             onRunAltSeed: async (seed, _) =>
             {
@@ -221,13 +227,6 @@ internal static class StagingController
         return null;
     }
 
-    private static string BuildGuideText(AbstractRoom room, RunState state) => room switch
-    {
-        CombatRoom cr => GuideResolver.BuildCombatGuide(cr.Encounter, state).FormatRichSummary(),
-        EventRoom er => GuideResolver.BuildEventGuide(er.CanonicalEvent, state).FormatRichSummary(),
-        _ => throw new ArgumentOutOfRangeException(nameof(room), $"Unexpected staged room type: {room.GetType().Name}"),
-    };
-
     private static SandboxScenario BuildPracticeScenario(AbstractRoom room, RunState state, string altSeed)
     {
         return room switch
@@ -265,17 +264,17 @@ internal static class StagingController
     internal static void ConfirmEnterRealForTest()
     {
         if (!IsStagingActive) return;
-        Button? enterBtn = FindButtonByPrefix(_activeScreen!, "Enter Real");
+        Button? enterBtn = FindButtonByName(_activeScreen!, "TrainModeStagingEnterRealBtn");
         enterBtn?.EmitSignal(BaseButton.SignalName.Pressed);
     }
 
-    private static Button? FindButtonByPrefix(Node root, string prefix)
+    private static Button? FindButtonByName(Node root, string name)
     {
-        if (root is Button b && b.Text.StartsWith(prefix, StringComparison.Ordinal))
+        if (root is Button b && b.Name == name)
             return b;
         foreach (Node child in root.GetChildren())
         {
-            Button? hit = FindButtonByPrefix(child, prefix);
+            Button? hit = FindButtonByName(child, name);
             if (hit != null) return hit;
         }
         return null;

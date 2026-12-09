@@ -618,12 +618,33 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             sectionPanel.AddChild(sectionVbox);
 
             var headerRow = new HBoxContainer();
+            headerRow.AddThemeConstantOverride("separation", 8);
             sectionVbox.AddChild(headerRow);
+
+            EncounterModel? targetEnc = !string.IsNullOrEmpty(targetKey)
+                ? PublicPoolReader.FindEncounterById(_runState.Act, targetKey)
+                : null;
+            List<MonsterModel> miniMonsters = targetEnc != null
+                ? targetEnc.CanonicalInstance.AllPossibleMonsters.GroupBy(m => m.GetType()).Select(g => g.First()).ToList()
+                : new List<MonsterModel>();
+            if (miniMonsters.Count > 0)
+            {
+                const float miniW = 46f;
+                const float miniH = 30f;
+                Panel miniFrame = MonsterPortraitHelper.CreatePortraitFrame(
+                    $"TrainModeTargetPortrait_{idx}",
+                    width: miniW,
+                    height: miniH,
+                    radius: 4);
+                headerRow.AddChild(miniFrame);
+                MonsterPortraitHelper.PopulateWhenInTree(miniFrame, miniMonsters, miniW, miniH, maxShown: 2, pad: 2f, maxScale: 0.8f);
+            }
 
             var titleLbl = new Label
             {
                 Name = "TrainModeTargetSectionTitle",
                 Text = targetName,
+                VerticalAlignment = VerticalAlignment.Center,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             };
