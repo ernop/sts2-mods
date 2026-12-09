@@ -37,6 +37,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private readonly Action _onClosed;
     private readonly StateSnapshot _originStateSnapshot;
     private readonly Dictionary<string, (TrialSortColumn Col, bool Desc)> _perTargetSorts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _collapsedTargets = new(StringComparer.Ordinal);
 
     private readonly List<Button> _candidateButtons = new();
     private readonly List<Button> _targetButtons = new();
@@ -592,21 +593,28 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             return;
 
         bool showSourceCol = _activeScope != StateMatchScope.CurrentSession;
+        SandboxRunSummary? latestTrial = _session.AltSeeds.LastSummary;
         List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> groups =
             TrialTableLogic.GroupByTarget(displayed);
 
         for (int idx = 0; idx < groups.Count; idx++)
         {
             (string targetKey, string targetName, List<SandboxRunSummary> groupTrials) = groups[idx];
+            bool isCollapsed = _collapsedTargets.Contains(targetKey);
+            bool containsLatest = latestTrial != null && groupTrials.Any(t => TrialTableLogic.IsSameTrial(t, latestTrial));
+            OutcomeRangeStats groupStats = AltSeedSession.ComputeOutcomeRangeStats(groupTrials);
 
             var sectionPanel = new PanelContainer
             {
                 Name = $"TrainModeTargetSection_{idx}",
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
+            Color sectionBorder = containsLatest
+                ? new Color(TrainModeStyle.Gold.R, TrainModeStyle.Gold.G, TrainModeStyle.Gold.B, 0.75f)
+                : TrainModeStyle.CardBorder;
             sectionPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
                 new Color(0.08f, 0.11f, 0.17f, 0.94f),
-                TrainModeStyle.CardBorder,
+                sectionBorder,
                 borderWidth: 1,
                 radius: 6,
                 padH: 8,
@@ -620,6 +628,21 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             var headerRow = new HBoxContainer();
             headerRow.AddThemeConstantOverride("separation", 8);
             sectionVbox.AddChild(headerRow);
+
+            var toggleBtn = new Button
+            {
+                Name = $"TrainModeTargetToggle_{idx}",
+                Text = isCollapsed ? "▸" : "▾",
+                FocusMode = FocusModeEnum.None,
+                CustomMinimumSize = new Vector2(26f, 26f),
+                SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                TooltipText = isCollapsed ? $"Expand {targetName} results" : $"Collapse {targetName} results",
+            };
+            toggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowEvenBg, TrainModeStyle.CardBorder, 1, 4, 0, 0));
+            toggleBtn.AddThemeStyleboxOverride("hover", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowHoverBg, TrainModeStyle.Gold, 1, 4, 0, 0));
+            toggleBtn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowOddBg, TrainModeStyle.Gold, 1, 4, 0, 0));
+            TrainModeStyle.ApplyButtonTextStyle(toggleBtn, 14, TrainModeStyle.Gold, TrainModeStyle.Cream);
+            headerRow.AddChild(toggleBtn);
 
             EncounterModel? targetEnc = !string.IsNullOrEmpty(targetKey)
                 ? PublicPoolReader.FindEncounterById(_runState.Act, targetKey)
@@ -651,21 +674,45 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             TrainModeStyle.ApplyLabelStyle(titleLbl, 14, TrainModeStyle.Gold);
             headerRow.AddChild(titleLbl);
 
+            string collapsedBriefText = groupStats.Trials > 0
+                ? $"{groupStats.Wins}W/{groupStats.Defeats}L · med -{TrainModeStyle.FormatCompactNumber(groupStats.MedianHpLost)} HP"
+                : "all cancelled";
+            var collapsedBriefLbl = new Label
+            {
+                Name = $"TrainModeTargetCollapsedSummary_{idx}",
+                Text = collapsedBriefText,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visible = isCollapsed,
+            };
+            TrainModeStyle.ApplyLabelStyle(collapsedBriefLbl, 12,
+                groupStats.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.MutedGray);
+            headerRow.AddChild(collapsedBriefLbl);
+
             var countLbl = new Label
             {
                 Name = "TrainModeTargetSectionCount",
                 Text = $"{groupTrials.Count}x",
+                VerticalAlignment = VerticalAlignment.Center,
             };
             TrainModeStyle.ApplyLabelStyle(countLbl, 13, TrainModeStyle.LightSlate);
             headerRow.AddChild(countLbl);
 
+            var bodyBox = new VBoxContainer
+            {
+                Name = $"TrainModeTargetBody_{idx}",
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                Visible = !isCollapsed,
+            };
+            bodyBox.AddThemeConstantOverride("separation", 6);
+            sectionVbox.AddChild(bodyBox);
+
             var comparisonTable = new NComparisonSummaryTable();
-            comparisonTable.UpdateGroups(groupTrials);
-            sectionVbox.AddChild(comparisonTable);
+            comparisonTable.UpdateGroups(groupTrials, highlightedTrial: latestTrial);
+            bodyBox.AddChild(comparisonTable);
 
             var rangeStrip = new NOutcomeRangeStrip();
-            rangeStrip.UpdateHistory(groupTrials, AltSeedSession.ComputeOutcomeRangeStats(groupTrials));
-            sectionVbox.AddChild(rangeStrip);
+            rangeStrip.UpdateHistory(groupTrials, groupStats, highlightedTrial: latestTrial);
+            bodyBox.AddChild(rangeStrip);
 
             var historyTable = new NTrialHistoryTable(
                 showCandidateColumn: true,
@@ -675,9 +722,21 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             if (_perTargetSorts.TryGetValue(targetKey, out (TrialSortColumn Col, bool Desc) savedSort))
                 historyTable.SetSort(savedSort.Col, savedSort.Desc);
             string capturedTargetKey = targetKey;
+            string capturedTargetName = targetName;
             historyTable.SortChanged += (col, desc) => _perTargetSorts[capturedTargetKey] = (col, desc);
-            historyTable.SetHistory(groupTrials);
-            sectionVbox.AddChild(historyTable);
+            historyTable.SetHistory(groupTrials, highlightedTrial: latestTrial);
+            bodyBox.AddChild(historyTable);
+
+            toggleBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+            {
+                bool nowCollapsed = _collapsedTargets.Add(capturedTargetKey);
+                if (!nowCollapsed)
+                    _collapsedTargets.Remove(capturedTargetKey);
+                bodyBox.Visible = !nowCollapsed;
+                collapsedBriefLbl.Visible = nowCollapsed;
+                toggleBtn.Text = nowCollapsed ? "▸" : "▾";
+                toggleBtn.TooltipText = nowCollapsed ? $"Expand {capturedTargetName} results" : $"Collapse {capturedTargetName} results";
+            }));
         }
     }
 
@@ -730,6 +789,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
             SandboxRunSummary summary = await DetachedSandboxRunner.RunAsync(scenario);
             _session.AltSeeds.RecordSummary(summary);
+            _collapsedTargets.Remove(TrialTableLogic.GetTargetKey(summary));
             RefreshScorecard();
         }
         catch (Exception ex)

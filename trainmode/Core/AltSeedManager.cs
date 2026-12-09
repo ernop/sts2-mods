@@ -31,6 +31,14 @@ internal enum TrialSortColumn
 
 internal sealed record IndexedTrial(int TrialNumber, SandboxRunSummary Summary);
 
+internal sealed record CandidateDisplayInfo(
+    string RawLabel,
+    string ShortLabel,
+    string? BadgeTag,
+    int PaletteIndex,
+    bool IsBaseline,
+    bool IsReal);
+
 internal sealed record SandboxRunSummary(
     string AltSeed,
     string CandidateLabel,
@@ -462,11 +470,12 @@ internal static class TrialTableLogic
         return parts.Count > 0 ? string.Join(" · ", parts) : "—";
     }
 
-    public static string BuildRowTooltip(int trialNumber, SandboxRunSummary s)
+    public static string BuildRowTooltip(int trialNumber, SandboxRunSummary s, bool isLatest = false)
     {
         var sb = new StringBuilder();
         string originLabel = s.IsReal ? "Real Play" : "Alt-Seed Sim";
-        sb.AppendLine($"Trial #{trialNumber} — {FormatOutcome(s)} ({originLabel}) | Seed: {s.AltSeed}");
+        string latestPrefix = isLatest ? "[LATEST RUN] " : "";
+        sb.AppendLine($"{latestPrefix}Trial #{trialNumber} — {FormatOutcome(s)} ({originLabel}) | Seed: {s.AltSeed}");
         if (s.IsCancelledEffective)
             sb.AppendLine("Status: Cancelled (excluded from summary stats, plot, and debrief)");
         sb.AppendLine($"Scenario: {s.CandidateLabel} vs {s.TargetName}");
@@ -513,6 +522,138 @@ internal static class TrialTableLogic
         return merged;
     }
 
+    public static string GetTargetKey(SandboxRunSummary s) =>
+        !string.IsNullOrEmpty(s.EncounterId) ? s.EncounterId : s.TargetName;
+
+    public static bool IsSameTrial(SandboxRunSummary a, SandboxRunSummary? b)
+    {
+        if (b == null)
+            return false;
+        if (ReferenceEquals(a, b))
+            return true;
+        if (!string.IsNullOrEmpty(a.TrialId) && !string.IsNullOrEmpty(b.TrialId))
+            return string.Equals(a.TrialId, b.TrialId, StringComparison.Ordinal);
+        return false;
+    }
+
+    public static Dictionary<string, CandidateDisplayInfo> BuildCandidateDisplayMap(
+        IReadOnlyList<SandboxRunSummary> trials)
+    {
+        var map = new Dictionary<string, CandidateDisplayInfo>(StringComparer.Ordinal);
+        var uniqueLabels = new List<string>();
+        foreach (SandboxRunSummary s in trials)
+        {
+            if (map.ContainsKey(s.CandidateLabel))
+                continue;
+            map[s.CandidateLabel] = null!;
+            uniqueLabels.Add(s.CandidateLabel);
+        }
+
+        // Identify shop-package labels (non-baseline, non-real labels formatted with "(Xg)" cost suffix
+        // or multi-item comma-separated +/- tokens) so we can assign P1/P2/... badges and highlight diffs.
+        var parsedShopPackages = new Dictionary<string, (List<string> Tokens, string? CostSuffix)>(StringComparer.Ordinal);
+        foreach (string label in uniqueLabels)
+        {
+            if (IsBaselineCandidateLabel(label) || label.StartsWith("REAL", StringComparison.Ordinal))
+                continue;
+            if (TryParseShopPackageLabel(label, out List<string> tokens, out string? costSuffix))
+                parsedShopPackages[label] = (tokens, costSuffix);
+        }
+
+        bool usePackageBadges = parsedShopPackages.Count >= 2;
+        HashSet<string>? sharedTokens = null;
+        if (usePackageBadges && parsedShopPackages.Values.Any(p => p.Tokens.Count >= 2) &&
+            parsedShopPackages.Keys.Any(k => k.Length > 26))
+        {
+            foreach ((List<string> tokens, _) in parsedShopPackages.Values)
+            {
+                if (sharedTokens == null)
+                    sharedTokens = new HashSet<string>(tokens, StringComparer.Ordinal);
+                else
+                    sharedTokens.IntersectWith(tokens);
+            }
+            if (sharedTokens != null && sharedTokens.Count == 0)
+                sharedTokens = null;
+        }
+
+        int paletteIdx = 0;
+        int pkgIdx = 0;
+        foreach (string label in uniqueLabels)
+        {
+            bool isReal = label.StartsWith("REAL", StringComparison.Ordinal);
+            bool isBaseline = IsBaselineCandidateLabel(label);
+            int assignedPalette = (isReal || isBaseline) ? -1 : paletteIdx++;
+            string? badge = null;
+            string shortLabel = label;
+
+            if (usePackageBadges && parsedShopPackages.TryGetValue(label, out (List<string> Tokens, string? CostSuffix) parsed))
+            {
+                pkgIdx++;
+                badge = $"P{pkgIdx.ToString(CultureInfo.InvariantCulture)}";
+                if (sharedTokens != null && sharedTokens.Count > 0)
+                {
+                    List<string> uniqueToks = parsed.Tokens.Where(t => !sharedTokens.Contains(t)).ToList();
+                    string costClean = parsed.CostSuffix != null ? parsed.CostSuffix.Trim('(', ')') : "";
+                    if (uniqueToks.Count > 0)
+                    {
+                        string suffix = string.IsNullOrEmpty(costClean)
+                            ? $"(+{sharedTokens.Count} shared)"
+                            : $"({costClean}, +{sharedTokens.Count} shared)";
+                        shortLabel = $"{string.Join(", ", uniqueToks)} {suffix}";
+                    }
+                    else
+                    {
+                        string suffix = string.IsNullOrEmpty(costClean) ? "(shared core)" : $"({costClean}, core)";
+                        shortLabel = $"{string.Join(", ", parsed.Tokens)} {suffix}";
+                    }
+                }
+            }
+
+            map[label] = new CandidateDisplayInfo(label, shortLabel, badge, assignedPalette, isBaseline, isReal);
+        }
+
+        return map;
+    }
+
+    private static bool IsBaselineCandidateLabel(string label) =>
+        string.Equals(label, "Buy Nothing", StringComparison.Ordinal) ||
+        string.Equals(label, "Current State", StringComparison.Ordinal) ||
+        string.Equals(label, "Current State (No Action)", StringComparison.Ordinal) ||
+        string.Equals(label, "Current Deck", StringComparison.Ordinal) ||
+        string.Equals(label, "Skip (Current Deck)", StringComparison.Ordinal);
+
+    private static bool TryParseShopPackageLabel(string label, out List<string> tokens, out string? costSuffix)
+    {
+        tokens = new List<string>();
+        costSuffix = null;
+        if (string.IsNullOrWhiteSpace(label))
+            return false;
+
+        string body = label.Trim();
+        int openParen = body.LastIndexOf(" (", StringComparison.Ordinal);
+        if (openParen > 0 && body.EndsWith("g)", StringComparison.Ordinal))
+        {
+            string inner = body[(openParen + 2)..^2];
+            if (int.TryParse(inner, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+            {
+                costSuffix = body[(openParen + 1)..];
+                body = body[..openParen].Trim();
+            }
+        }
+
+        bool looksLikeShop = costSuffix != null || body.Contains(", +", StringComparison.Ordinal) || body.Contains(", -", StringComparison.Ordinal);
+        if (!looksLikeShop)
+            return false;
+
+        foreach (string part in body.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string tok = part.Trim();
+            if (tok.Length > 0)
+                tokens.Add(tok);
+        }
+        return tokens.Count > 0;
+    }
+
     public static List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> GroupByTarget(
         IReadOnlyList<SandboxRunSummary> trials)
     {
@@ -520,7 +661,7 @@ internal static class TrialTableLogic
         var indexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (SandboxRunSummary s in trials)
         {
-            string key = !string.IsNullOrEmpty(s.EncounterId) ? s.EncounterId : s.TargetName;
+            string key = GetTargetKey(s);
             string name = !string.IsNullOrEmpty(s.TargetName) ? s.TargetName : key;
             if (!indexByKey.TryGetValue(key, out int idx))
             {

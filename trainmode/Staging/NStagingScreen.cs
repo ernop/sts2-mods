@@ -881,13 +881,14 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             ? exactMerged
             : sessionHistory;
 
+        SandboxRunSummary? latestTrial = _altSeeds.LastSummary;
         bool hasMultiCandidates = displayed.Select(s => s.CandidateLabel).Distinct(StringComparer.Ordinal).Count() > 1;
-        _comparisonTable.UpdateGroups(hasMultiCandidates ? displayed : Array.Empty<SandboxRunSummary>());
+        _comparisonTable.UpdateGroups(hasMultiCandidates ? displayed : Array.Empty<SandboxRunSummary>(), highlightedTrial: latestTrial);
         _historyTable.SetShowCandidateColumn(hasMultiCandidates);
         _historyTable.SetShowSourceColumn(_activeScope != StateMatchScope.CurrentSession);
         _emptyHintLabel.Visible = displayed.Count == 0;
-        _rangeStrip.UpdateHistory(displayed, AltSeedSession.ComputeOutcomeRangeStats(displayed));
-        _historyTable.SetHistory(displayed);
+        _rangeStrip.UpdateHistory(displayed, AltSeedSession.ComputeOutcomeRangeStats(displayed), highlightedTrial: latestTrial);
+        _historyTable.SetHistory(displayed, highlightedTrial: latestTrial);
     }
 
     private void OnLastCardChoicePressed()

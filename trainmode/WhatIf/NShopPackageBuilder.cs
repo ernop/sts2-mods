@@ -95,7 +95,8 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             _catalog.MaxPotionSlots,
             selectedSpecs,
             removedTitle,
-            removalCost);
+            removalCost,
+            _catalog.HasShopRefillRelic);
 
         var muts = new List<HypotheticalMutation>(selectedSpecs.Count + 2);
         // Apply card removal BEFORE adding new cards so deck indices stay valid!
@@ -156,6 +157,31 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         TrainModeStyle.ApplyButtonTextStyle(_clearBtn, 12, TrainModeStyle.LightSlate, TrainModeStyle.Cream);
         _clearBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(ClearPackage));
         budgetBar.AddChild(_clearBtn);
+
+        if (_catalog.HasShopRefillRelic)
+        {
+            string relicName = string.IsNullOrWhiteSpace(_catalog.ShopRefillRelicName)
+                ? "Shop restock relic"
+                : _catalog.ShopRefillRelicName!;
+            var refillPanel = new PanelContainer
+            {
+                Name = "TrainModeShopRefillNotice",
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                TooltipText = "Replacement shop items roll from the real seed when you buy in the real shop. Buy first, then reopen Sim Shop Package to test the newly revealed stock.",
+            };
+            refillPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
+                new Color("261E11"), new Color("A87E32"), borderWidth: 1, radius: 5, padH: 8, padV: 5));
+            AddChild(refillPanel);
+
+            var refillLbl = new Label
+            {
+                Text = $"{relicName}: testing visible stock only — replacement items roll on real purchase and are not previewed.",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            TrainModeStyle.ApplyLabelStyle(refillLbl, 11, new Color("F4D68C"));
+            refillPanel.AddChild(refillLbl);
+        }
 
         // Visual scrollable shop rug
         var rugScroll = new ScrollContainer
@@ -548,7 +574,8 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             _catalog.MaxPotionSlots,
             selectedSpecs,
             remTitle,
-            remCost);
+            remCost,
+            _catalog.HasShopRefillRelic);
 
         _budgetLabel.Text = $"Gold: {_catalog.PlayerGold}g  |  Cart: {eval.TotalCost}g  |  Left: {eval.RemainingGold}g  |  Potions: {_catalog.CurrentPotionCount + eval.SelectedPotions}/{_catalog.MaxPotionSlots}";
         _clearBtn.Disabled = _controlsDisabled || (selectedSpecs.Count == 0 && !_removalEnabled);

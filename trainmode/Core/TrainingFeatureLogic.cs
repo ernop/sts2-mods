@@ -250,7 +250,8 @@ internal sealed record ShopCartEvaluation(
     bool CanAffordMoreGold,
     bool HasPotionCapacity,
     string CompactLabel,
-    string FullDescription);
+    string FullDescription,
+    string PackageKey = "");
 
 internal static class ShopPackageLogic
 {
@@ -283,34 +284,46 @@ internal static class ShopPackageLogic
         int maxPotionSlots,
         IReadOnlyList<ShopCartItemSpec> selected,
         string? removedCardTitle,
-        int removalCost)
+        int removalCost,
+        bool hasShopRefillRelic = false)
     {
-        int totalCost = selected.Sum(s => s.Cost) + (removedCardTitle != null ? removalCost : 0);
+        // Canonical ordering so selecting the same shop items in any order yields the same package identity.
+        List<ShopCartItemSpec> ordered = selected
+            .OrderBy(s => KindSortOrder(s.Kind))
+            .ThenBy(s => s.ShortTitle, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.Cost)
+            .ThenBy(s => s.Key, StringComparer.Ordinal)
+            .ToList();
+
+        int totalCost = ordered.Sum(s => s.Cost) + (!string.IsNullOrEmpty(removedCardTitle) ? removalCost : 0);
         int remainingGold = playerGold - totalCost;
-        int selectedPotions = selected.Count(s => s.IsPotion);
+        int selectedPotions = ordered.Count(s => s.IsPotion);
         bool hasPotionCap = currentPotions + selectedPotions < maxPotionSlots;
 
-        var tokens = new List<string>(selected.Count + 1);
-        foreach (ShopCartItemSpec item in selected)
-            tokens.Add("+" + Truncate(item.ShortTitle, 11));
+        var tokens = new List<string>(ordered.Count + 1);
+        var keyParts = new List<string>(ordered.Count + 2);
+        foreach (ShopCartItemSpec item in ordered)
+        {
+            string title = item.ShortTitle.Trim();
+            tokens.Add("+" + title);
+            keyParts.Add($"{item.Kind}:{title}:{item.Cost.ToString(CultureInfo.InvariantCulture)}");
+        }
         if (!string.IsNullOrEmpty(removedCardTitle))
-            tokens.Add("-" + Truncate(removedCardTitle, 11));
+        {
+            string rem = removedCardTitle.Trim();
+            tokens.Add("-" + rem);
+            keyParts.Add($"Remove:{rem}:{removalCost.ToString(CultureInfo.InvariantCulture)}");
+        }
 
-        string compact;
-        if (tokens.Count == 0)
-        {
-            compact = "Buy Nothing";
-        }
-        else if (tokens.Count <= 2)
-        {
-            compact = string.Join(" ", tokens);
-        }
-        else
-        {
-            compact = $"{tokens[0]} {tokens[1]} +{tokens.Count - 2} more";
-        }
-        if (compact.Length > 34)
-            compact = compact[..31] + "...";
+        string packageKey = keyParts.Count == 0
+            ? "BUY_NOTHING"
+            : string.Join("|", keyParts);
+
+        // Include every item + total gold cost so distinct multi-item packages never collide
+        // into the same CompactLabel (UI cells handle visual width with TrimEllipsis + P1/P2 badges).
+        string compact = tokens.Count == 0
+            ? "Buy Nothing"
+            : $"{string.Join(", ", tokens)} ({totalCost.ToString(CultureInfo.InvariantCulture)}g)";
 
         string fullDesc;
         if (tokens.Count == 0)
@@ -320,17 +333,19 @@ internal static class ShopPackageLogic
         else
         {
             var sb = new StringBuilder();
-            for (int i = 0; i < selected.Count; i++)
+            for (int i = 0; i < ordered.Count; i++)
             {
                 if (i > 0) sb.Append(", ");
-                sb.Append('+').Append(selected[i].ShortTitle).Append(" (").Append(selected[i].Cost).Append("g)");
+                sb.Append('+').Append(ordered[i].ShortTitle.Trim()).Append(" (").Append(ordered[i].Cost).Append("g)");
             }
             if (!string.IsNullOrEmpty(removedCardTitle))
             {
-                if (selected.Count > 0) sb.Append(", ");
-                sb.Append('-').Append(removedCardTitle).Append(" (").Append(removalCost).Append("g)");
+                if (ordered.Count > 0) sb.Append(", ");
+                sb.Append('-').Append(removedCardTitle.Trim()).Append(" (").Append(removalCost).Append("g)");
             }
             fullDesc = $"{sb} — Total {totalCost.ToString(CultureInfo.InvariantCulture)}g (left {remainingGold.ToString(CultureInfo.InvariantCulture)}g)";
+            if (hasShopRefillRelic && remainingGold > 0)
+                fullDesc += " · visible stock only (restocks unpreviewed)";
         }
 
         return new ShopCartEvaluation(
@@ -340,11 +355,17 @@ internal static class ShopPackageLogic
             remainingGold > 0,
             hasPotionCap,
             compact,
-            fullDesc);
+            fullDesc,
+            packageKey);
     }
 
-    private static string Truncate(string s, int maxLen) =>
-        s.Length <= maxLen ? s : s[..(maxLen - 1)] + "…";
+    private static int KindSortOrder(string kind) => kind switch
+    {
+        "Card" => 0,
+        "Relic" => 1,
+        "Potion" => 2,
+        _ => 3,
+    };
 }
 
 internal sealed record MonsterPatternChain(

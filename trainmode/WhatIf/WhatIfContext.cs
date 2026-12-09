@@ -42,7 +42,9 @@ internal sealed record ShopSimCatalog(
     IReadOnlyList<ShopSimCardItem> Cards,
     IReadOnlyList<ShopSimRelicItem> Relics,
     IReadOnlyList<ShopSimPotionItem> Potions,
-    int? CardRemovalCost);
+    int? CardRemovalCost,
+    bool HasShopRefillRelic = false,
+    string? ShopRefillRelicName = null);
 
 internal sealed class WhatIfDecisionSession
 {

@@ -498,11 +498,54 @@ internal static class TrainModeTests
         expect(!ShopPackageLogic.CanAddItem(100, 1, 2, new[] { itemCard }, 35, itemPotion1), "Removal cost (35g) reduces remaining gold below 30g");
 
         var evalEmpty = ShopPackageLogic.EvaluateCart(100, 0, 3, Array.Empty<ShopCartItemSpec>(), null, 75);
-        expect(evalEmpty.CompactLabel == "Buy Nothing" && evalEmpty.TotalCost == 0 && evalEmpty.RemainingGold == 100, "Empty cart evaluates cleanly");
-        var evalMulti = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard, itemPotion1, itemPotion2 }, "Strike", 50);
-        expect(evalMulti.TotalCost == 150 && evalMulti.RemainingGold == 50 && evalMulti.SelectedPotions == 2 &&
-               evalMulti.CompactLabel.Contains("+2 more", StringComparison.Ordinal) && evalMulti.CompactLabel.Length <= 34,
-            $"Multi-item shop evaluation accurate: '{evalMulti.CompactLabel}'");
+        expect(evalEmpty.CompactLabel == "Buy Nothing" && evalEmpty.TotalCost == 0 && evalEmpty.RemainingGold == 100 && evalEmpty.PackageKey == "BUY_NOTHING",
+            "Empty cart evaluates cleanly");
+        var evalMultiA = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard, itemPotion1, itemPotion2 }, "Strike", 50);
+        var evalMultiAReordered = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemPotion2, itemCard, itemPotion1 }, "Strike", 50);
+        var evalMultiB = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard, itemPotion1, itemPotion2 }, "Defend", 50);
+        var evalMultiC = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard, itemPotion1 }, "Strike", 50);
+        expect(evalMultiA.TotalCost == 150 && evalMultiA.RemainingGold == 50 && evalMultiA.SelectedPotions == 2 &&
+               evalMultiA.CompactLabel.Contains("+Battle Trance", StringComparison.Ordinal) &&
+               evalMultiA.CompactLabel.Contains("-Strike", StringComparison.Ordinal) &&
+               evalMultiA.CompactLabel.EndsWith("(150g)", StringComparison.Ordinal),
+            $"Multi-item shop evaluation keeps all items and cost: '{evalMultiA.CompactLabel}'");
+        expect(evalMultiA.CompactLabel == evalMultiAReordered.CompactLabel && evalMultiA.PackageKey == evalMultiAReordered.PackageKey,
+            "Canonical shop cart order yields identical package label and key");
+        expect(evalMultiA.CompactLabel != evalMultiB.CompactLabel && evalMultiA.PackageKey != evalMultiB.PackageKey &&
+               evalMultiA.CompactLabel != evalMultiC.CompactLabel,
+            "Distinct 3+ item shop packages sharing first items never collide");
+
+        // Shop restock relic (e.g. The Courier) appends zero-leak visible-stock note when gold remains
+        var evalCourier = ShopPackageLogic.EvaluateCart(200, 0, 3, new[] { itemCard }, null, 50, hasShopRefillRelic: true);
+        expect(evalCourier.FullDescription.Contains("visible stock only", StringComparison.Ordinal),
+            $"Courier shop evaluation notes visible-stock limitation: '{evalCourier.FullDescription}'");
+
+        // Candidate display map distinguishes shop packages with P1/P2/P3 badges and shared-item diff labels
+        var pkgBase = MkTrial("ALT_P0", evalEmpty.CompactLabel, SandboxOutcome.Victory, 60, 48, 5) with { TrialId = "tr_p0", EncounterId = "ELITE_A", TargetName = "Elite A" };
+        var pkg1 = MkTrial("ALT_P1", evalMultiA.CompactLabel, SandboxOutcome.Victory, 60, 56, 3) with { TrialId = "tr_p1", EncounterId = "ELITE_A", TargetName = "Elite A" };
+        var pkg2 = MkTrial("ALT_P2", evalMultiB.CompactLabel, SandboxOutcome.Victory, 60, 54, 4) with { TrialId = "tr_p2", EncounterId = "ELITE_A", TargetName = "Elite A" };
+        var pkg3 = MkTrial("ALT_P3", evalMultiC.CompactLabel, SandboxOutcome.Victory, 60, 52, 4) with { TrialId = "tr_p3", EncounterId = "ELITE_A", TargetName = "Elite A" };
+        Dictionary<string, CandidateDisplayInfo> pkgMap = TrialTableLogic.BuildCandidateDisplayMap(new[] { pkgBase, pkg1, pkg2, pkg3 });
+        expect(pkgMap[evalEmpty.CompactLabel].IsBaseline && pkgMap[evalEmpty.CompactLabel].BadgeTag == null,
+            "Buy Nothing stays neutral baseline without P-badge");
+        expect(pkgMap[evalMultiA.CompactLabel].BadgeTag == "P1" &&
+               pkgMap[evalMultiB.CompactLabel].BadgeTag == "P2" &&
+               pkgMap[evalMultiC.CompactLabel].BadgeTag == "P3",
+            "Shop packages receive distinct sequential P1/P2/P3 badges");
+        expect(pkgMap[evalMultiA.CompactLabel].PaletteIndex != pkgMap[evalMultiB.CompactLabel].PaletteIndex &&
+               pkgMap[evalMultiB.CompactLabel].PaletteIndex != pkgMap[evalMultiC.CompactLabel].PaletteIndex,
+            "Shop packages receive distinct palette indices");
+        expect(pkgMap[evalMultiA.CompactLabel].ShortLabel.Contains("-Strike", StringComparison.Ordinal) &&
+               pkgMap[evalMultiB.CompactLabel].ShortLabel.Contains("-Defend", StringComparison.Ordinal) &&
+               pkgMap[evalMultiA.CompactLabel].ShortLabel != pkgMap[evalMultiB.CompactLabel].ShortLabel,
+            $"Shared-prefix shop packages highlight distinguishing items ('{pkgMap[evalMultiA.CompactLabel].ShortLabel}' vs '{pkgMap[evalMultiB.CompactLabel].ShortLabel}')");
+
+        // Latest-trial matching and tooltip marker
+        expect(TrialTableLogic.IsSameTrial(pkg3, pkg3 with { TurnsTaken = 4 }) && !TrialTableLogic.IsSameTrial(pkg3, pkg2),
+            "IsSameTrial matches by TrialId cleanly");
+        expect(TrialTableLogic.GetTargetKey(pkg3) == "ELITE_A", "GetTargetKey returns EncounterId when present");
+        expect(TrialTableLogic.BuildRowTooltip(4, pkg3, isLatest: true).StartsWith("[LATEST RUN] ", StringComparison.Ordinal),
+            "Latest trial tooltip marks [LATEST RUN]");
 
         // Stolen card outcome + Cancelled trial exclusion, ranking, debrief, and store persistence
         var tClean = MkTrial("ALT_CLEAN", "Current State", SandboxOutcome.Victory, 60, 56, 3) with { TrialId = "tr_clean" };

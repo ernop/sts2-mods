@@ -333,6 +333,7 @@ internal static class WhatIfHost
         }
 
         int? removalCost = inv.CardRemovalEntry is { IsStocked: true } rem ? rem.Cost : null;
+        string? refillRelicName = DetectShopRefillSourceName(state, me, inv);
         var catalog = new ShopSimCatalog(
             me.Gold,
             me.Potions.Count(),
@@ -340,7 +341,9 @@ internal static class WhatIfHost
             cards,
             relics,
             potions,
-            removalCost);
+            removalCost,
+            HasShopRefillRelic: refillRelicName != null,
+            ShopRefillRelicName: refillRelicName);
 
         AltSeedSession altSeeds = Sessions.GetValue(sessionKey, _ => new AltSeedSession(state.Rng.StringSeed));
         return new WhatIfDecisionSession(
@@ -349,6 +352,37 @@ internal static class WhatIfHost
             new[] { new WhatIfCandidate("Buy Nothing", Array.Empty<HypotheticalMutation>(), $"{me.Gold}g") },
             me.Creature.CurrentHp,
             shopCatalog: catalog);
+    }
+
+    private static string? DetectShopRefillSourceName(RunState state, Player me, MerchantInventory inv)
+    {
+        // Pure read-only check on already-visible merchant entries and active hook listeners (e.g. The Courier).
+        // Never touches RunRng/PlayerRng or peeks replacement stock.
+        MerchantEntry? sampleEntry =
+            inv.CharacterCardEntries.Cast<MerchantEntry>().FirstOrDefault() ??
+            inv.ColorlessCardEntries.Cast<MerchantEntry>().FirstOrDefault() ??
+            inv.RelicEntries.Cast<MerchantEntry>().FirstOrDefault() ??
+            inv.PotionEntries.Cast<MerchantEntry>().FirstOrDefault();
+        if (sampleEntry == null)
+            return null;
+
+        try
+        {
+            foreach (AbstractModel listener in state.IterateHookListeners(null))
+            {
+                if (!listener.ShouldRefillMerchantEntry(sampleEntry, me))
+                    continue;
+                if (listener is RelicModel relic)
+                    return GuideResolver.SafeLocText(relic.Title, relic.Id.Entry);
+                return listener.Id.Entry;
+            }
+        }
+        catch
+        {
+            // Fall through to null if a hook listener throws unexpectedly.
+        }
+
+        return null;
     }
 
     internal static WhatIfDecisionSession? BuildForRestSite(NRestSiteRoom screen)
