@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
@@ -126,7 +127,7 @@ internal static class StagingController
         }
 
         rm.ActionExecutor.Pause();
-        if (room is CombatRoom cr && altSeeds.History.Count > 0)
+        if (room is CombatRoom cr && altSeeds.History.Any(s => !s.IsCancelledEffective))
         {
             PostCombatDebriefHost.ArmForRealCombat(
                 state.TotalFloor,

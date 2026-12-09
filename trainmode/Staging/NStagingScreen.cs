@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Rooms;
@@ -275,8 +276,17 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _rangeStrip = new NOutcomeRangeStrip();
         rightBox.AddChild(_rangeStrip);
 
-        _historyTable = new NTrialHistoryTable(showCandidateColumn: false);
+        _historyTable = new NTrialHistoryTable(
+            showCandidateColumn: false,
+            onToggleCancelled: OnToggleTrialCancelled);
         rightBox.AddChild(_historyTable);
+    }
+
+    private void OnToggleTrialCancelled(SandboxRunSummary summary, bool isCancelled)
+    {
+        _altSeeds.SetTrialCancelled(summary, isCancelled);
+        RunStateRecorder.SetTrialCancelled(summary.TrialId, isCancelled);
+        RefreshSummary();
     }
 
     internal void RefreshSummary()
@@ -366,6 +376,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                 : _altSeeds.NextFreshSeed();
             await _onRunAltSeed(seed, replayLast);
             RefreshSummary();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] Staging practice run failed: {ex}");
         }
         finally
         {

@@ -78,6 +78,12 @@ internal static class SandboxSession
         _completionTcs?.TrySetResult(SandboxOutcome.EndedEarly);
     }
 
+    internal static void NotifyCancelled()
+    {
+        if (!IsInSandbox) return;
+        _completionTcs?.TrySetResult(SandboxOutcome.Cancelled);
+    }
+
     internal static void NotifyRoomCompleted()
     {
         if (!IsInSandbox) return;
@@ -255,10 +261,17 @@ internal static class RunManager_ProceedTerminalAsync_SandboxGuard
 [HarmonyPatch(typeof(NMapScreen), "Open")]
 internal static class NMapScreen_Open_SandboxGuard
 {
-    private static bool Prefix(ref NMapScreen __result)
+    private static bool Prefix(NMapScreen __instance, bool isOpenedFromTopBar, ref NMapScreen __result)
     {
         if (!ModRuntime.Enabled || !SandboxSession.IsInSandbox) return true;
-        __result = NMapScreen.Instance!;
+        if (isOpenedFromTopBar)
+        {
+            // Allow inspecting the map via M / top-bar Map button mid-sandbox without exiting
+            // the sample event/combat; keep travel disabled so closing returns straight to the room.
+            __instance.SetTravelEnabled(enabled: false);
+            return true;
+        }
+        __result = __instance;
         SandboxSession.NotifyRoomCompleted();
         return false;
     }

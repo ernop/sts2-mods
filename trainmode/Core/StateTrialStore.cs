@@ -111,7 +111,15 @@ internal sealed record TrialRecord(
     List<string> PotionsGained,
     List<string> DeckChanges,
     List<string> RelicCounterChanges,
-    string RemainingEnemiesSummary);
+    string RemainingEnemiesSummary,
+    List<string>? CardsStolen = null,
+    bool IsCancelled = false);
+
+internal sealed record TrialStatusUpdate(
+    int SchemaVersion,
+    string TrialId,
+    bool IsCancelled,
+    string TimestampUtc);
 
 internal sealed record MatchedTrial(
     TrialRecord Trial,
@@ -379,6 +387,7 @@ internal sealed class StateTrialStore
     private readonly string _directoryPath;
     private readonly string _statesPath;
     private readonly string _trialsPath;
+    private readonly string _updatesPath;
 
     private readonly Dictionary<string, StateSnapshot> _statesById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TrialRecord>> _trialsByCombatHash = new(StringComparer.Ordinal);
@@ -405,6 +414,7 @@ internal sealed class StateTrialStore
         _directoryPath = directoryPath;
         _statesPath = Path.Combine(directoryPath, "states.jsonl");
         _trialsPath = Path.Combine(directoryPath, "trials.jsonl");
+        _updatesPath = Path.Combine(directoryPath, "trial_updates.jsonl");
         ReloadFromDisk();
     }
 
@@ -461,6 +471,27 @@ internal sealed class StateTrialStore
                     }
                 }
             }
+
+            if (File.Exists(_updatesPath))
+            {
+                foreach (string rawLine in File.ReadLines(_updatesPath, Encoding.UTF8))
+                {
+                    if (string.IsNullOrWhiteSpace(rawLine))
+                        continue;
+                    try
+                    {
+                        TrialStatusUpdate? upd = JsonSerializer.Deserialize<TrialStatusUpdate>(rawLine, JsonOptions);
+                        if (upd != null && !string.IsNullOrEmpty(upd.TrialId))
+                            ApplyTrialCancelledLocked(upd.TrialId, upd.IsCancelled);
+                        else
+                            LoadedSkippedLines++;
+                    }
+                    catch (JsonException)
+                    {
+                        LoadedSkippedLines++;
+                    }
+                }
+            }
         }
     }
 
@@ -489,6 +520,26 @@ internal sealed class StateTrialStore
 
             AppendLineLocked(_trialsPath, JsonSerializer.Serialize(trial, JsonOptions));
             IndexTrialLocked(trial);
+        }
+    }
+
+    public bool SetTrialCancelled(string trialId, bool isCancelled)
+    {
+        if (string.IsNullOrEmpty(trialId))
+            return false;
+
+        lock (_gate)
+        {
+            if (!_trialIds.Contains(trialId))
+                return false;
+
+            var update = new TrialStatusUpdate(
+                StateSnapshotHasher.CurrentSchemaVersion,
+                trialId,
+                isCancelled,
+                DateTimeOffset.UtcNow.ToString("O"));
+            AppendLineLocked(_updatesPath, JsonSerializer.Serialize(update, JsonOptions));
+            return ApplyTrialCancelledLocked(trialId, isCancelled);
         }
     }
 
@@ -563,7 +614,45 @@ internal sealed class StateTrialStore
             HpDiffFromCurrent: match.HpDiffFromQuery,
             RecordedAtUtc: t.TimestampUtc,
             EncounterId: t.EncounterId,
-            TrialId: t.TrialId);
+            TrialId: t.TrialId,
+            CardsStolen: t.CardsStolen ?? (IReadOnlyList<string>)Array.Empty<string>(),
+            IsCancelled: t.IsCancelled || t.Outcome == SandboxOutcome.Cancelled);
+    }
+
+    private bool ApplyTrialCancelledLocked(string trialId, bool isCancelled)
+    {
+        int idx = _allTrials.FindIndex(t => string.Equals(t.TrialId, trialId, StringComparison.Ordinal));
+        if (idx < 0)
+            return false;
+
+        TrialRecord prev = _allTrials[idx];
+        SandboxOutcome updatedOutcome = !isCancelled && prev.Outcome == SandboxOutcome.Cancelled
+            ? SandboxOutcome.EndedEarly
+            : prev.Outcome;
+        TrialRecord updated = prev with { IsCancelled = isCancelled, Outcome = updatedOutcome };
+        _allTrials[idx] = updated;
+
+        if (_statesById.TryGetValue(updated.StateId, out StateSnapshot? st))
+        {
+            ReplaceInBucket(_trialsByCombatHash, st.CombatStateHash, updated);
+            ReplaceInBucket(_trialsByLoadoutHash, st.LoadoutHash, updated);
+            ReplaceInBucket(_trialsByDeckRelicHash, st.DeckRelicHash, updated);
+        }
+        return true;
+    }
+
+    private static void ReplaceInBucket(Dictionary<string, List<TrialRecord>> dict, string key, TrialRecord updated)
+    {
+        if (!dict.TryGetValue(key, out List<TrialRecord>? list))
+            return;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i].TrialId, updated.TrialId, StringComparison.Ordinal))
+            {
+                list[i] = updated;
+                break;
+            }
+        }
     }
 
     private void RecordStateLocked(StateSnapshot snapshot)

@@ -504,6 +504,109 @@ internal static class TrainModeTests
                evalMulti.CompactLabel.Contains("+2 more", StringComparison.Ordinal) && evalMulti.CompactLabel.Length <= 34,
             $"Multi-item shop evaluation accurate: '{evalMulti.CompactLabel}'");
 
+        // Stolen card outcome + Cancelled trial exclusion, ranking, debrief, and store persistence
+        var tClean = MkTrial("ALT_CLEAN", "Current State", SandboxOutcome.Victory, 60, 56, 3) with { TrialId = "tr_clean" };
+        var tStolen = MkTrial("ALT_STOLEN", "Current State", SandboxOutcome.Victory, 60, 60, 4) with
+        {
+            TrialId = "tr_stolen",
+            CardsStolen = new[] { "Bash+" },
+        };
+        var tCancelled = MkTrial("ALT_CANC", "Current State", SandboxOutcome.Cancelled, 60, 10, 8, potUsed: new[] { "FIRE_POTION" }) with
+        {
+            TrialId = "tr_canc",
+            IsCancelled = true,
+        };
+
+        expect(TrialTableLogic.FormatOutcome(tClean) == "Victory", "Clean win formats as Victory");
+        expect(TrialTableLogic.FormatOutcome(tStolen) == "Win (Stolen)", $"Stolen win formats as Win (Stolen), got '{TrialTableLogic.FormatOutcome(tStolen)}'");
+        expect(TrialTableLogic.FormatOutcome(tCancelled) == "Cancelled", "Cancelled trial formats as Cancelled");
+        expect(TrialTableLogic.FormatOtherChanges(tStolen).StartsWith("Stolen: Bash+", StringComparison.Ordinal),
+            $"FormatOtherChanges leads with stolen card, got '{TrialTableLogic.FormatOtherChanges(tStolen)}'");
+        expect(TrialTableLogic.BuildRowTooltip(2, tStolen).Contains("Cards Stolen: Bash+", StringComparison.Ordinal),
+            "Row tooltip lists stolen cards");
+        expect(TrialTableLogic.BuildRowTooltip(3, tCancelled).Contains("Status: Cancelled", StringComparison.Ordinal),
+            "Row tooltip marks cancelled status");
+
+        var mixedList = new[] { tCancelled, tStolen, tClean };
+        OutcomeRangeStats mixedStats = AltSeedSession.ComputeOutcomeRangeStats(mixedList);
+        expect(mixedStats.Trials == 2 && mixedStats.Wins == 2 && mixedStats.Cancelled == 1,
+            $"Cancelled trial excluded from active stats (got {mixedStats.Trials} active, {mixedStats.Cancelled} cancelled)");
+        expect(mixedStats.MaxHpLost == 4 && mixedStats.TotalPotionsUsed == 0,
+            $"Cancelled trial's -50 HP and potion excluded (got maxLost={mixedStats.MaxHpLost}, pots={mixedStats.TotalPotionsUsed})");
+        expect(mixedStats.TrialsWithStolenCards == 1 && mixedStats.TotalCardsStolen == 1,
+            "Stolen card counts tracked in OutcomeRangeStats");
+
+        List<IndexedTrial> rankSort = TrialTableLogic.Sort(mixedList, TrialSortColumn.Result, descending: false);
+        expect(rankSort[0].Summary.AltSeed == "ALT_CLEAN" &&
+               rankSort[1].Summary.AltSeed == "ALT_STOLEN" &&
+               rankSort[2].Summary.AltSeed == "ALT_CANC",
+            "Result sort ranks Clean Win < Win (Stolen) < Cancelled");
+
+        // Toggle cancel/restore in AltSeedSession
+        var cancelSession = new AltSeedSession("REALSEED9999");
+        cancelSession.RecordSummary(tClean);
+        cancelSession.RecordSummary(tStolen);
+        expect(cancelSession.SetTrialCancelled(tStolen, true), "SetTrialCancelled marks session trial cancelled");
+        expect(cancelSession.GetOutcomeRangeStats().Trials == 1 && cancelSession.GetOutcomeRangeStats().Cancelled == 1,
+            "Session stats exclude retroactively cancelled trial");
+        expect(cancelSession.SetTrialCancelled(tStolen, false), "SetTrialCancelled restores cancelled session trial");
+        expect(cancelSession.GetOutcomeRangeStats().Trials == 2 && cancelSession.GetOutcomeRangeStats().TrialsWithStolenCards == 1,
+            "Restored trial returns to session stats with stolen card intact");
+
+        // PostCombatDebriefLogic excludes cancelled sims and handles stolen cards
+        var realClean = tClean with { IsReal = true, EndHpFinal = 55, EndHpBeforePostCombatHeals = 55, EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" };
+        var simClean = tClean with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" }; // -4 HP, clean
+        var simStolen = tStolen with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" }; // 0 HP, stolen card
+        var simCanc = tCancelled with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" };
+        DebriefMetrics hopperDebrief = PostCombatDebriefLogic.Build(realClean, new[] { simClean, simStolen, simCanc }, "THIEVING_HOPPER_WEAK", "Thieving Hopper");
+        expect(hopperDebrief.MatchingSims.Count == 2, "Debrief excludes cancelled sim");
+        expect(hopperDebrief.ComparisonHeadline.Contains("1 stolen", StringComparison.Ordinal) &&
+               hopperDebrief.ComparisonHeadline.Contains("beat 1/2", StringComparison.Ordinal),
+            $"Clean real win beats stolen-card sim despite 0 HP loss on stolen sim: '{hopperDebrief.ComparisonHeadline}'");
+
+        var realStolen = realClean with { EndHpFinal = 60, EndHpBeforePostCombatHeals = 60, CardsStolen = new[] { "Strike" } };
+        DebriefMetrics realStolenDebrief = PostCombatDebriefLogic.Build(realStolen, new[] { simClean }, "THIEVING_HOPPER_WEAK", "Thieving Hopper");
+        expect(realStolenDebrief.RealHeadline.Contains("Win (Stolen)", StringComparison.Ordinal) &&
+               realStolenDebrief.RealHeadline.Contains("Stolen: Strike", StringComparison.Ordinal),
+            $"Real debrief headline notes stolen card: '{realStolenDebrief.RealHeadline}'");
+        expect(realStolenDebrief.ComparisonHeadline.Contains("beat 0/1", StringComparison.Ordinal),
+            $"Real stolen-card run does not beat clean sim: '{realStolenDebrief.ComparisonHeadline}'");
+
+        // StateTrialStore persists CardsStolen and SetTrialCancelled updates across reload
+        string tempCancelDir = Path.Combine(Path.GetTempPath(), $"trainmode_cancel_store_{Guid.NewGuid():N}");
+        try
+        {
+            var cStore = new StateTrialStore(tempCancelDir);
+            var recStolen = new TrialRecord(
+                StateSnapshotHasher.CurrentSchemaVersion,
+                "tr_hopper_1", "2026-12-08T06:00:00Z", false, TrialSourceKind.StagingPractice,
+                snap1.StateId, snap1.StateId, new List<string>(), "run_test", "REALSEED1",
+                "OVERGROWTH", 0, 2, 2, 100, "Combat", "THIEVING_HOPPER_WEAK", "Thieving Hopper",
+                "Current State", "ALT_HOPPER", true, SandboxOutcome.Victory, 4, 60, 80, 60, 60, 80, 0,
+                new List<string>(), new List<string>(), new List<string>(), new List<string>(), "",
+                CardsStolen: new List<string> { "Bash+" }, IsCancelled: false);
+            cStore.RecordTrial(snap1, recStolen);
+            expect(cStore.SetTrialCancelled("tr_hopper_1", true), "Store marks trial cancelled");
+
+            var cReload1 = new StateTrialStore(tempCancelDir);
+            MatchedTrial mCanc = cReload1.QueryMatchingTrials(snap1, "THIEVING_HOPPER_WEAK", StateMatchScope.ExactState).Single();
+            SandboxRunSummary sCanc = StateTrialStore.ToSandboxRunSummary(mCanc);
+            expect(sCanc.IsCancelledEffective && sCanc.HasStolenCards && sCanc.StolenCards[0] == "Bash+",
+                "Reloaded store preserves CardsStolen and cancelled flag");
+
+            expect(cReload1.SetTrialCancelled("tr_hopper_1", false), "Store restores cancelled trial");
+            var cReload2 = new StateTrialStore(tempCancelDir);
+            SandboxRunSummary sRestored = StateTrialStore.ToSandboxRunSummary(
+                cReload2.QueryMatchingTrials(snap1, "THIEVING_HOPPER_WEAK", StateMatchScope.ExactState).Single());
+            expect(!sRestored.IsCancelledEffective && sRestored.Outcome == SandboxOutcome.Victory && sRestored.StolenCards[0] == "Bash+",
+                "Restored trial reloads with original Victory outcome and CardsStolen");
+        }
+        finally
+        {
+            if (Directory.Exists(tempCancelDir))
+                Directory.Delete(tempCancelDir, recursive: true);
+        }
+
         Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
 }

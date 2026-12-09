@@ -10,6 +10,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Odds;
@@ -33,10 +34,13 @@ internal sealed record SandboxPreparedState(
     int PreStartGold,
     IReadOnlyList<string> PreStartPotions,
     IReadOnlyDictionary<string, int> PreStartDeckCounts,
-    IReadOnlyDictionary<string, int> PreStartRelicAmounts)
+    IReadOnlyDictionary<string, int> PreStartRelicAmounts,
+    int PreStartRemovedCardsCount = 0,
+    int PreStartStolenLoot = 0)
 {
     public SandboxPreparedState WithPostMutationBaseline(IReadOnlyList<string> notes)
     {
+        PlayerMapPointHistoryEntry? hist = SandboxSanitizer.TryGetPlayerHistoryEntry(SandboxState, SandboxPlayer);
         return this with
         {
             AppliedMutationNotes = notes,
@@ -46,6 +50,8 @@ internal sealed record SandboxPreparedState(
             PreStartPotions = SandboxPlayer.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList(),
             PreStartDeckCounts = SandboxSanitizer.CountDeckEntries(SandboxPlayer),
             PreStartRelicAmounts = SandboxSanitizer.CaptureRelicAmounts(SandboxPlayer),
+            PreStartRemovedCardsCount = hist?.CardsRemoved.Count ?? 0,
+            PreStartStolenLoot = hist?.StolenLoot ?? 0,
         };
     }
 }
@@ -82,6 +88,9 @@ internal static class SandboxSanitizer
         if (!cloned.Success || cloned.SaveData == null)
             throw new InvalidOperationException($"Failed to deep-clone SerializableRun snapshot: {cloned.Status} ({cloned.ErrorMessage})");
         RunState sandboxState = RunState.FromSerializable(cloned.SaveData);
+        RunState? realState = RunManager.Instance.DebugOnlyGetState();
+        if (realState?.Map != null && realState.Map is not NullActMap)
+            sandboxState.Map = realState.Map;
         string altSeed = scenario.AltSeed;
 
         // 1. Replace RunRngSet (all 12 Xoshiro256** streams + Seed + StringSeed).
@@ -142,6 +151,7 @@ internal static class SandboxSanitizer
         var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
         var preDeckCounts = CountDeckEntries(me);
         var preRelics = CaptureRelicAmounts(me);
+        PlayerMapPointHistoryEntry? hist = TryGetPlayerHistoryEntry(sandboxState, me);
 
         return new SandboxPreparedState(
             sandboxState,
@@ -155,7 +165,9 @@ internal static class SandboxSanitizer
             me.Gold,
             prePotions,
             preDeckCounts,
-            preRelics);
+            preRelics,
+            hist?.CardsRemoved.Count ?? 0,
+            hist?.StolenLoot ?? 0);
     }
 
     /// <summary>
@@ -332,6 +344,9 @@ internal static class SandboxSanitizer
             });
         }
     }
+
+    internal static PlayerMapPointHistoryEntry? TryGetPlayerHistoryEntry(RunState? state, Player player) =>
+        state?.CurrentMapPointHistoryEntry?.PlayerStats?.FirstOrDefault(e => e.PlayerId == player.NetId);
 
     internal static Dictionary<string, int> CountDeckEntries(Player player)
     {

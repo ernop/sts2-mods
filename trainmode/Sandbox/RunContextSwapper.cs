@@ -7,10 +7,14 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
+using MegaCrit.Sts2.Core.Nodes.Pooling;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -115,6 +119,21 @@ internal static class RunContextSwapper
         NSceneContainer container = game.RootSceneContainer;
         SceneContainerCurrentField.SetValue(container, sandboxNRun);
         container.AddChildSafely(sandboxNRun);
+
+        // 8. Populate sandbox MapScreen with the current ActMap (read-only, travel disabled) so
+        //    pressing M or clicking the top-bar Map icon inside a sandbox displays the real act map.
+        if (sandboxState.Map != null && sandboxState.Map is not NullActMap && sandboxNRun.GlobalUi?.MapScreen != null)
+        {
+            sandboxNRun.GlobalUi.MapScreen.SetMap(sandboxState.Map, sandboxState.Rng.Seed, clearDrawings: true);
+            MapCoord? markerCoord = sandboxState.CurrentMapCoord ?? sandboxState.Map.StartingMapPoint?.coord;
+            if (markerCoord.HasValue)
+            {
+                try { sandboxNRun.GlobalUi.MapScreen.InitMarker(markerCoord.Value); }
+                catch { /* marker optional if coord not in map */ }
+            }
+            sandboxNRun.GlobalUi.MapScreen.SetTravelEnabled(enabled: false);
+        }
+
         ActiveScreenContext.Instance.Update();
 
         return saved;
@@ -129,11 +148,24 @@ internal static class RunContextSwapper
         // 1. Run STS2's own CleanUp(graceful: true) while sandboxNRun is still _currentScene so
         //    overlays, audio loops, combat, synchronizers, and lobbies tear down natively.
         try { rm.CleanUp(graceful: true); }
-        catch { /* ensure real context restoration always completes */ }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] Sandbox CleanUp failed during restore: {ex}");
+        }
 
-        // 2. Remove and free sandbox NRun before restoring real listeners/fields.
+        // 2. Detach and rescue all IPoolable descendants (NCard, NGridCardHolder) BEFORE removing
+        //    or freeing sandboxNRun. Otherwise:
+        //    (a) NCardExhaustQuickVfx._ExitTree() calls _cardNode.QueueFreeSafely() mid-RemoveChild,
+        //        where RemoveChild fails ("Parent node is busy"), leaving _cardNode under sandboxNRun
+        //        to be disposed by QueueFree() right before deferred NodePool.Free() puts the dead
+        //        NCard back into NodePool<NCard> — crashing the next fight's Turn 1 draw; and
+        //    (b) any remaining pooled card/holder in hand or piles gets disposed while still in pool.
         if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
         {
+            int rescued = DetachAndRescuePoolables(saved.SandboxNRun);
+            if (rescued > 0)
+                Log.Info($"[TrainingMode] Sandbox teardown rescued {rescued} pooled node(s) before freeing sandbox NRun");
+
             if (game != null)
                 game.RootSceneContainer.RemoveChildSafely(saved.SandboxNRun);
             saved.SandboxNRun.QueueFreeSafely();
@@ -168,5 +200,47 @@ internal static class RunContextSwapper
         }
 
         ActiveScreenContext.Instance.Update();
+    }
+
+    private static int DetachAndRescuePoolables(Node root)
+    {
+        var found = new List<(Node Node, bool ParentFreesOnExit)>();
+        CollectPoolablesPostOrder(root, found);
+        int rescued = 0;
+        foreach ((Node node, bool parentFreesOnExit) in found)
+        {
+            if (!GodotObject.IsInstanceValid(node))
+                continue;
+            try
+            {
+                node.GetParent()?.RemoveChild(node);
+                if (!parentFreesOnExit)
+                    node.QueueFreeSafely();
+                rescued++;
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[TrainingMode] Failed to rescue pooled node {node.GetType().Name}: {ex}");
+            }
+        }
+        return rescued;
+    }
+
+    private static void CollectPoolablesPostOrder(Node current, List<(Node Node, bool ParentFreesOnExit)> results)
+    {
+        if (!GodotObject.IsInstanceValid(current))
+            return;
+        int count = current.GetChildCount();
+        for (int i = 0; i < count; i++)
+            CollectPoolablesPostOrder(current.GetChild(i), results);
+        if (current is IPoolable)
+        {
+            // NCardExhaustQuickVfx._ExitTree() unconditionally calls _cardNode.QueueFreeSafely()
+            // whenever !_isFinishing (without checking IsAncestorOf). Detaching prevents both the
+            // "Parent node is busy" error and QueueFree disposal while letting _ExitTree() perform
+            // the single deferred NodePool.Free() cleanly without a duplicate-free warning.
+            bool parentFreesOnExit = current.GetParent() is NCardExhaustQuickVfx;
+            results.Add((current, parentFreesOnExit));
+        }
     }
 }

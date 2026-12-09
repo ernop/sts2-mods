@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Runs;
@@ -648,7 +649,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             var historyTable = new NTrialHistoryTable(
                 showCandidateColumn: true,
                 showSourceColumn: showSourceCol,
-                embedWithoutInnerScroll: true);
+                embedWithoutInnerScroll: true,
+                onToggleCancelled: OnToggleTrialCancelled);
             if (_perTargetSorts.TryGetValue(targetKey, out (TrialSortColumn Col, bool Desc) savedSort))
                 historyTable.SetSort(savedSort.Col, savedSort.Desc);
             string capturedTargetKey = targetKey;
@@ -656,6 +658,13 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             historyTable.SetHistory(groupTrials);
             sectionVbox.AddChild(historyTable);
         }
+    }
+
+    private void OnToggleTrialCancelled(SandboxRunSummary summary, bool isCancelled)
+    {
+        _session.AltSeeds.SetTrialCancelled(summary, isCancelled);
+        RunStateRecorder.SetTrialCancelled(summary.TrialId, isCancelled);
+        RefreshScorecard();
     }
 
     private async void RunSimulationAsync(bool replayLast)
@@ -701,6 +710,10 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             SandboxRunSummary summary = await DetachedSandboxRunner.RunAsync(scenario);
             _session.AltSeeds.RecordSummary(summary);
             RefreshScorecard();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] What-If simulation failed: {ex}");
         }
         finally
         {

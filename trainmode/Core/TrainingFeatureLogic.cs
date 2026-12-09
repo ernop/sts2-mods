@@ -134,6 +134,8 @@ internal static class PostCombatDebriefLogic
         var matching = new List<SandboxRunSummary>();
         foreach (SandboxRunSummary s in stagedSims)
         {
+            if (s.IsCancelledEffective)
+                continue;
             bool idMatch = !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(s.EncounterId)
                 ? string.Equals(s.EncounterId, encounterId, StringComparison.Ordinal)
                 : string.Equals(s.TargetName, encounterName, StringComparison.OrdinalIgnoreCase);
@@ -153,13 +155,14 @@ internal static class PostCombatDebriefLogic
             CandidateLabel = "REAL (Actual)",
         };
 
-        string outcomeStr = TrialTableLogic.FormatOutcome(realTagged.Outcome);
+        string outcomeStr = TrialTableLogic.FormatOutcome(realTagged);
         string hpStr = TrialTableLogic.FormatHpDelta(realTagged);
         string hpSuffix = realTagged.NetHpDelta == 0 ? "0" : hpStr;
         string potStr = TrialTableLogic.FormatPotionDelta(realTagged);
         string potSeg = potStr == "—" ? "" : $" · {potStr}";
+        string stolenSeg = realTagged.HasStolenCards ? $" · Stolen: {string.Join(", ", realTagged.StolenCards)}" : "";
         string realHeadline =
-            $"REAL: {outcomeStr} · {hpSuffix} HP ({realTagged.StartHp}→{realTagged.EndHpFinal}/{realTagged.EndMaxHp}) · {realTagged.TurnsTaken.ToString(CultureInfo.InvariantCulture)}t{potSeg}";
+            $"REAL: {outcomeStr} · {hpSuffix} HP ({realTagged.StartHp}→{realTagged.EndHpFinal}/{realTagged.EndMaxHp}) · {realTagged.TurnsTaken.ToString(CultureInfo.InvariantCulture)}t{potSeg}{stolenSeg}";
 
         IReadOnlyList<SandboxRunSummary> refGroup = baseline.Count > 0 ? baseline : matching;
         string refNoun = baseline.Count > 0 ? "baseline sim" : "sim";
@@ -179,14 +182,26 @@ internal static class PostCombatDebriefLogic
                 foreach (SandboxRunSummary sim in refGroup)
                 {
                     if (sim.Outcome == SandboxOutcome.Defeat)
+                    {
                         beatCount++;
+                    }
+                    else if (!realTagged.HasStolenCards && sim.HasStolenCards)
+                    {
+                        beatCount++;
+                    }
+                    else if (realTagged.HasStolenCards && !sim.HasStolenCards)
+                    {
+                        // Real run lost a card to theft while the sim kept its deck intact.
+                    }
                     else if (realTagged.NetHpDelta > 0)
                     {
                         if (sim.NetHpDelta < realNet)
                             beatCount++;
                     }
                     else if (Math.Max(0, -sim.NetHpDelta) > realLoss)
+                    {
                         beatCount++;
+                    }
                 }
             }
 
@@ -195,9 +210,10 @@ internal static class PostCombatDebriefLogic
                 ? FormatCompactSignedInt(-st.MinHpLost)
                 : $"{FormatCompactSignedInt(-st.MinHpLost)}..{FormatCompactSignedInt(-st.MaxHpLost)}";
             string defeatPart = st.Defeats > 0 ? $", {st.Defeats.ToString(CultureInfo.InvariantCulture)}L" : "";
+            string stolenPart = st.TrialsWithStolenCards > 0 ? $", {st.TrialsWithStolenCards.ToString(CultureInfo.InvariantCulture)} stolen" : "";
             string plural = refGroup.Count == 1 ? "" : "s";
             comparisonHeadline =
-                $"vs {refGroup.Count.ToString(CultureInfo.InvariantCulture)} {refNoun}{plural}: median {medLoss} HP (range {rangeStr}{defeatPart}) — beat {beatCount.ToString(CultureInfo.InvariantCulture)}/{refGroup.Count.ToString(CultureInfo.InvariantCulture)}";
+                $"vs {refGroup.Count.ToString(CultureInfo.InvariantCulture)} {refNoun}{plural}: median {medLoss} HP (range {rangeStr}{defeatPart}{stolenPart}) — beat {beatCount.ToString(CultureInfo.InvariantCulture)}/{refGroup.Count.ToString(CultureInfo.InvariantCulture)}";
         }
 
         var allWithReal = new List<SandboxRunSummary>(1 + matching.Count) { realTagged };

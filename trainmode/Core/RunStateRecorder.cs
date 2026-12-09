@@ -8,10 +8,14 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Debug;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
+using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves.Runs;
@@ -44,7 +48,11 @@ internal static class CombatDiffHelper
         Player player,
         CombatState? combatState,
         bool isReal,
-        int sourceFloor)
+        int sourceFloor,
+        CombatRoom? combatRoom = null,
+        RunState? runState = null,
+        int preStartRemovedCardsCount = 0,
+        int preStartStolenLoot = 0)
     {
         int endHpFinal = player.Creature.CurrentHp;
         int effectivePreHealHp = preHealHp >= 0 ? preHealHp : endHpFinal;
@@ -53,11 +61,98 @@ internal static class CombatDiffHelper
         var (potionsUsed, potionsGained) = DiffLists(preStartPotions, endPotions);
 
         var endDeckCounts = SandboxSanitizer.CountDeckEntries(player);
+
+        // Account for stolen cards recovered as CombatRoom ExtraRewards (e.g. killing Thieving Hopper
+        // puts the stolen card in a SpecialCardReward instead of returning it to player.Deck immediately).
+        var recoveredKeyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (combatRoom != null && combatRoom.ExtraRewards.TryGetValue(player, out List<Reward>? extraRewards))
+        {
+            foreach (Reward reward in extraRewards)
+            {
+                if (reward is not SpecialCardReward scr)
+                    continue;
+                SerializableReward sr = scr.ToSerializable();
+                if (sr.SpecialCard == null)
+                    continue;
+                string title = FormatSerializableCardTitle(sr.SpecialCard);
+                string key = $"{title} (u{sr.SpecialCard.CurrentUpgradeLevel})";
+                if (preStartDeckCounts.GetValueOrDefault(key) > endDeckCounts.GetValueOrDefault(key) + recoveredKeyCounts.GetValueOrDefault(key))
+                    recoveredKeyCounts[key] = recoveredKeyCounts.GetValueOrDefault(key) + 1;
+            }
+        }
+
+        var effectiveEndDeckCounts = new Dictionary<string, int>(endDeckCounts, StringComparer.Ordinal);
+        foreach (var kv in recoveredKeyCounts)
+            effectiveEndDeckCounts[kv.Key] = effectiveEndDeckCounts.GetValueOrDefault(kv.Key) + kv.Value;
+
+        // Detect unrecovered enemy-stolen cards:
+        // 1. Live enemies still holding SwipePower.StolenCard (e.g. on Defeat, EndedEarly, or Cancelled).
+        // 2. Escaped thieves (CreatureCmd.Escape clears powers, so read PlayerMapPointHistoryEntry
+        //    CardsRemoved delta while StolenLoot remains unreturned, excluding recovered rewards).
+        var cardsStolen = new List<string>();
+        var stolenKeyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        if (combatState != null)
+        {
+            foreach (Creature enemy in combatState.Enemies)
+            {
+                foreach (SwipePower swipe in enemy.GetPowerInstances<SwipePower>())
+                {
+                    if (swipe.StolenCard == null)
+                        continue;
+                    string title = swipe.StolenCard.Title;
+                    string key = $"{title} (u{swipe.StolenCard.CurrentUpgradeLevel})";
+                    cardsStolen.Add(title);
+                    stolenKeyCounts[key] = stolenKeyCounts.GetValueOrDefault(key) + 1;
+                }
+            }
+        }
+
+        PlayerMapPointHistoryEntry? hist = SandboxSanitizer.TryGetPlayerHistoryEntry(runState, player);
+        int unreturnedLoot = Math.Max(0, (hist?.StolenLoot ?? 0) - preStartStolenLoot);
+        if (hist != null && unreturnedLoot > 0 && hist.CardsRemoved.Count > preStartRemovedCardsCount)
+        {
+            var recoveredRem = new Dictionary<string, int>(recoveredKeyCounts, StringComparer.Ordinal);
+            var alreadyStolenRem = new Dictionary<string, int>(stolenKeyCounts, StringComparer.Ordinal);
+            foreach (SerializableCard removed in hist.CardsRemoved.Skip(preStartRemovedCardsCount))
+            {
+                string title = FormatSerializableCardTitle(removed);
+                string key = $"{title} (u{removed.CurrentUpgradeLevel})";
+                if (recoveredRem.TryGetValue(key, out int recLeft) && recLeft > 0)
+                {
+                    recoveredRem[key] = recLeft - 1;
+                    continue;
+                }
+                if (alreadyStolenRem.TryGetValue(key, out int stLeft) && stLeft > 0)
+                {
+                    alreadyStolenRem[key] = stLeft - 1;
+                    continue;
+                }
+                if (preStartDeckCounts.GetValueOrDefault(key) > effectiveEndDeckCounts.GetValueOrDefault(key) + stolenKeyCounts.GetValueOrDefault(key))
+                {
+                    cardsStolen.Add(title);
+                    stolenKeyCounts[key] = stolenKeyCounts.GetValueOrDefault(key) + 1;
+                }
+            }
+        }
+        else if (cardsStolen.Count == 0 && combatState != null && combatState.EscapedCreatures.Any(c => c.Monster is ThievingHopper))
+        {
+            foreach (string key in preStartDeckCounts.Keys.OrderBy(k => k, StringComparer.Ordinal))
+            {
+                int missing = preStartDeckCounts.GetValueOrDefault(key) - effectiveEndDeckCounts.GetValueOrDefault(key);
+                for (int i = 0; i < missing; i++)
+                {
+                    cardsStolen.Add(StripUpgradeTag(key));
+                    stolenKeyCounts[key] = stolenKeyCounts.GetValueOrDefault(key) + 1;
+                }
+            }
+        }
+
         var deckChanges = new List<string>(appliedMutationNotes);
-        foreach (string key in preStartDeckCounts.Keys.Union(endDeckCounts.Keys).OrderBy(k => k, StringComparer.Ordinal))
+        foreach (string key in preStartDeckCounts.Keys.Union(effectiveEndDeckCounts.Keys).OrderBy(k => k, StringComparer.Ordinal))
         {
             int before = preStartDeckCounts.GetValueOrDefault(key);
-            int after = endDeckCounts.GetValueOrDefault(key);
+            int after = effectiveEndDeckCounts.GetValueOrDefault(key) + stolenKeyCounts.GetValueOrDefault(key);
             if (after > before)
                 deckChanges.Add($"+{after - before} {key}");
             else if (after < before)
@@ -108,7 +203,28 @@ internal static class CombatDiffHelper
             HpDiffFromCurrent: 0,
             RecordedAtUtc: null,
             EncounterId: encounterId,
-            TrialId: null);
+            TrialId: null,
+            CardsStolen: cardsStolen,
+            IsCancelled: outcome == SandboxOutcome.Cancelled);
+    }
+
+    internal static string FormatSerializableCardTitle(SerializableCard sc)
+    {
+        CardModel? canonical = sc.Id != null ? ModelDb.GetByIdOrNull<CardModel>(sc.Id) : null;
+        string baseTitle = canonical != null
+            ? GuideResolver.SafeLocText(canonical.TitleLocString, sc.Id!.Entry)
+            : (sc.Id?.Entry ?? "Card");
+        if (sc.CurrentUpgradeLevel <= 0)
+            return baseTitle;
+        if (canonical != null && canonical.MaxUpgradeLevel > 1)
+            return $"{baseTitle}+{sc.CurrentUpgradeLevel.ToString(CultureInfo.InvariantCulture)}";
+        return baseTitle + "+";
+    }
+
+    private static string StripUpgradeTag(string deckKey)
+    {
+        int idx = deckKey.LastIndexOf(" (u", StringComparison.Ordinal);
+        return idx > 0 ? deckKey[..idx] : deckKey;
     }
 
     internal static (List<string> Used, List<string> Gained) DiffLists(
@@ -155,6 +271,8 @@ internal static class RunStateRecorder
         public IReadOnlyList<string> PreStartPotions { get; }
         public IReadOnlyDictionary<string, int> PreStartDeckCounts { get; }
         public IReadOnlyDictionary<string, int> PreStartRelicAmounts { get; }
+        public int PreStartRemovedCardsCount { get; }
+        public int PreStartStolenLoot { get; }
         public int PreHealHp { get; set; } = -1;
 
         public PendingRealCombat(
@@ -171,7 +289,9 @@ internal static class RunStateRecorder
             string encounterName,
             IReadOnlyList<string> preStartPotions,
             IReadOnlyDictionary<string, int> preStartDeckCounts,
-            IReadOnlyDictionary<string, int> preStartRelicAmounts)
+            IReadOnlyDictionary<string, int> preStartRelicAmounts,
+            int preStartRemovedCardsCount,
+            int preStartStolenLoot)
         {
             StartState = startState;
             RunId = runId;
@@ -187,6 +307,8 @@ internal static class RunStateRecorder
             PreStartPotions = preStartPotions;
             PreStartDeckCounts = preStartDeckCounts;
             PreStartRelicAmounts = preStartRelicAmounts;
+            PreStartRemovedCardsCount = preStartRemovedCardsCount;
+            PreStartStolenLoot = preStartStolenLoot;
         }
     }
 
@@ -421,7 +543,9 @@ internal static class RunStateRecorder
                     PotionsGained: summary.PotionsGained.ToList(),
                     DeckChanges: summary.DeckChanges.ToList(),
                     RelicCounterChanges: summary.RelicCounterChanges.ToList(),
-                    RemainingEnemiesSummary: summary.RemainingEnemiesSummary);
+                    RemainingEnemiesSummary: summary.RemainingEnemiesSummary,
+                    CardsStolen: summary.StolenCards.ToList(),
+                    IsCancelled: summary.IsCancelledEffective);
 
                 Store.RecordTrial(effectiveState, record, originState);
             }
@@ -439,6 +563,20 @@ internal static class RunStateRecorder
             EncounterId = encounterId,
             TrialId = trialId,
         };
+    }
+
+    internal static void SetTrialCancelled(string? trialId, bool isCancelled)
+    {
+        if (!ModRuntime.Enabled || string.IsNullOrEmpty(trialId))
+            return;
+        try
+        {
+            Store.SetTrialCancelled(trialId, isCancelled);
+        }
+        catch (Exception ex)
+        {
+            ModRuntime.Disable("RunStateRecorder.SetTrialCancelled", ex);
+        }
     }
 
     private static void OnRealRoomEntered()
@@ -549,6 +687,7 @@ internal static class RunStateRecorder
             var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
             var preDeck = SandboxSanitizer.CountDeckEntries(me);
             var preRelics = SandboxSanitizer.CaptureRelicAmounts(me);
+            PlayerMapPointHistoryEntry? hist = SandboxSanitizer.TryGetPlayerHistoryEntry(state, me);
 
             _pendingCombat = new PendingRealCombat(
                 startSnap,
@@ -564,7 +703,9 @@ internal static class RunStateRecorder
                 encName,
                 prePotions,
                 preDeck,
-                preRelics);
+                preRelics,
+                hist?.CardsRemoved.Count ?? 0,
+                hist?.StolenLoot ?? 0);
         }
         catch (Exception ex)
         {
@@ -617,7 +758,11 @@ internal static class RunStateRecorder
                 me,
                 room.CombatState,
                 isReal: true,
-                sourceFloor: pending.Floor);
+                sourceFloor: pending.Floor,
+                combatRoom: room,
+                runState: state,
+                preStartRemovedCardsCount: pending.PreStartRemovedCardsCount,
+                preStartStolenLoot: pending.PreStartStolenLoot);
 
             if (ShouldPersist(rm))
             {
@@ -655,7 +800,9 @@ internal static class RunStateRecorder
                     PotionsGained: summary.PotionsGained.ToList(),
                     DeckChanges: summary.DeckChanges.ToList(),
                     RelicCounterChanges: summary.RelicCounterChanges.ToList(),
-                    RemainingEnemiesSummary: summary.RemainingEnemiesSummary);
+                    RemainingEnemiesSummary: summary.RemainingEnemiesSummary,
+                    CardsStolen: summary.StolenCards.ToList(),
+                    IsCancelled: false);
 
                 Store.RecordTrial(pending.StartState, record);
             }
