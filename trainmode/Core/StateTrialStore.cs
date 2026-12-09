@@ -15,7 +15,23 @@ internal enum TrialSourceKind
     RealCombat,
     StagingPractice,
     WhatIfSim,
+    PostFightRefight,
+    PostFightSameSeed,
 }
+
+internal sealed record InvalidatedRunRecord(
+    string RunId,
+    string RealSeed,
+    string CharacterId,
+    int AscensionLevel,
+    string InvalidatedAtUtc,
+    int Floor,
+    string EncounterId,
+    string EncounterName,
+    string AcceptedAltSeed,
+    bool AcceptedSameSeed,
+    int RealEndHp,
+    int AcceptedEndHp);
 
 internal enum StateMatchScope
 {
@@ -694,5 +710,109 @@ internal sealed class StateTrialStore
         using var sw = new StreamWriter(path, append: true, Encoding.UTF8);
         sw.WriteLine(jsonLine);
         sw.Flush();
+    }
+}
+
+/// <summary>
+/// Append-only JSONL ledger of runs where the player explicitly opted in to accepting a
+/// post-fight refight outcome, permanently flagging those RunIds as invalid for vanilla unlocks,
+/// achievements, telemetry, and run history.
+/// </summary>
+internal sealed class InvalidatedRunStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+    };
+
+    private readonly object _gate = new();
+    private readonly string _directoryPath;
+    private readonly string _filePath;
+    private readonly Dictionary<string, InvalidatedRunRecord> _byRunId = new(StringComparer.Ordinal);
+
+    public string DirectoryPath => _directoryPath;
+    public int LoadedSkippedLines { get; private set; }
+
+    public int Count
+    {
+        get { lock (_gate) return _byRunId.Count; }
+    }
+
+    public InvalidatedRunStore(string directoryPath)
+    {
+        _directoryPath = directoryPath;
+        _filePath = Path.Combine(directoryPath, "invalidated_runs.jsonl");
+        ReloadFromDisk();
+    }
+
+    public void ReloadFromDisk()
+    {
+        lock (_gate)
+        {
+            _byRunId.Clear();
+            LoadedSkippedLines = 0;
+            if (!File.Exists(_filePath))
+                return;
+
+            foreach (string rawLine in File.ReadLines(_filePath, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(rawLine))
+                    continue;
+                try
+                {
+                    InvalidatedRunRecord? rec = JsonSerializer.Deserialize<InvalidatedRunRecord>(rawLine, JsonOptions);
+                    if (rec != null && !string.IsNullOrEmpty(rec.RunId))
+                        _byRunId[rec.RunId] = rec;
+                    else
+                        LoadedSkippedLines++;
+                }
+                catch (JsonException)
+                {
+                    LoadedSkippedLines++;
+                }
+            }
+        }
+    }
+
+    public bool IsInvalidated(string? runId)
+    {
+        if (string.IsNullOrEmpty(runId))
+            return false;
+        lock (_gate)
+            return _byRunId.ContainsKey(runId);
+    }
+
+    public InvalidatedRunRecord? GetRecord(string? runId)
+    {
+        if (string.IsNullOrEmpty(runId))
+            return null;
+        lock (_gate)
+            return _byRunId.TryGetValue(runId, out InvalidatedRunRecord? rec) ? rec : null;
+    }
+
+    public IReadOnlyList<InvalidatedRunRecord> GetAll()
+    {
+        lock (_gate)
+            return _byRunId.Values.ToList();
+    }
+
+    public void MarkInvalidated(InvalidatedRunRecord record)
+    {
+        if (string.IsNullOrEmpty(record.RunId))
+            throw new ArgumentException("InvalidatedRunRecord.RunId must be non-empty.");
+
+        lock (_gate)
+        {
+            bool alreadyPresent = _byRunId.ContainsKey(record.RunId);
+            _byRunId[record.RunId] = record;
+            if (!alreadyPresent)
+            {
+                Directory.CreateDirectory(_directoryPath);
+                using var sw = new StreamWriter(_filePath, append: true, Encoding.UTF8);
+                sw.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
+                sw.Flush();
+            }
+        }
     }
 }

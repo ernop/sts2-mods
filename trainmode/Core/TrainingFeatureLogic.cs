@@ -499,3 +499,212 @@ internal static class MonsterPatternLogic
         return new MonsterPatternChain(path, Array.Empty<string>(), null);
     }
 }
+
+internal enum BehaviorNodeKind
+{
+    Move,
+    RandomBranch,
+    ConditionalBranch,
+}
+
+internal enum BehaviorIntentKind
+{
+    Unknown,
+    Attack,
+    MultiAttack,
+    Debuff,
+    Buff,
+    Block,
+    Status,
+    Summon,
+    Escape,
+    Sleep,
+}
+
+internal sealed record BehaviorGraphNodeInput(
+    string Id,
+    string Title,
+    string IntentBadge,
+    string DetailText,
+    BehaviorNodeKind Kind,
+    BehaviorIntentKind IntentKind,
+    string NextStateId,
+    bool MustPerformOnce,
+    bool IsInitial,
+    bool IsCurrent);
+
+internal sealed record BehaviorGraphEdgeInput(
+    string FromId,
+    string ToId,
+    string Label,
+    bool IsLoopBack,
+    bool IsBranchOption);
+
+internal sealed record BehaviorGraphNodeLayout(
+    BehaviorGraphNodeInput Input,
+    int Column,
+    int Row,
+    float X,
+    float Y,
+    float Width,
+    float Height);
+
+internal sealed record BehaviorGraphEdgeLayout(
+    string FromId,
+    string ToId,
+    string Label,
+    bool IsLoopBack,
+    bool IsBranchOption,
+    int CurveLane);
+
+internal sealed record BehaviorGraphLayout(
+    IReadOnlyList<BehaviorGraphNodeLayout> Nodes,
+    IReadOnlyList<BehaviorGraphEdgeLayout> Edges,
+    float TotalWidth,
+    float TotalHeight);
+
+internal static class MonsterBehaviorGraphLogic
+{
+    public const float MoveNodeWidth = 224f;
+    public const float MoveNodeHeight = 92f;
+    public const float BranchNodeWidth = 178f;
+    public const float BranchNodeHeight = 76f;
+    public const float ColumnGap = 68f;
+    public const float RowGap = 24f;
+    public const float PadX = 20f;
+    public const float PadTop = 20f;
+    public const float PadBottom = 38f;
+    public const float LoopLaneSpacing = 22f;
+
+    public static BehaviorGraphLayout BuildLayout(
+        IReadOnlyList<BehaviorGraphNodeInput> rawNodes,
+        IReadOnlyList<BehaviorGraphEdgeInput> rawEdges)
+    {
+        if (rawNodes.Count == 0)
+            return new BehaviorGraphLayout(Array.Empty<BehaviorGraphNodeLayout>(), Array.Empty<BehaviorGraphEdgeLayout>(), 280f, 120f);
+
+        var byId = new Dictionary<string, BehaviorGraphNodeInput>(StringComparer.Ordinal);
+        var order = new List<BehaviorGraphNodeInput>(rawNodes.Count);
+        foreach (BehaviorGraphNodeInput n in rawNodes)
+        {
+            if (byId.TryAdd(n.Id, n))
+                order.Add(n);
+        }
+
+        var adj = new Dictionary<string, List<BehaviorGraphEdgeInput>>(StringComparer.Ordinal);
+        foreach (BehaviorGraphNodeInput n in order)
+            adj[n.Id] = new List<BehaviorGraphEdgeInput>();
+
+        foreach (BehaviorGraphEdgeInput e in rawEdges)
+        {
+            if (byId.ContainsKey(e.FromId) && byId.ContainsKey(e.ToId))
+                adj[e.FromId].Add(e);
+        }
+
+        // BFS layer assignment starting from initial state (or first node).
+        var colOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        var queue = new Queue<string>();
+        BehaviorGraphNodeInput? startNode = order.FirstOrDefault(n => n.IsInitial) ?? order[0];
+        colOf[startNode.Id] = 0;
+        queue.Enqueue(startNode.Id);
+
+        while (queue.Count > 0)
+        {
+            string cur = queue.Dequeue();
+            int curCol = colOf[cur];
+            foreach (BehaviorGraphEdgeInput edge in adj[cur])
+            {
+                if (!colOf.ContainsKey(edge.ToId))
+                {
+                    colOf[edge.ToId] = curCol + 1;
+                    queue.Enqueue(edge.ToId);
+                }
+            }
+        }
+
+        // Place any disconnected/unreachable components into columns after reachable nodes.
+        int fallbackBaseCol = colOf.Count > 0 ? colOf.Values.Max() + 1 : 0;
+        int fallbackIdx = 0;
+        foreach (BehaviorGraphNodeInput n in order)
+        {
+            if (!colOf.ContainsKey(n.Id))
+            {
+                colOf[n.Id] = fallbackBaseCol + (fallbackIdx / 2);
+                fallbackIdx++;
+            }
+        }
+
+        // Group into columns and assign rows preserving deterministic discovery order.
+        var columns = new SortedDictionary<int, List<BehaviorGraphNodeInput>>();
+        foreach (BehaviorGraphNodeInput n in order)
+        {
+            int c = colOf[n.Id];
+            if (!columns.TryGetValue(c, out List<BehaviorGraphNodeInput>? list))
+            {
+                list = new List<BehaviorGraphNodeInput>();
+                columns[c] = list;
+            }
+            list.Add(n);
+        }
+
+        int maxRowsInAnyCol = columns.Values.Max(l => l.Count);
+        float maxGridHeight = maxRowsInAnyCol * MoveNodeHeight + Math.Max(0, maxRowsInAnyCol - 1) * RowGap;
+
+        var colWidths = new Dictionary<int, float>();
+        var colLeftX = new Dictionary<int, float>();
+        float curX = PadX;
+        foreach (KeyValuePair<int, List<BehaviorGraphNodeInput>> kv in columns)
+        {
+            float colW = kv.Value.Max(n => n.Kind == BehaviorNodeKind.Move ? MoveNodeWidth : BranchNodeWidth);
+            colWidths[kv.Key] = colW;
+            colLeftX[kv.Key] = curX;
+            curX += colW + ColumnGap;
+        }
+        float totalW = Math.Max(320f, curX - ColumnGap + PadX);
+
+        var laidOutNodes = new List<BehaviorGraphNodeLayout>(order.Count);
+        foreach (KeyValuePair<int, List<BehaviorGraphNodeInput>> kv in columns)
+        {
+            int col = kv.Key;
+            List<BehaviorGraphNodeInput> items = kv.Value;
+            float colW = colWidths[col];
+            float colStartX = colLeftX[col];
+            float colHeight = items.Sum(n => n.Kind == BehaviorNodeKind.Move ? MoveNodeHeight : BranchNodeHeight)
+                            + Math.Max(0, items.Count - 1) * RowGap;
+            float curY = PadTop + Math.Max(0f, (maxGridHeight - colHeight) * 0.5f);
+
+            for (int r = 0; r < items.Count; r++)
+            {
+                BehaviorGraphNodeInput n = items[r];
+                float nw = n.Kind == BehaviorNodeKind.Move ? MoveNodeWidth : BranchNodeWidth;
+                float nh = n.Kind == BehaviorNodeKind.Move ? MoveNodeHeight : BranchNodeHeight;
+                float nx = colStartX + (colW - nw) * 0.5f;
+                laidOutNodes.Add(new BehaviorGraphNodeLayout(n, col, r, nx, curY, nw, nh));
+                curY += nh + RowGap;
+            }
+        }
+
+        // Deduplicate & classify edges; mark backward/self edges as loop-backs with staggered lanes.
+        var finalEdges = new List<BehaviorGraphEdgeLayout>();
+        var seenEdges = new HashSet<string>(StringComparer.Ordinal);
+        int loopLane = 0;
+        foreach (BehaviorGraphNodeInput n in order)
+        {
+            foreach (BehaviorGraphEdgeInput edge in adj[n.Id])
+            {
+                string key = $"{edge.FromId}->{edge.ToId}|{edge.Label}";
+                if (!seenEdges.Add(key))
+                    continue;
+                int fromCol = colOf[edge.FromId];
+                int toCol = colOf[edge.ToId];
+                bool isLoop = edge.IsLoopBack || toCol <= fromCol;
+                int lane = isLoop ? loopLane++ : 0;
+                finalEdges.Add(new BehaviorGraphEdgeLayout(edge.FromId, edge.ToId, edge.Label, isLoop, edge.IsBranchOption, lane));
+            }
+        }
+
+        float extraLoopBottom = loopLane > 0 ? loopLane * LoopLaneSpacing : 0f;
+        float totalH = PadTop + maxGridHeight + PadBottom + extraLoopBottom;
+        return new BehaviorGraphLayout(laidOutNodes, finalEdges, totalW, totalH);
+    }
+}

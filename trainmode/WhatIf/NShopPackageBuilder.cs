@@ -144,17 +144,17 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             ClipText = true,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
-        TrainModeStyle.ApplyLabelStyle(_budgetLabel, 13, TrainModeStyle.Gold);
+        TrainModeStyle.ApplyLabelStyle(_budgetLabel, TrainModeStyle.SizeTableCell, TrainModeStyle.Gold, bold: true);
         budgetBar.AddChild(_budgetLabel);
 
         _clearBtn = new Button
         {
             Name = "TrainModeShopClearBtn",
             Text = "Clear",
-            CustomMinimumSize = new Vector2(64f, 26f),
+            CustomMinimumSize = new Vector2(88f, 36f),
             FocusMode = FocusModeEnum.None,
         };
-        TrainModeStyle.ApplyButtonTextStyle(_clearBtn, 12, TrainModeStyle.LightSlate, TrainModeStyle.Cream);
+        TrainModeStyle.StyleActionButton(_clearBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 36f, radius: 6, padH: 12, padV: 4);
         _clearBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(ClearPackage));
         budgetBar.AddChild(_clearBtn);
 
@@ -170,7 +170,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 TooltipText = "Replacement shop items roll from the real seed when you buy in the real shop. Buy first, then reopen Sim Shop Package to test the newly revealed stock.",
             };
             refillPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-                new Color("261E11"), new Color("A87E32"), borderWidth: 1, radius: 5, padH: 8, padV: 5));
+                new Color("261E11"), new Color("A87E32"), borderWidth: 1, radius: 5, padH: 10, padV: 6));
             AddChild(refillPanel);
 
             var refillLbl = new Label
@@ -179,7 +179,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            TrainModeStyle.ApplyLabelStyle(refillLbl, 11, new Color("F4D68C"));
+            TrainModeStyle.ApplyLabelStyle(refillLbl, TrainModeStyle.SizeMicro, new Color("F4D68C"));
             refillPanel.AddChild(refillLbl);
         }
 
@@ -201,7 +201,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             AddSectionHeader(rugVbox, "Cards");
             var cardGrid = new GridContainer
             {
-                Columns = 4,
+                Columns = 5,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
             cardGrid.AddThemeConstantOverride("h_separation", 8);
@@ -228,7 +228,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AddTile(
                     cardGrid,
                     name: $"TrainModeShopCard_{i}",
-                    size: new Vector2(0f, 128f),
+                    size: new Vector2(0f, 140f),
                     texture: card.Portrait,
                     iconSize: new Vector2(126f, 64f),
                     title: item.IsColorless ? $"{card.Title} *" : card.Title,
@@ -246,7 +246,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             AddSectionHeader(rugVbox, "Relics");
             var relicGrid = new GridContainer
             {
-                Columns = 3,
+                Columns = 4,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
             relicGrid.AddThemeConstantOverride("h_separation", 8);
@@ -266,7 +266,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AddTile(
                     relicGrid,
                     name: $"TrainModeShopRelic_{i}",
-                    size: new Vector2(0f, 108f),
+                    size: new Vector2(0f, 118f),
                     texture: relic.Icon,
                     iconSize: new Vector2(40f, 40f),
                     title: title,
@@ -284,7 +284,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             AddSectionHeader(rugVbox, $"Potions ({_catalog.CurrentPotionCount}/{_catalog.MaxPotionSlots} slots full)");
             var potionGrid = new GridContainer
             {
-                Columns = 3,
+                Columns = 4,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
             potionGrid.AddThemeConstantOverride("h_separation", 8);
@@ -304,7 +304,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 AddTile(
                     potionGrid,
                     name: $"TrainModeShopPotion_{i}",
-                    size: new Vector2(0f, 108f),
+                    size: new Vector2(0f, 118f),
                     texture: potion.Image,
                     iconSize: new Vector2(40f, 40f),
                     title: title,
@@ -340,7 +340,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                     Text = $"Remove Card ({_catalog.CardRemovalCost.Value}g)",
                     ToggleMode = true,
                     FocusMode = FocusModeEnum.None,
-                    CustomMinimumSize = new Vector2(150f, 30f),
+                    CustomMinimumSize = new Vector2(210f, 38f),
                 };
                 _removalToggleBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
                 {
@@ -352,12 +352,13 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 {
                     Name = "TrainModeShopRemovalSelect",
                     SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                    CustomMinimumSize = new Vector2(0f, 30f),
+                    CustomMinimumSize = new Vector2(0f, 38f),
                     FocusMode = FocusModeEnum.None,
                 };
                 foreach (string deckLabel in _removalDeckTitles)
                     _removalSelect.AddItem(deckLabel);
                 _removalSelect.Select(0);
+                TrainModeStyle.StyleOptionButton(_removalSelect, TrainModeStyle.SizeCaption, minHeight: 38f);
                 _removalSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(_ =>
                 {
                     RefreshBudgetAndStates();
@@ -370,7 +371,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         // Active package footer strip
         var summaryPanel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         summaryPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-            TrainModeStyle.HeaderBg, TrainModeStyle.CardBorder, borderWidth: 1, radius: 5, padH: 8, padV: 6));
+            TrainModeStyle.HeaderBg, TrainModeStyle.CardBorder, borderWidth: 1, radius: 5, padH: 10, padV: 6));
         AddChild(summaryPanel);
 
         _packageSummaryLabel = new Label
@@ -379,7 +380,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        TrainModeStyle.ApplyLabelStyle(_packageSummaryLabel, 12, TrainModeStyle.Cream);
+        TrainModeStyle.ApplyLabelStyle(_packageSummaryLabel, TrainModeStyle.SizeCaption, TrainModeStyle.Cream);
         summaryPanel.AddChild(_packageSummaryLabel);
     }
 
@@ -437,7 +438,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             ClipText = true,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        TrainModeStyle.ApplyLabelStyle(tagLbl, 10, topTagColor);
+        TrainModeStyle.ApplyLabelStyle(tagLbl, TrainModeStyle.SizeMicro, topTagColor);
         topRow.AddChild(tagLbl);
 
         var selectedBadge = new Label
@@ -446,7 +447,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             Visible = false,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        TrainModeStyle.ApplyLabelStyle(selectedBadge, 12, TrainModeStyle.Gold);
+        TrainModeStyle.ApplyLabelStyle(selectedBadge, TrainModeStyle.SizeBody, TrainModeStyle.Gold, bold: true);
         topRow.AddChild(selectedBadge);
 
         var art = new TextureRect
@@ -470,7 +471,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        TrainModeStyle.ApplyLabelStyle(titleLbl, 11, TrainModeStyle.Cream);
+        TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizeMicro, TrainModeStyle.Cream);
         vbox.AddChild(titleLbl);
 
         var costLbl = new Label
@@ -479,7 +480,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        TrainModeStyle.ApplyLabelStyle(costLbl, 12, TrainModeStyle.Gold);
+        TrainModeStyle.ApplyLabelStyle(costLbl, TrainModeStyle.SizeCaption, TrainModeStyle.Gold, bold: true);
         vbox.AddChild(costLbl);
 
         var tileState = new SelectableTileState(spec, mutation, btn, selectedBadge, costLbl);
@@ -622,9 +623,9 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             _removalToggleBtn.Disabled = _controlsDisabled || (!canAffordRemoval && !_removalEnabled);
             Color remBg = _removalEnabled ? new Color("2B181E") : TrainModeStyle.RowEvenBg;
             Color remBorder = _removalEnabled ? TrainModeStyle.LossRed : TrainModeStyle.CardBorder;
-            _removalToggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(remBg, remBorder, _removalEnabled ? 2 : 1, 4, 8, 4));
-            _removalToggleBtn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(remBg, remBorder, 2, 4, 8, 4));
-            TrainModeStyle.ApplyButtonTextStyle(_removalToggleBtn, 12,
+            _removalToggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(remBg, remBorder, _removalEnabled ? 2 : 1, 5, 10, 4));
+            _removalToggleBtn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(remBg, remBorder, 2, 5, 10, 4));
+            TrainModeStyle.ApplyButtonTextStyle(_removalToggleBtn, TrainModeStyle.SizeCaption,
                 _removalEnabled ? TrainModeStyle.Cream : TrainModeStyle.LightSlate, TrainModeStyle.Cream);
         }
         if (_removalSelect != null)
@@ -634,7 +635,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     private static void AddSectionHeader(VBoxContainer parent, string text)
     {
         var lbl = new Label { Text = text };
-        TrainModeStyle.ApplyLabelStyle(lbl, 13, new Color(0.62f, 0.86f, 0.98f));
+        TrainModeStyle.ApplyLabelStyle(lbl, TrainModeStyle.SizeTableHeader, TrainModeStyle.HealAqua, bold: true);
         parent.AddChild(lbl);
     }
 

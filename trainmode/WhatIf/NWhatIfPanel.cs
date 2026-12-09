@@ -22,8 +22,8 @@ namespace TrainMode.WhatIf;
 
 /// <summary>
 /// Native IOverlayScreen launched via NOverlayStack from decision screens (Card Rewards, Rewards,
-/// Shop, Rest Site, Events) letting the player test hypothetical choices against public-legal
-/// encounters on alternative seeds without obscuring sandboxed NRun visuals or leaking state.
+/// Shop, Rest Site, Events) using a condensed top control bar (wrapping candidate chips or visual
+/// shop rug + target OptionButton + SafeTest Simulate button) and 100% width per-target tables below.
 /// </summary>
 internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 {
@@ -40,7 +40,9 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private readonly HashSet<string> _collapsedTargets = new(StringComparer.Ordinal);
 
     private readonly List<Button> _candidateButtons = new();
-    private readonly List<Button> _targetButtons = new();
+    private OptionButton _targetSelect = null!;
+    private Panel _targetPortraitFrame = null!;
+    private IReadOnlyList<MonsterGuide> _activeTargetGuides = Array.Empty<MonsterGuide>();
     private Label _hpLabel = null!;
     private CheckBox _hpOverrideCheck = null!;
     private Button _hpMinusBtn = null!;
@@ -71,6 +73,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     {
         Visible = false;
         ProcessMode = ProcessModeEnum.Disabled;
+        CombatMonsterHoverHost.HideAll();
     }
 
     public void AfterOverlayClosed()
@@ -78,6 +81,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _closed = true;
         Visible = false;
         ProcessMode = ProcessModeEnum.Disabled;
+        CombatMonsterHoverHost.HideAll();
         if (ActivePanel == this)
             ActivePanel = null;
         _session.OnClosedCallback?.Invoke();
@@ -121,6 +125,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         BuildLayout();
         SyncSelections();
+        RefreshTargetPortrait();
         RefreshScorecard();
     }
 
@@ -213,94 +218,81 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             AnchorTop = 0f,
             AnchorRight = 1f,
             AnchorBottom = 1f,
-            Color = new Color(0.03f, 0.04f, 0.07f, 0.86f),
+            Color = TrainModeStyle.BackdropColor,
             MouseFilter = MouseFilterEnum.Stop,
         };
         AddChild(dim);
 
         var centerMargin = new MarginContainer
         {
-            AnchorLeft = 0.05f,
-            AnchorTop = 0.085f,
-            AnchorRight = 0.95f,
-            AnchorBottom = 0.94f,
+            AnchorLeft = 0.025f,
+            AnchorTop = 0.04f,
+            AnchorRight = 0.975f,
+            AnchorBottom = 0.96f,
         };
         AddChild(centerMargin);
 
         var frame = new PanelContainer();
-        var frameStyle = new StyleBoxFlat
-        {
-            BgColor = new Color(0.08f, 0.11f, 0.16f, 0.98f),
-            BorderColor = new Color(0.45f, 0.68f, 0.92f, 0.95f),
-            BorderWidthBottom = 2,
-            BorderWidthLeft = 2,
-            BorderWidthRight = 2,
-            BorderWidthTop = 2,
-            CornerRadiusBottomLeft = 10,
-            CornerRadiusBottomRight = 10,
-            CornerRadiusTopLeft = 10,
-            CornerRadiusTopRight = 10,
-            ContentMarginLeft = 20,
-            ContentMarginRight = 20,
-            ContentMarginTop = 16,
-            ContentMarginBottom = 16,
-        };
-        frame.AddThemeStyleboxOverride("panel", frameStyle);
+        TrainModeStyle.StyleFramePanel(frame, TrainModeStyle.FrameBorder, radius: 10, padH: 20, padV: 16);
         centerMargin.AddChild(frame);
 
-        var rootVbox = new VBoxContainer();
+        var rootVbox = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         rootVbox.AddThemeConstantOverride("separation", 12);
         frame.AddChild(rootVbox);
 
         // Header
         var topRow = new HBoxContainer();
+        topRow.AddThemeConstantOverride("separation", 12);
         rootVbox.AddChild(topRow);
+
         var titleLbl = new Label
         {
             Text = $"What-If Combat Simulator — {_session.ScreenTitle}",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
+            ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
-        titleLbl.AddThemeFontSizeOverride("font_size", 22);
-        titleLbl.AddThemeColorOverride("font_color", new Color(0.98f, 0.87f, 0.54f));
+        TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizePageTitle, TrainModeStyle.Gold, bold: true, titleFont: true);
         topRow.AddChild(titleLbl);
 
         _closeBtn = new Button
         {
             Name = "TrainModeWhatIfClose",
             Text = "Close & Return",
-            CustomMinimumSize = new Vector2(150f, 36f),
+            CustomMinimumSize = new Vector2(168f, 40f),
+            FocusMode = FocusModeEnum.None,
         };
+        TrainModeStyle.StyleActionButton(_closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 40f, radius: 6, padH: 14, padV: 4);
         _closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!_busy) _onClosed(); }));
         topRow.AddChild(_closeBtn);
 
-        var desc = new Label
-        {
-            Text = "Tests hypothetical choices on fresh alternative seeds against public-legal encounters. Your real run & rewards stay untouched.",
-        };
-        desc.AddThemeFontSizeOverride("font_size", 13);
-        desc.AddThemeColorOverride("font_color", new Color(0.76f, 0.81f, 0.89f));
-        rootVbox.AddChild(desc);
+        // Condensed Top Control Card (Candidate picks or Shop rug + Single horizontal Target/HP/Simulate bar)
+        var controlCard = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        TrainModeStyle.StyleCardPanel(controlCard, TrainModeStyle.CardBorder, radius: 8, padH: 14, padV: 12);
+        rootVbox.AddChild(controlCard);
 
-        // Three-column body: Candidates (or Shop Package Builder) | Target Encounters | Controls & Scorecard
+        var controlVbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        controlVbox.AddThemeConstantOverride("separation", 10);
+        controlCard.AddChild(controlVbox);
+
         bool hasShop = _session.ShopCatalog != null;
-        var columns = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        columns.AddThemeConstantOverride("separation", 16);
-        rootVbox.AddChild(columns);
-
-        // Col 1: Candidates / Visual Shop Package + HP Override
-        var col1 = CreateSectionVBox(columns, hasShop ? "1. Build Shop Package" : "1. Hypothetical Choice", hasShop ? 0.45f : 0.27f);
         if (hasShop)
         {
-            _shopBuilder = new NShopPackageBuilder(_session.ShopCatalog!, LocalContext.GetMe(_runState)!);
-            col1.AddChild(_shopBuilder);
+            _shopBuilder = new NShopPackageBuilder(_session.ShopCatalog!, LocalContext.GetMe(_runState)!)
+            {
+                CustomMinimumSize = new Vector2(0f, 250f),
+                SizeFlagsVertical = SizeFlags.ShrinkBegin,
+            };
+            controlVbox.AddChild(_shopBuilder);
         }
         else
         {
-            var candScroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-            col1.AddChild(candScroll);
-            var candList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            candList.AddThemeConstantOverride("separation", 6);
-            candScroll.AddChild(candList);
+            var candFlow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            candFlow.AddThemeConstantOverride("h_separation", 8);
+            candFlow.AddThemeConstantOverride("v_separation", 6);
+            controlVbox.AddChild(candFlow);
+
             for (int i = 0; i < _session.Candidates.Count; i++)
             {
                 int idx = i;
@@ -313,29 +305,80 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     Icon = portrait,
                     ExpandIcon = portrait != null,
                     ToggleMode = true,
-                    Alignment = HorizontalAlignment.Left,
-                    CustomMinimumSize = new Vector2(0f, portrait != null ? 36f : 32f),
+                    FocusMode = FocusModeEnum.None,
+                    CustomMinimumSize = new Vector2(180f, 40f),
                 };
                 btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
                 {
                     _session.SelectedCandidateIndex = idx;
                     SyncSelections();
                 }));
-                candList.AddChild(btn);
+                candFlow.AddChild(btn);
                 _candidateButtons.Add(btn);
             }
         }
 
-        // HP Override controls
-        var hpBox = new HBoxContainer();
+        // Single Horizontal Bar: [Hoverable Portrait] [Target OptionButton] [HP Override] [Simulate (Alt Seed)] [Replay]
+        var actionBar = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        actionBar.AddThemeConstantOverride("separation", 12);
+        controlVbox.AddChild(actionBar);
+
+        _targetPortraitFrame = MonsterPortraitHelper.CreatePortraitFrame(
+            "TrainModeWhatIfTargetPortrait",
+            width: 84f,
+            height: 50f,
+            bgColor: TrainModeStyle.CardBg,
+            borderColor: TrainModeStyle.FrameBorder,
+            radius: 6,
+            mouseFilter: MouseFilterEnum.Stop);
+        _targetPortraitFrame.TooltipText = "Hover to view target monster behavior graph";
+        actionBar.AddChild(_targetPortraitFrame);
+        CombatMonsterHoverHost.AttachPortraitHover(
+            _targetPortraitFrame,
+            () => _activeTargetGuides,
+            this,
+            _runState);
+
+        var targetLbl = new Label
+        {
+            Text = "Target:",
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        TrainModeStyle.ApplyLabelStyle(targetLbl, TrainModeStyle.SizeTableCell, TrainModeStyle.MutedGray, bold: true);
+        actionBar.AddChild(targetLbl);
+
+        _targetSelect = new OptionButton
+        {
+            Name = "TrainModeWhatIfTargetSelect",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(280f, 46f),
+            FocusMode = FocusModeEnum.None,
+        };
+        for (int i = 0; i < _targets.Count; i++)
+            _targetSelect.AddItem(_targets[i].Label, i);
+        TrainModeStyle.StyleOptionButton(_targetSelect, TrainModeStyle.SizeTableCell, minHeight: 46f);
+        _targetSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(idx =>
+        {
+            _session.SelectedTargetIndex = (int)idx;
+            SyncSelections();
+            RefreshTargetPortrait();
+            RefreshScorecard();
+        }));
+        actionBar.AddChild(_targetSelect);
+
+        // Compact HP Override group
+        var hpBox = new HBoxContainer { SizeFlagsVertical = SizeFlags.ShrinkCenter };
         hpBox.AddThemeConstantOverride("separation", 6);
-        col1.AddChild(hpBox);
+        actionBar.AddChild(hpBox);
 
         _hpOverrideCheck = new CheckBox
         {
-            Text = "Custom HP",
+            Text = "HP",
             ButtonPressed = _session.UseHpOverride,
+            FocusMode = FocusModeEnum.None,
         };
+        TrainModeStyle.ApplyButtonTextStyle(_hpOverrideCheck, TrainModeStyle.SizeCaption, TrainModeStyle.LightSlate, TrainModeStyle.Cream);
         _hpOverrideCheck.Connect(BaseButton.SignalName.Toggled, Callable.From<bool>(v =>
         {
             _session.UseHpOverride = v;
@@ -344,73 +387,78 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         }));
         hpBox.AddChild(_hpOverrideCheck);
 
-        _hpMinusBtn = new Button { Text = "-5", CustomMinimumSize = new Vector2(36f, 28f) };
+        _hpMinusBtn = new Button { Text = "-5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.None };
+        TrainModeStyle.StyleActionButton(_hpMinusBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 5, padH: 8, padV: 2);
         _hpMinusBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => AdjustHp(-5)));
         hpBox.AddChild(_hpMinusBtn);
 
-        _hpLabel = new Label { Text = $"{_session.HpOverride}" };
+        _hpLabel = new Label
+        {
+            Text = $"{_session.HpOverride}",
+            VerticalAlignment = VerticalAlignment.Center,
+            CustomMinimumSize = new Vector2(96f, 0f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        TrainModeStyle.ApplyLabelStyle(_hpLabel, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         hpBox.AddChild(_hpLabel);
 
-        _hpPlusBtn = new Button { Text = "+5", CustomMinimumSize = new Vector2(36f, 28f) };
+        _hpPlusBtn = new Button { Text = "+5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.None };
+        TrainModeStyle.StyleActionButton(_hpPlusBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 5, padH: 8, padV: 2);
         _hpPlusBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => AdjustHp(5)));
         hpBox.AddChild(_hpPlusBtn);
 
-        // Col 2: Target Encounters
-        var col2 = CreateSectionVBox(columns, "2. Target Encounter (Public Legal Pools)", hasShop ? 0.21f : 0.30f);
-        var tgtScroll = new ScrollContainer
+        _simReplayBtn = new Button
         {
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            Text = "Replay Last",
+            CustomMinimumSize = new Vector2(126f, 46f),
+            FocusMode = FocusModeEnum.None,
+            Visible = false,
         };
-        col2.AddChild(tgtScroll);
-        var tgtList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        tgtList.AddThemeConstantOverride("separation", 6);
-        tgtScroll.AddChild(tgtList);
-        for (int i = 0; i < _targets.Count; i++)
-        {
-            int idx = i;
-            var btn = new Button
-            {
-                Name = $"TrainModeWhatIfTargetBtn_{idx}",
-                Text = _targets[i].Label,
-                TooltipText = _targets[i].Label,
-                ToggleMode = true,
-                Alignment = HorizontalAlignment.Left,
-                ClipText = true,
-                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                CustomMinimumSize = new Vector2(0f, 32f),
-            };
-            btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
-            {
-                _session.SelectedTargetIndex = idx;
-                SyncSelections();
-                RefreshScorecard();
-            }));
-            tgtList.AddChild(btn);
-            _targetButtons.Add(btn);
-        }
+        TrainModeStyle.StyleActionButton(_simReplayBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 46f, radius: 6, padH: 12, padV: 4);
+        _simReplayBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunSimulationAsync(replayLast: true)));
+        actionBar.AddChild(_simReplayBtn);
 
-        // Col 3: Run Controls, Comparison Scorecard, Outcome Strip & Trial DataTable
-        var col3 = CreateSectionVBox(columns, "3. Simulate & Compare", hasShop ? 0.34f : 0.43f);
+        // Universal SafeTest styling for Simulate Fight
         _simFreshBtn = new Button
         {
             Name = "TrainModeWhatIfSimFresh",
-            Text = "Simulate (Fresh Alt Seed)",
-            CustomMinimumSize = new Vector2(0f, 40f),
+            Text = "Simulate (Alt Seed)",
+            CustomMinimumSize = new Vector2(226f, 46f),
+            FocusMode = FocusModeEnum.None,
         };
-        _simFreshBtn.AddThemeColorOverride("font_color", new Color(0.98f, 0.90f, 0.60f));
+        TrainModeStyle.StyleActionButton(_simFreshBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 46f);
         _simFreshBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunSimulationAsync(replayLast: false)));
-        col3.AddChild(_simFreshBtn);
+        actionBar.AddChild(_simFreshBtn);
 
-        _simReplayBtn = new Button
+        // 100% Full-Width Per-Target Results Area below
+        var resultsPanel = new PanelContainer
         {
-            Text = "Replay Last Alt Seed",
-            CustomMinimumSize = new Vector2(0f, 32f),
-            Visible = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        _simReplayBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunSimulationAsync(replayLast: true)));
-        col3.AddChild(_simReplayBtn);
+        TrainModeStyle.StyleCardPanel(resultsPanel, TrainModeStyle.CardBorder, radius: 8, padH: 16, padV: 12);
+        rootVbox.AddChild(resultsPanel);
+
+        var resultsVbox = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        resultsVbox.AddThemeConstantOverride("separation", 10);
+        resultsPanel.AddChild(resultsVbox);
+
+        var resultsHeader = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        resultsHeader.AddThemeConstantOverride("separation", 12);
+        resultsVbox.AddChild(resultsHeader);
+
+        var resultsTitle = new Label
+        {
+            Text = "Results by Target",
+            VerticalAlignment = VerticalAlignment.Center,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        TrainModeStyle.ApplyLabelStyle(resultsTitle, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
+        resultsHeader.AddChild(resultsTitle);
 
         _scopeBar = new NMatchScopeBar();
         _scopeBar.ScopeChanged += scope =>
@@ -418,18 +466,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             _activeScope = scope;
             RefreshScorecard();
         };
-        col3.AddChild(_scopeBar);
+        resultsHeader.AddChild(_scopeBar);
 
         _emptyHintLabel = new Label
         {
-            Text = "No simulations run yet.\n\n" +
-                   "Pick a candidate choice on the left, pick a Boss / Elite / Hallway target in the middle, " +
-                   "and click Simulate. Each target enemy renders in its own independent scorecard and trial table.",
+            Text = "No simulations run yet. Pick an option and target above, then click Simulate (Alt Seed). Each target renders in its own full-width table below.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, 13, TrainModeStyle.MutedGray);
-        col3.AddChild(_emptyHintLabel);
+        TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, TrainModeStyle.SizeBody, TrainModeStyle.MutedGray);
+        resultsVbox.AddChild(_emptyHintLabel);
 
         _targetSectionsScroll = new ScrollContainer
         {
@@ -439,54 +485,54 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             Visible = false,
         };
-        col3.AddChild(_targetSectionsScroll);
+        resultsVbox.AddChild(_targetSectionsScroll);
 
         _targetSectionsBox = new VBoxContainer
         {
             Name = "TrainModeWhatIfTargetSections",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        _targetSectionsBox.AddThemeConstantOverride("separation", 10);
+        _targetSectionsBox.AddThemeConstantOverride("separation", 12);
         _targetSectionsScroll.AddChild(_targetSectionsBox);
     }
 
-    private static VBoxContainer CreateSectionVBox(HBoxContainer parent, string heading, float ratio)
+    private void RefreshTargetPortrait()
     {
-        var panel = new PanelContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ratio,
-        };
-        var style = new StyleBoxFlat
-        {
-            BgColor = new Color(0.11f, 0.14f, 0.21f, 0.95f),
-            BorderColor = new Color(0.27f, 0.35f, 0.48f, 0.75f),
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            BorderWidthTop = 1,
-            CornerRadiusBottomLeft = 6,
-            CornerRadiusBottomRight = 6,
-            CornerRadiusTopLeft = 6,
-            CornerRadiusTopRight = 6,
-            ContentMarginLeft = 12,
-            ContentMarginRight = 12,
-            ContentMarginTop = 10,
-            ContentMarginBottom = 10,
-        };
-        panel.AddThemeStyleboxOverride("panel", style);
-        parent.AddChild(panel);
+        if (!GodotObject.IsInstanceValid(_targetPortraitFrame))
+            return;
 
-        var vbox = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        vbox.AddThemeConstantOverride("separation", 8);
-        panel.AddChild(vbox);
+        foreach (Node ch in _targetPortraitFrame.GetChildren())
+        {
+            _targetPortraitFrame.RemoveChild(ch);
+            ch.QueueFree();
+        }
+        _activeTargetGuides = Array.Empty<MonsterGuide>();
 
-        var lbl = new Label { Text = heading };
-        lbl.AddThemeFontSizeOverride("font_size", 16);
-        lbl.AddThemeColorOverride("font_color", new Color(0.62f, 0.86f, 0.98f));
-        vbox.AddChild(lbl);
-        return vbox;
+        if (_session.SelectedTargetIndex < 0 || _session.SelectedTargetIndex >= _targets.Count)
+            return;
+
+        WhatIfTarget tgt = _targets[_session.SelectedTargetIndex];
+        string? encId = !tgt.IsRandomWeighted
+            ? tgt.FixedEncounterId
+            : tgt.WeightedPool?.FirstOrDefault()?.Id;
+        if (string.IsNullOrEmpty(encId))
+            return;
+
+        EncounterModel? enc = PublicPoolReader.FindEncounterById(_runState.Act, encId);
+        if (enc == null)
+            return;
+
+        CombatGuide guide = GuideResolver.BuildCombatGuide(enc, _runState);
+        _activeTargetGuides = guide.Monsters;
+        List<MonsterModel> models = guide.Monsters
+            .Where(m => m.CanonicalMonster != null)
+            .Select(m => m.CanonicalMonster!)
+            .ToList();
+        if (models.Count > 0)
+        {
+            MonsterPortraitHelper.PopulateWhenInTree(
+                _targetPortraitFrame, models, 84f, 50f, dimmed: false, maxShown: 2, pad: 2f, maxScale: 0.9f);
+        }
     }
 
     private void AdjustHp(int delta)
@@ -503,12 +549,23 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private void SyncSelections()
     {
         _session.SelectedCandidateIndex = Math.Clamp(_session.SelectedCandidateIndex, 0, Math.Max(0, _candidateButtons.Count - 1));
-        _session.SelectedTargetIndex = Math.Clamp(_session.SelectedTargetIndex, 0, Math.Max(0, _targetButtons.Count - 1));
+        _session.SelectedTargetIndex = Math.Clamp(_session.SelectedTargetIndex, 0, Math.Max(0, _targets.Count - 1));
 
         for (int i = 0; i < _candidateButtons.Count; i++)
-            _candidateButtons[i].ButtonPressed = i == _session.SelectedCandidateIndex;
-        for (int i = 0; i < _targetButtons.Count; i++)
-            _targetButtons[i].ButtonPressed = i == _session.SelectedTargetIndex;
+        {
+            bool sel = i == _session.SelectedCandidateIndex;
+            Button btn = _candidateButtons[i];
+            btn.ButtonPressed = sel;
+            Color bg = sel ? new Color("153240") : TrainModeStyle.RowEvenBg;
+            Color border = sel ? TrainModeStyle.Gold : TrainModeStyle.CardBorder;
+            btn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(bg, border, sel ? 2 : 1, 6, 12, 4));
+            btn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(bg, TrainModeStyle.Gold, 2, 6, 12, 4));
+            btn.AddThemeStyleboxOverride("hover", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowHoverBg, TrainModeStyle.Gold, sel ? 2 : 1, 6, 12, 4));
+            TrainModeStyle.ApplyButtonTextStyle(btn, TrainModeStyle.SizeCaption, sel ? TrainModeStyle.Gold : TrainModeStyle.Cream, TrainModeStyle.Gold);
+        }
+
+        if (_targets.Count > 0 && _targetSelect.Selected != _session.SelectedTargetIndex)
+            _targetSelect.Select(_session.SelectedTargetIndex);
 
         Player? me = LocalContext.GetMe(_runState);
         int realHp = me?.Creature.CurrentHp ?? _session.HpOverride;
@@ -523,10 +580,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         bool hasSeed = !string.IsNullOrEmpty(_session.AltSeeds.LastAltSeed);
         _simReplayBtn.Visible = hasSeed;
         if (hasSeed)
-        {
-            _simReplayBtn.Text = "Replay Last Alt Seed";
             _simReplayBtn.TooltipText = $"Alt Seed: {_session.AltSeeds.LastAltSeed}";
-        }
 
         foreach (Node ch in _targetSectionsBox.GetChildren())
         {
@@ -609,24 +663,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 Name = $"TrainModeTargetSection_{idx}",
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            Color sectionBorder = containsLatest
-                ? new Color(TrainModeStyle.Gold.R, TrainModeStyle.Gold.G, TrainModeStyle.Gold.B, 0.75f)
-                : TrainModeStyle.CardBorder;
-            sectionPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-                new Color(0.08f, 0.11f, 0.17f, 0.94f),
-                sectionBorder,
-                borderWidth: 1,
-                radius: 6,
-                padH: 8,
-                padV: 8));
+            Color sectionBorder = containsLatest ? TrainModeStyle.Gold : TrainModeStyle.CardBorder;
+            TrainModeStyle.StyleFramePanel(sectionPanel, sectionBorder, radius: 8, padH: 12, padV: 10);
             _targetSectionsBox.AddChild(sectionPanel);
 
             var sectionVbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            sectionVbox.AddThemeConstantOverride("separation", 6);
+            sectionVbox.AddThemeConstantOverride("separation", 8);
             sectionPanel.AddChild(sectionVbox);
 
             var headerRow = new HBoxContainer();
-            headerRow.AddThemeConstantOverride("separation", 8);
+            headerRow.AddThemeConstantOverride("separation", 10);
             sectionVbox.AddChild(headerRow);
 
             var toggleBtn = new Button
@@ -634,14 +680,11 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 Name = $"TrainModeTargetToggle_{idx}",
                 Text = isCollapsed ? "▸" : "▾",
                 FocusMode = FocusModeEnum.None,
-                CustomMinimumSize = new Vector2(26f, 26f),
+                CustomMinimumSize = new Vector2(32f, 32f),
                 SizeFlagsVertical = SizeFlags.ShrinkCenter,
                 TooltipText = isCollapsed ? $"Expand {targetName} results" : $"Collapse {targetName} results",
             };
-            toggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowEvenBg, TrainModeStyle.CardBorder, 1, 4, 0, 0));
-            toggleBtn.AddThemeStyleboxOverride("hover", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowHoverBg, TrainModeStyle.Gold, 1, 4, 0, 0));
-            toggleBtn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(TrainModeStyle.RowOddBg, TrainModeStyle.Gold, 1, 4, 0, 0));
-            TrainModeStyle.ApplyButtonTextStyle(toggleBtn, 14, TrainModeStyle.Gold, TrainModeStyle.Cream);
+            TrainModeStyle.StyleActionButton(toggleBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeTableCell, minHeight: 32f, radius: 5, padH: 4, padV: 2);
             headerRow.AddChild(toggleBtn);
 
             EncounterModel? targetEnc = !string.IsNullOrEmpty(targetKey)
@@ -650,17 +693,25 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             List<MonsterModel> miniMonsters = targetEnc != null
                 ? targetEnc.CanonicalInstance.AllPossibleMonsters.GroupBy(m => m.GetType()).Select(g => g.First()).ToList()
                 : new List<MonsterModel>();
-            if (miniMonsters.Count > 0)
+            if (miniMonsters.Count > 0 && targetEnc != null)
             {
-                const float miniW = 46f;
-                const float miniH = 30f;
+                const float miniW = 58f;
+                const float miniH = 38f;
                 Panel miniFrame = MonsterPortraitHelper.CreatePortraitFrame(
                     $"TrainModeTargetPortrait_{idx}",
                     width: miniW,
                     height: miniH,
-                    radius: 4);
+                    radius: 5,
+                    mouseFilter: MouseFilterEnum.Stop);
+                miniFrame.TooltipText = "Hover for monster behavior graph";
                 headerRow.AddChild(miniFrame);
-                MonsterPortraitHelper.PopulateWhenInTree(miniFrame, miniMonsters, miniW, miniH, maxShown: 2, pad: 2f, maxScale: 0.8f);
+                MonsterPortraitHelper.PopulateWhenInTree(miniFrame, miniMonsters, miniW, miniH, maxShown: 2, pad: 2f, maxScale: 0.85f);
+                EncounterModel capturedEnc = targetEnc;
+                CombatMonsterHoverHost.AttachPortraitHover(
+                    miniFrame,
+                    () => GuideResolver.BuildCombatGuide(capturedEnc, _runState).Monsters,
+                    this,
+                    _runState);
             }
 
             var titleLbl = new Label
@@ -671,7 +722,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             };
-            TrainModeStyle.ApplyLabelStyle(titleLbl, 14, TrainModeStyle.Gold);
+            TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
             headerRow.AddChild(titleLbl);
 
             string collapsedBriefText = groupStats.Trials > 0
@@ -684,7 +735,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 VerticalAlignment = VerticalAlignment.Center,
                 Visible = isCollapsed,
             };
-            TrainModeStyle.ApplyLabelStyle(collapsedBriefLbl, 12,
+            TrainModeStyle.ApplyLabelStyle(collapsedBriefLbl, TrainModeStyle.SizeCaption,
                 groupStats.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.MutedGray);
             headerRow.AddChild(collapsedBriefLbl);
 
@@ -694,7 +745,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 Text = $"{groupTrials.Count}x",
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            TrainModeStyle.ApplyLabelStyle(countLbl, 13, TrainModeStyle.LightSlate);
+            TrainModeStyle.ApplyLabelStyle(countLbl, TrainModeStyle.SizeTableCell, TrainModeStyle.LightSlate, bold: true);
             headerRow.AddChild(countLbl);
 
             var bodyBox = new VBoxContainer
@@ -703,7 +754,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 Visible = !isCollapsed,
             };
-            bodyBox.AddThemeConstantOverride("separation", 6);
+            bodyBox.AddThemeConstantOverride("separation", 8);
             sectionVbox.AddChild(bodyBox);
 
             var comparisonTable = new NComparisonSummaryTable();
@@ -842,8 +893,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simFreshBtn.Disabled = disabled;
         _simReplayBtn.Disabled = disabled;
         _closeBtn.Disabled = disabled;
+        _targetSelect.Disabled = disabled;
         _shopBuilder?.SetControlsDisabled(disabled);
         foreach (Button b in _candidateButtons) b.Disabled = disabled;
-        foreach (Button b in _targetButtons) b.Disabled = disabled;
     }
 }

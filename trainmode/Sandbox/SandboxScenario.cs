@@ -45,13 +45,25 @@ internal sealed class SandboxScenario
     public string? TargetContextTag { get; init; }
     public IReadOnlyList<HypotheticalMutation> Mutations { get; init; } = System.Array.Empty<HypotheticalMutation>();
     public int? OverrideStartHp { get; init; }
+    public string? BaseSaveJsonOverride { get; init; }
+    public bool PreserveRealSeed { get; init; }
+    public bool CapturePostCombatSave { get; init; }
+    public bool IsPostFightRefight { get; init; }
+    public ModelId? ParentEventIdOverride { get; init; }
+    public bool ShouldResumeParentEventOverride { get; init; } = true;
 
-    public string BuildBannerText() => SandboxBannerFormatter.Format(
-        IsWhatIf,
-        TargetName,
-        TargetContextTag,
-        CandidateLabel,
-        hasMutations: Mutations.Count > 0,
-        OverrideStartHp,
-        OriginFloor);
+    public string BuildBannerText()
+    {
+        if (IsPostFightRefight)
+            return PreserveRealSeed ? "Refight (same seed)" : "Refight (alt seed)";
+
+        return SandboxBannerFormatter.Format(
+            IsWhatIf,
+            TargetName,
+            TargetContextTag,
+            CandidateLabel,
+            hasMutations: Mutations.Count > 0,
+            OverrideStartHp,
+            OriginFloor);
+    }
 }

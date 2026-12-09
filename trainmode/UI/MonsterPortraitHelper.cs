@@ -24,19 +24,20 @@ internal static class MonsterPortraitHelper
         float height,
         Color? bgColor = null,
         Color? borderColor = null,
-        int radius = 6)
+        int radius = 6,
+        Control.MouseFilterEnum mouseFilter = Control.MouseFilterEnum.Ignore)
     {
         var frame = new Panel
         {
             Name = name,
-            MouseFilter = Control.MouseFilterEnum.Ignore,
+            MouseFilter = mouseFilter,
             ClipContents = true,
             CustomMinimumSize = new Vector2(width, height),
             Size = new Vector2(width, height),
         };
         frame.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-            bgColor ?? new Color(0.04f, 0.06f, 0.10f, 0.94f),
-            borderColor ?? new Color(0.26f, 0.35f, 0.50f, 0.75f),
+            bgColor ?? TrainModeStyle.CardBg,
+            borderColor ?? TrainModeStyle.CardBorder,
             borderWidth: 1,
             radius: radius,
             padH: 0,

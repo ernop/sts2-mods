@@ -173,7 +173,7 @@ internal static class PostCombatDebriefHost
 
         ActiveDebrief data = _active;
         Vector2 vp = globalUi.GetViewportRect().Size;
-        float cardWidth = vp.X > 0f ? Math.Clamp(vp.X * 0.27f, 400f, 490f) : 470f;
+        float cardWidth = vp.X > 0f ? Math.Clamp(vp.X * 0.29f, 500f, 560f) : 520f;
 
         var panel = new PanelContainer
         {
@@ -189,21 +189,15 @@ internal static class PostCombatDebriefHost
             MouseFilter = Control.MouseFilterEnum.Stop,
             Visible = false,
         };
-        panel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-            new Color(0.06f, 0.09f, 0.14f, 0.96f),
-            TrainModeStyle.HealAqua,
-            borderWidth: 2,
-            radius: 8,
-            padH: 10,
-            padV: 8));
+        TrainModeStyle.StyleFramePanel(panel, TrainModeStyle.HealAqua, radius: 10, padH: 14, padV: 12);
 
         var vbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        vbox.AddThemeConstantOverride("separation", 6);
+        vbox.AddThemeConstantOverride("separation", 8);
         panel.AddChild(vbox);
 
         // Header
         var hdr = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        hdr.AddThemeConstantOverride("separation", 6);
+        hdr.AddThemeConstantOverride("separation", 8);
         vbox.AddChild(hdr);
 
         var title = new Label
@@ -213,17 +207,31 @@ internal static class PostCombatDebriefHost
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             ClipText = true,
         };
-        TrainModeStyle.ApplyLabelStyle(title, 14, TrainModeStyle.HealAqua);
+        TrainModeStyle.ApplyLabelStyle(title, TrainModeStyle.SizeTableHeader, TrainModeStyle.HealAqua, bold: true, titleFont: true);
         hdr.AddChild(title);
+
+        if (TrainModeConfig.PostFightRefightEnabled && Refight.RefightController.HasActiveSnapshot)
+        {
+            var refightBtn = new Button
+            {
+                Name = "TrainModeDebriefRefightBtn",
+                Text = "Refight...",
+                CustomMinimumSize = new Vector2(96f, 32f),
+                FocusMode = Control.FocusModeEnum.None,
+            };
+            TrainModeStyle.StyleActionButton(refightBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeMicro, minHeight: 32f, radius: 5, padH: 10, padV: 2);
+            refightBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => Refight.RefightController.OpenOverlay()));
+            hdr.AddChild(refightBtn);
+        }
 
         var expandBtn = new Button
         {
             Name = "TrainModeDebriefExpandBtn",
             Text = "Full Table",
-            CustomMinimumSize = new Vector2(84f, 24f),
+            CustomMinimumSize = new Vector2(96f, 32f),
             FocusMode = Control.FocusModeEnum.None,
         };
-        TrainModeStyle.ApplyButtonTextStyle(expandBtn, 12, TrainModeStyle.Gold, TrainModeStyle.Cream);
+        TrainModeStyle.StyleActionButton(expandBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 32f, radius: 5, padH: 10, padV: 2);
         expandBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OpenFullOverlay));
         hdr.AddChild(expandBtn);
 
@@ -231,22 +239,21 @@ internal static class PostCombatDebriefHost
         {
             Name = "TrainModeDebriefCloseBtn",
             Text = "×",
-            CustomMinimumSize = new Vector2(26f, 24f),
+            CustomMinimumSize = new Vector2(32f, 32f),
             FocusMode = Control.FocusModeEnum.None,
             TooltipText = "Dismiss debrief",
         };
-        TrainModeStyle.ApplyButtonTextStyle(closeBtn, 13, TrainModeStyle.LightSlate, TrainModeStyle.Cream);
+        TrainModeStyle.StyleActionButton(closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 32f, radius: 5, padH: 6, padV: 2);
         closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(ClearActive));
         hdr.AddChild(closeBtn);
 
         // Highlighted real vs sims box
         var summaryBox = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        summaryBox.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-            new Color("0E202B"), TrainModeStyle.HealAqua, borderWidth: 1, radius: 5, padH: 8, padV: 6));
+        TrainModeStyle.StyleCardPanel(summaryBox, TrainModeStyle.HealAqua, radius: 6, padH: 10, padV: 8);
         vbox.AddChild(summaryBox);
 
         var sumVbox = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        sumVbox.AddThemeConstantOverride("separation", 2);
+        sumVbox.AddThemeConstantOverride("separation", 4);
         summaryBox.AddChild(sumVbox);
 
         var realLbl = new Label
@@ -256,7 +263,7 @@ internal static class PostCombatDebriefHost
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        TrainModeStyle.ApplyLabelStyle(realLbl, 13, TrainModeStyle.Cream);
+        TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         sumVbox.AddChild(realLbl);
 
         var cmpLbl = new Label
@@ -266,11 +273,11 @@ internal static class PostCombatDebriefHost
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        TrainModeStyle.ApplyLabelStyle(cmpLbl, 12, TrainModeStyle.Gold);
+        TrainModeStyle.ApplyLabelStyle(cmpLbl, TrainModeStyle.SizeMicro, TrainModeStyle.Gold);
         sumVbox.AddChild(cmpLbl);
 
-        // Spread plot with cyan REAL diamond
-        var strip = new NOutcomeRangeStrip();
+        // Spread plot with cyan REAL diamond (compact for narrow floating card)
+        var strip = new NOutcomeRangeStrip(compact: true);
         strip.UpdateHistory(
             data.Metrics.MatchingSims,
             AltSeedSession.ComputeOutcomeRangeStats(data.Metrics.MatchingSims),
@@ -278,7 +285,7 @@ internal static class PostCombatDebriefHost
         vbox.AddChild(strip);
 
         // Compact grouped comparison table (REAL + Baseline + Counterfactual choices)
-        var compTable = new NComparisonSummaryTable();
+        var compTable = new NComparisonSummaryTable(compact: true);
         compTable.UpdateGroups(data.Metrics.AllWithReal);
         vbox.AddChild(compTable);
 
@@ -364,28 +371,22 @@ internal static class PostCombatDebriefHost
                 AnchorTop = 0f,
                 AnchorRight = 1f,
                 AnchorBottom = 1f,
-                Color = new Color(0.03f, 0.04f, 0.07f, 0.86f),
+                Color = TrainModeStyle.BackdropColor,
                 MouseFilter = MouseFilterEnum.Stop,
             };
             AddChild(dim);
 
             var margin = new MarginContainer
             {
-                AnchorLeft = 0.08f,
-                AnchorTop = 0.085f,
-                AnchorRight = 0.92f,
-                AnchorBottom = 0.94f,
+                AnchorLeft = 0.04f,
+                AnchorTop = 0.06f,
+                AnchorRight = 0.96f,
+                AnchorBottom = 0.96f,
             };
             AddChild(margin);
 
             var frame = new PanelContainer();
-            frame.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
-                new Color(0.08f, 0.11f, 0.16f, 0.98f),
-                TrainModeStyle.HealAqua,
-                borderWidth: 2,
-                radius: 10,
-                padH: 18,
-                padV: 14));
+            TrainModeStyle.StyleFramePanel(frame, TrainModeStyle.HealAqua, radius: 10, padH: 20, padV: 16);
             margin.AddChild(frame);
 
             var root = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -393,31 +394,53 @@ internal static class PostCombatDebriefHost
             frame.AddChild(root);
 
             var top = new HBoxContainer();
+            top.AddThemeConstantOverride("separation", 10);
             root.AddChild(top);
 
             var title = new Label
             {
                 Text = $"Post-Combat Debrief — Floor {floor}: {encounterName}",
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                VerticalAlignment = VerticalAlignment.Center,
             };
-            TrainModeStyle.ApplyLabelStyle(title, 20, TrainModeStyle.HealAqua);
+            TrainModeStyle.ApplyLabelStyle(title, TrainModeStyle.SizePageTitle, TrainModeStyle.HealAqua, bold: true, titleFont: true);
             top.AddChild(title);
+
+            if (TrainModeConfig.PostFightRefightEnabled && Refight.RefightController.HasActiveSnapshot)
+            {
+                var refightBtn = new Button
+                {
+                    Name = "TrainModeDebriefOverlayRefightBtn",
+                    Text = "Refight...",
+                    CustomMinimumSize = new Vector2(142f, 42f),
+                    FocusMode = FocusModeEnum.None,
+                };
+                TrainModeStyle.StyleActionButton(refightBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeCaption, minHeight: 42f, radius: 6, padH: 14, padV: 4);
+                refightBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+                {
+                    CloseSelf();
+                    Refight.RefightController.OpenOverlay();
+                }));
+                top.AddChild(refightBtn);
+            }
 
             _closeBtn = new Button
             {
                 Name = "TrainModeDebriefOverlayCloseBtn",
                 Text = "Close & Return",
-                CustomMinimumSize = new Vector2(150f, 34f),
+                CustomMinimumSize = new Vector2(168f, 42f),
+                FocusMode = FocusModeEnum.None,
             };
+            TrainModeStyle.StyleActionButton(_closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 42f, radius: 6, padH: 14, padV: 4);
             _closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(CloseSelf));
             top.AddChild(_closeBtn);
 
             var realLbl = new Label { Text = metrics.RealHeadline };
-            TrainModeStyle.ApplyLabelStyle(realLbl, 15, TrainModeStyle.Cream);
+            TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeBody, TrainModeStyle.Cream, bold: true);
             root.AddChild(realLbl);
 
             var cmpLbl = new Label { Text = metrics.ComparisonHeadline };
-            TrainModeStyle.ApplyLabelStyle(cmpLbl, 14, TrainModeStyle.Gold);
+            TrainModeStyle.ApplyLabelStyle(cmpLbl, TrainModeStyle.SizeCaption, TrainModeStyle.Gold);
             root.AddChild(cmpLbl);
 
             var strip = new NOutcomeRangeStrip();

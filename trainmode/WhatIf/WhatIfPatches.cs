@@ -124,6 +124,7 @@ internal static class WhatIfHost
         _currentTarget = null;
         if (_button != null && GodotObject.IsInstanceValid(_button))
             _button.Visible = false;
+        Refight.RefightController.RepositionFloatingUi();
     }
 
     private static void EnsureButtonMounted(NGlobalUi globalUi)
@@ -150,15 +151,7 @@ internal static class WhatIfHost
             ZIndex = 50,
             Visible = false,
         };
-        TrainModeStyle.ApplyButtonTextStyle(btn, 13, TrainModeStyle.Gold, TrainModeStyle.Cream);
-        btn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(
-            new Color(0.08f, 0.11f, 0.17f, 0.92f), new Color(0.94f, 0.78f, 0.32f, 0.85f), borderWidth: 1, radius: 6, padH: 12, padV: 5));
-        StyleBoxFlat hoverStyle = TrainModeStyle.MakeFlatBox(
-            new Color(0.14f, 0.19f, 0.29f, 0.96f), TrainModeStyle.Gold, borderWidth: 1, radius: 6, padH: 12, padV: 5);
-        btn.AddThemeStyleboxOverride("hover", hoverStyle);
-        btn.AddThemeStyleboxOverride("focus", hoverStyle);
-        btn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(
-            new Color(0.05f, 0.08f, 0.13f, 0.96f), TrainModeStyle.Gold, borderWidth: 1, radius: 6, padH: 12, padV: 5));
+        TrainModeStyle.StyleActionButton(btn, ActionButtonRole.SafeTest, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 14, padV: 4);
         btn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnSimulateButtonPressed));
         globalUi.AddChild(btn);
 
@@ -187,16 +180,17 @@ internal static class WhatIfHost
             return;
 
         TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
-        Font? font = TrainModeStyle.Font ?? btn.GetThemeDefaultFont();
+        Font? font = TrainModeStyle.FontBold ?? btn.GetThemeDefaultFont();
         float textW = font != null
-            ? font.GetStringSize(btn.Text, HorizontalAlignment.Left, -1, 13).X + 4f
-            : btn.Text.Length * 7.5f;
-        float w = Math.Max(148f, textW + 28f);
-        const float h = 32f;
+            ? font.GetStringSize(btn.Text, HorizontalAlignment.Left, -1, TrainModeStyle.SizeCaption).X + 6f
+            : btn.Text.Length * 9f;
+        float w = Math.Max(168f, textW + 32f);
+        const float h = 38f;
 
         btn.CustomMinimumSize = new Vector2(w, h);
         btn.Size = new Vector2(w, h);
         btn.GlobalPosition = new Vector2(Math.Max(16f, rightEdge - w), topY);
+        Refight.RefightController.RepositionFloatingUi();
     }
 
     private static void OnSimulateButtonPressed()

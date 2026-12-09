@@ -60,7 +60,8 @@ internal sealed record MonsterBranchGuide(
     bool IsRandom,
     IReadOnlyList<MonsterRandomOption> RandomOptions,
     IReadOnlyList<string> ConditionalTargets,
-    string ConditionHint);
+    string ConditionHint,
+    IReadOnlyList<string>? ConditionalTargetIds = null);
 
 internal sealed record MonsterPatternStep(
     string Label,
@@ -247,16 +248,31 @@ internal static class GuideResolver
         return new EventGuide(title, desc, allowedNote, opts, linkedCombat);
     }
 
-    private static MonsterGuide BuildMonsterGuide(MonsterModel canonicalMonster, EncounterModel canonicalEncounter, IRunState runState)
+    internal static MonsterGuide BuildSingleMonsterGuide(
+        MonsterModel monster,
+        IRunState? runState,
+        EncounterModel? encounter = null,
+        MonsterMoveStateMachine? liveStateMachine = null)
     {
-        MonsterModel mutable = canonicalMonster.ToMutable();
-        string className = mutable.GetType().Name;
+        MonsterModel target = liveStateMachine != null ? monster : monster.CanonicalInstance;
+        return BuildMonsterGuide(target, encounter, runState, liveStateMachine);
+    }
+
+    private static MonsterGuide BuildMonsterGuide(
+        MonsterModel monsterModel,
+        EncounterModel? canonicalEncounter,
+        IRunState? runState,
+        MonsterMoveStateMachine? liveStateMachine = null)
+    {
+        MonsterModel mutable = liveStateMachine != null ? monsterModel : monsterModel.ToMutable();
+        MonsterModel canonicalRef = monsterModel.CanonicalInstance;
+        string className = canonicalRef.GetType().Name;
         string name = SafeLocText(mutable.Title, className);
 
         int minHp = mutable.MinInitialHp;
         int maxHp = mutable.MaxInitialHp;
-        int playerCount = runState.Players.Count;
-        if (playerCount > 1)
+        int playerCount = runState?.Players.Count ?? 1;
+        if (playerCount > 1 && canonicalEncounter != null && runState != null)
         {
             minHp = (int)Creature.ScaleHpForMultiplayer(minHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
             maxHp = (int)Creature.ScaleHpForMultiplayer(maxHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
@@ -272,14 +288,17 @@ internal static class GuideResolver
 
         // All 122 STS2 MonsterModels build their MoveStateMachine cleanly without live Creature dereferencing;
         // if a third-party modded monster touches Creature/CombatState eagerly, fall back cleanly to static data.
-        MonsterMoveStateMachine? sm = null;
-        try
+        MonsterMoveStateMachine? sm = liveStateMachine;
+        if (sm == null)
         {
-            sm = (MonsterMoveStateMachine?)GenerateMoveStateMachineMethod.Invoke(mutable, null);
-        }
-        catch
-        {
-            sm = null;
+            try
+            {
+                sm = (MonsterMoveStateMachine?)GenerateMoveStateMachineMethod.Invoke(mutable, null);
+            }
+            catch
+            {
+                sm = null;
+            }
         }
 
         if (sm != null)
@@ -362,7 +381,8 @@ internal static class GuideResolver
                         IsRandom: false,
                         Array.Empty<MonsterRandomOption>(),
                         targets.Select(MonsterPatternLogic.HumanizeStateName).ToList(),
-                        condHint));
+                        condHint,
+                        ConditionalTargetIds: targets));
                 }
             }
         }
@@ -376,7 +396,7 @@ internal static class GuideResolver
 
         return new MonsterGuide(
             className, name, minHp, maxHp, initialStateId, startingPowers, moves, branches,
-            CanonicalMonster: canonicalMonster,
+            CanonicalMonster: canonicalRef,
             StructuredBranches: structuredBranches);
     }
 

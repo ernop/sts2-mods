@@ -16,7 +16,13 @@ internal static class RunManager_EnterRoomInternal_StagingPatch
         if (StagingController.ConsumeApprovedRealRoom(room))
             return true;
         if (!StagingController.ShouldStage(__instance, room, isRestoringRoomStackBase))
+        {
+            if (room is CombatRoom unStagedCombat && !isRestoringRoomStackBase && !room.IsPreFinished)
+                Refight.RefightController.CapturePreCombatSnapshot(__instance, unStagedCombat, null);
+            else
+                Refight.RefightController.OnNonCombatRealRoomEntering(room, isRestoringRoomStackBase);
             return true;
+        }
 
         __result = StagingController.RunStagingGateAsync(__instance, room, isRestoringRoomStackBase);
         return false;

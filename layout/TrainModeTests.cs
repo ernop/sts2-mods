@@ -701,6 +701,81 @@ internal static class TrainModeTests
         expect(TrialTableLogic.SplitDecimalParts("100%") == ("100", "%"), "100% splits cleanly");
         expect(TrialTableLogic.SplitDecimalParts("-12.4") == ("-12", ".4"), "-12.4 splits cleanly");
 
+        // MonsterBehaviorGraphLogic pure layout tests (linear cycle, random branch, current state, fallback)
+        var graphNodes = new[]
+        {
+            new BehaviorGraphNodeInput("INIT", "Charge Up", "Buff", "+10 Block", BehaviorNodeKind.Move, BehaviorIntentKind.Block, "BLAST", false, IsInitial: true, IsCurrent: false),
+            new BehaviorGraphNodeInput("BLAST", "Blast", "Attack 8", "8 dmg", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "RNG_BRANCH", false, IsInitial: false, IsCurrent: true),
+            new BehaviorGraphNodeInput("RNG_BRANCH", "Random Pick", "RNG", "Weighted choice", BehaviorNodeKind.RandomBranch, BehaviorIntentKind.Unknown, "", false, IsInitial: false, IsCurrent: false),
+            new BehaviorGraphNodeInput("SWIPE", "Swipe", "Attack 12", "12 dmg", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "BLAST", false, IsInitial: false, IsCurrent: false),
+            new BehaviorGraphNodeInput("ROAR", "Roar", "Debuff", "2 Vulnerable", BehaviorNodeKind.Move, BehaviorIntentKind.Debuff, "BLAST", true, IsInitial: false, IsCurrent: false),
+        };
+        var graphEdges = new[]
+        {
+            new BehaviorGraphEdgeInput("INIT", "BLAST", "", false, false),
+            new BehaviorGraphEdgeInput("BLAST", "RNG_BRANCH", "", false, false),
+            new BehaviorGraphEdgeInput("RNG_BRANCH", "SWIPE", "60% · no repeat", false, true),
+            new BehaviorGraphEdgeInput("RNG_BRANCH", "ROAR", "40% · once", false, true),
+            new BehaviorGraphEdgeInput("SWIPE", "BLAST", "", false, false),
+            new BehaviorGraphEdgeInput("ROAR", "BLAST", "once first", false, false),
+        };
+        BehaviorGraphLayout graphLayout = MonsterBehaviorGraphLogic.BuildLayout(graphNodes, graphEdges);
+        expect(graphLayout.Nodes.Count == 5, $"Behavior graph layout includes all 5 nodes (got {graphLayout.Nodes.Count})");
+        expect(graphLayout.Edges.Count == 6, $"Behavior graph layout preserves all 6 edges (got {graphLayout.Edges.Count})");
+        expect(graphLayout.Nodes.Single(n => n.Input.Id == "INIT").Column == 0, "Initial T1 state placed at col 0");
+        expect(graphLayout.Nodes.Single(n => n.Input.Id == "BLAST").Column == 1, "Second state placed at col 1");
+        expect(graphLayout.Nodes.Single(n => n.Input.Id == "RNG_BRANCH").Column == 2, "Branch node placed at col 2");
+        expect(graphLayout.Nodes.Single(n => n.Input.Id == "SWIPE").Column == 3 &&
+               graphLayout.Nodes.Single(n => n.Input.Id == "ROAR").Column == 3 &&
+               graphLayout.Nodes.Single(n => n.Input.Id == "SWIPE").Row != graphLayout.Nodes.Single(n => n.Input.Id == "ROAR").Row,
+            "Random branch targets fan out into distinct rows in col 3");
+        expect(graphLayout.Edges.Count(e => e.IsLoopBack) == 2,
+            $"Both backward return edges marked IsLoopBack with staggered lanes (got {graphLayout.Edges.Count(e => e.IsLoopBack)})");
+        expect(graphLayout.TotalWidth > 500f && graphLayout.TotalHeight > 200f, "Behavior graph reports positive layout dimensions");
+
+        // Verify zero pairwise node overlaps in BehaviorGraphLayout
+        for (int a = 0; a < graphLayout.Nodes.Count; a++)
+        {
+            BehaviorGraphNodeLayout na = graphLayout.Nodes[a];
+            for (int b = a + 1; b < graphLayout.Nodes.Count; b++)
+            {
+                BehaviorGraphNodeLayout nb = graphLayout.Nodes[b];
+                bool overlapsX = na.X < nb.X + nb.Width && na.X + na.Width > nb.X;
+                bool overlapsY = na.Y < nb.Y + nb.Height && na.Y + na.Height > nb.Y;
+                expect(!(overlapsX && overlapsY), $"Behavior graph nodes {na.Input.Id} and {nb.Input.Id} must not overlap");
+            }
+        }
+
+        // InvalidatedRunStore persistence & idempotency tests
+        string tempInvalidDir = Path.Combine(Path.GetTempPath(), $"trainmode_invalid_store_{Guid.NewGuid():N}");
+        try
+        {
+            var invStore = new InvalidatedRunStore(tempInvalidDir);
+            expect(!invStore.IsInvalidated("run_clean"), "Fresh InvalidatedRunStore reports unrecorded run as valid");
+
+            var invRec = new InvalidatedRunRecord(
+                "run_refought_1", "REALSEED9", "IRONCLAD", 10, "2026-12-09T12:00:00Z",
+                14, "HEXAGHOST_BOSS", "Hexaghost", "ALTSEED77", false, 0, 42);
+            invStore.MarkInvalidated(invRec);
+            invStore.MarkInvalidated(invRec); // idempotent
+            expect(invStore.IsInvalidated("run_refought_1") && invStore.Count == 1,
+                "InvalidatedRunStore marks RunId idempotently");
+
+            var invReload = new InvalidatedRunStore(tempInvalidDir);
+            InvalidatedRunRecord? reloadedRec = invReload.GetRecord("run_refought_1");
+            expect(reloadedRec != null &&
+                   reloadedRec.EncounterId == "HEXAGHOST_BOSS" &&
+                   reloadedRec.AcceptedEndHp == 42 &&
+                   invReload.IsInvalidated("run_refought_1") &&
+                   !invReload.IsInvalidated("run_other"),
+                "InvalidatedRunStore persists across reload and isolates distinct RunIds");
+        }
+        finally
+        {
+            if (Directory.Exists(tempInvalidDir))
+                Directory.Delete(tempInvalidDir, recursive: true);
+        }
+
         Console.WriteLine("  grab-bag pools, unknown odds, multi-hop Monte Carlo, alt-seed uniqueness, percent, banner & trial table: ok");
     }
 }

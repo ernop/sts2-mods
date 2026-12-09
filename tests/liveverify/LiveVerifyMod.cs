@@ -682,6 +682,9 @@ public static class LiveVerifyMod
                     "TrainModeStaging",
                     "TrainModeWhatIf",
                     "TrainModeMapPredictor",
+                    "TrainModeMonsterGraph",
+                    "TrainModeRefight",
+                    "TrainModeAcceptRefight",
                 };
                 foreach (string rowName in tmRows)
                 {
@@ -689,6 +692,10 @@ public static class LiveVerifyMod
                     if (row == null || !row.Visible)
                         Fail(failures, $"Training Mode settings row missing or hidden: {rowName}");
                 }
+                Control? acceptRow = content.GetNodeOrNull<Control>("TrainModeAcceptRefight");
+                var acceptTick = acceptRow?.GetNodeOrNull<MegaCrit.Sts2.Core.Nodes.CommonUi.NTickbox>("TrainModeAcceptRefightTickbox");
+                if (acceptTick == null || acceptTick.IsTicked)
+                    Fail(failures, "TrainModeAcceptRefightTickbox must exist and default to unticked (OFF)");
             }
             Log.Info("[LiveVerify] Verified Settings -> General rows");
         }

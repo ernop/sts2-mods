@@ -221,7 +221,7 @@ internal static class RunContextSwapper
         ActiveScreenContext.Instance.Update();
     }
 
-    private static int DetachAndRescuePoolables(Node root)
+    internal static int DetachAndRescuePoolables(Node root)
     {
         NeutralizeCardVfxBeforeRescue(root);
 

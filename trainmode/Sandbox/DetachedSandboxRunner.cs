@@ -14,10 +14,13 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 using TrainMode.Core;
 using TrainMode.UI;
 
 namespace TrainMode.Sandbox;
+
+internal sealed record SandboxRunResult(SandboxRunSummary Summary, string? PostCombatSaveJson);
 
 /// <summary>
 /// Runs an interactive practice combat, event, shop, treasure, or rest-site scenario inside a
@@ -40,7 +43,10 @@ internal static class DetachedSandboxRunner
 
     private static ActiveSandbox? _active;
 
-    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario)
+    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario) =>
+        (await RunDetailedAsync(scenario)).Summary;
+
+    internal static async Task<SandboxRunResult> RunDetailedAsync(SandboxScenario scenario)
     {
         if (SandboxSession.IsInSandbox)
             throw new InvalidOperationException("Cannot nest a sandbox session inside another sandbox session.");
@@ -54,7 +60,7 @@ internal static class DetachedSandboxRunner
             ?? scenario.CanonicalEvent?.Id.Entry
             ?? scenario.TargetName;
         var sw = Stopwatch.StartNew();
-        Log.Info($"[TrainingMode] Sandbox enter: {scenario.RoomKind} {targetId} (seed={scenario.AltSeed}, whatIf={scenario.IsWhatIf}, candidate='{scenario.CandidateLabel}', floor={scenario.OriginFloor})");
+        Log.Info($"[TrainingMode] Sandbox enter: {scenario.RoomKind} {targetId} (seed={scenario.AltSeed}, whatIf={scenario.IsWhatIf}, refight={scenario.IsPostFightRefight}, candidate='{scenario.CandidateLabel}', floor={scenario.OriginFloor})");
 
         SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
         var active = new ActiveSandbox();
@@ -72,7 +78,7 @@ internal static class DetachedSandboxRunner
                     active.Restored = true;
                     RunContextSwapper.Restore(saved);
                 }
-                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
             }
 
             // Safety-net subscription directly on sandbox CombatManager in case NCombatUi didn't fire OnCombatWon.
@@ -86,7 +92,7 @@ internal static class DetachedSandboxRunner
             IReadOnlyList<string> appliedNotes = await SandboxSanitizer.ApplyMutationsAsync(
                 prep.SandboxState, prep.SandboxPlayer, scenario);
             if (active.AbortedToMainMenu)
-                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
             prep = prep.WithPostMutationBaseline(appliedNotes);
 
             StateSnapshot effectiveState = RunStateRecorder.BuildStateSnapshot(prep.SandboxState, prep.SandboxPlayer);
@@ -94,32 +100,41 @@ internal static class DetachedSandboxRunner
             AbstractRoom room = CreateSandboxRoom(prep, scenario);
             await RunManager.Instance.EnterRoom(room);
             if (active.AbortedToMainMenu)
-                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room);
+                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room), null);
 
             // Guarantee CombatWon -> NotifyCombatVictory even if CombatRoom finished without rewards.
             SandboxOutcome outcome = await SandboxSession.WaitForCompletionAsync();
             if (active.AbortedToMainMenu)
             {
                 Log.Info($"[TrainingMode] Sandbox aborted to Main Menu: {targetId} ({sw.ElapsedMilliseconds}ms)");
-                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room);
+                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room), null);
             }
 
             // Let Godot frame settle cleanly before capturing diff & tearing down sandbox.
             if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
                 await saved.SandboxNRun.ToSignal(saved.SandboxNRun.GetTree(), SceneTree.SignalName.ProcessFrame);
 
+            string? postCombatSaveJson = null;
+            if (scenario.CapturePostCombatSave && outcome == SandboxOutcome.Victory && room is CombatRoom wonRoom)
+            {
+                if (!wonRoom.IsPreFinished)
+                    wonRoom.MarkPreFinished();
+                postCombatSaveJson = SaveManager.ToJson(RunManager.Instance.ToSave(wonRoom));
+            }
+
             SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
             string stolenSuffix = summary.HasStolenCards ? $" stolen=[{string.Join(", ", summary.StolenCards)}]" : "";
             Log.Info($"[TrainingMode] Sandbox exit: {targetId} outcome={summary.Outcome} turns={summary.TurnsTaken} hp={summary.StartHp}->{summary.EndHpFinal}/{summary.EndMaxHp}{stolenSuffix} ({sw.ElapsedMilliseconds}ms)");
-            return RunStateRecorder.RecordSandboxTrial(
+            SandboxRunSummary recorded = RunStateRecorder.RecordSandboxTrial(
                 realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
+            return new SandboxRunResult(recorded, postCombatSaveJson);
         }
         catch (Exception ex)
         {
             if (active.AbortedToMainMenu)
             {
                 Log.Info($"[TrainingMode] Sandbox interrupted by Main Menu exit ({ex.GetType().Name})");
-                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
             }
             Log.Error($"[TrainingMode] Sandbox error ({targetId}, seed={scenario.AltSeed}, {sw.ElapsedMilliseconds}ms): {ex}");
             throw;
@@ -178,7 +193,13 @@ internal static class DetachedSandboxRunner
     {
         return scenario.RoomKind switch
         {
-            SandboxRoomKind.Combat => new CombatRoom(prep.PreparedEncounter!, prep.SandboxState),
+            SandboxRoomKind.Combat => scenario.ParentEventIdOverride != null
+                ? new CombatRoom(prep.PreparedEncounter!, prep.SandboxState)
+                {
+                    ParentEventId = scenario.ParentEventIdOverride,
+                    ShouldResumeParentEventAfterCombat = scenario.ShouldResumeParentEventOverride,
+                }
+                : new CombatRoom(prep.PreparedEncounter!, prep.SandboxState),
             SandboxRoomKind.Event => new EventRoom(prep.PreparedEvent!),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario.RoomKind)),
         };
@@ -193,26 +214,8 @@ internal static class DetachedSandboxRunner
             MouseFilter = Control.MouseFilterEnum.Stop,
             ClipContents = true,
         };
-        var style = new StyleBoxFlat
-        {
-            BgColor = new Color(0.06f, 0.08f, 0.13f, 0.90f),
-            BorderColor = new Color(0.94f, 0.78f, 0.32f, 0.78f),
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            BorderWidthTop = 1,
-            CornerRadiusBottomLeft = 6,
-            CornerRadiusBottomRight = 6,
-            CornerRadiusTopLeft = 6,
-            CornerRadiusTopRight = 6,
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 4,
-            ContentMarginBottom = 4,
-        };
-        banner.AddThemeStyleboxOverride("panel", style);
-
-        Font? kreon = TrainModeStyle.Font;
+        banner.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
+            TrainModeStyle.FrameBg, TrainModeStyle.Gold, borderWidth: 1, radius: 6, padH: 12, padV: 4));
 
         var hbox = new HBoxContainer
         {
@@ -228,10 +231,7 @@ internal static class DetachedSandboxRunner
             VerticalAlignment = VerticalAlignment.Center,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
-        label.AddThemeFontSizeOverride("font_size", 13);
-        label.AddThemeColorOverride("font_color", StsColors.cream);
-        if (kreon != null)
-            label.AddThemeFontOverride("font", kreon);
+        TrainModeStyle.ApplyLabelStyle(label, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         hbox.AddChild(label);
 
         var endBtn = new Button
@@ -239,20 +239,10 @@ internal static class DetachedSandboxRunner
             Name = "TrainModeEndSandboxButton",
             Text = "End Test",
             TooltipText = "Stop this practice run early and keep its partial result in stats.",
-            CustomMinimumSize = new Vector2(78f, 24f),
+            CustomMinimumSize = new Vector2(88f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
-        endBtn.AddThemeFontSizeOverride("font_size", 13);
-        endBtn.AddThemeColorOverride("font_color", StsColors.cream);
-        endBtn.AddThemeColorOverride("font_hover_color", StsColors.cream);
-        endBtn.AddThemeColorOverride("font_pressed_color", StsColors.cream);
-        if (kreon != null)
-            endBtn.AddThemeFontOverride("font", kreon);
-        ApplyPillButtonStyles(endBtn,
-            normalBg: new Color("3C1B24"),
-            hoverBg: new Color("572532"),
-            pressedBg: new Color("2B1218"),
-            borderColor: new Color("B65B6E"));
+        TrainModeStyle.StyleActionButton(endBtn, ActionButtonRole.RealCommit, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
         endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => SandboxSession.NotifyEndedEarly()));
         hbox.AddChild(endBtn);
 
@@ -261,27 +251,18 @@ internal static class DetachedSandboxRunner
             Name = "TrainModeCancelSandboxButton",
             Text = "Cancel",
             TooltipText = "Cancel this sample run (misplay — marks it Cancelled and excludes it from stats).",
-            CustomMinimumSize = new Vector2(64f, 24f),
+            CustomMinimumSize = new Vector2(74f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
-        cancelBtn.AddThemeFontSizeOverride("font_size", 13);
-        cancelBtn.AddThemeColorOverride("font_color", StsColors.cream);
-        cancelBtn.AddThemeColorOverride("font_hover_color", StsColors.cream);
-        cancelBtn.AddThemeColorOverride("font_pressed_color", StsColors.cream);
-        if (kreon != null)
-            cancelBtn.AddThemeFontOverride("font", kreon);
-        ApplyPillButtonStyles(cancelBtn,
-            normalBg: new Color("232A36"),
-            hoverBg: new Color("343E50"),
-            pressedBg: new Color("191E28"),
-            borderColor: new Color("748299"));
+        TrainModeStyle.StyleActionButton(cancelBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
         cancelBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => SandboxSession.NotifyCancelled()));
         hbox.AddChild(cancelBtn);
 
         banner.AddChild(hbox);
         globalUi.AddChild(banner);
 
-        Action updatePos = () => PositionBanner(globalUi, banner, label, endBtn, cancelBtn, kreon);
+        Font? measureFont = TrainModeStyle.FontBold;
+        Action updatePos = () => PositionBanner(globalUi, banner, label, endBtn, cancelBtn, measureFont);
         globalUi.Resized += updatePos;
         banner.TreeExiting += () =>
         {
@@ -306,52 +287,22 @@ internal static class DetachedSandboxRunner
             return;
 
         TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
-        float maxAllowedW = Math.Max(260f, rightEdge - Math.Min(420f, rightEdge - 260f));
+        float maxAllowedW = Math.Max(300f, rightEdge - Math.Min(420f, rightEdge - 300f));
 
         Font? measureFont = font ?? label.GetThemeDefaultFont();
         float textW = measureFont != null
-            ? measureFont.GetStringSize(label.Text, HorizontalAlignment.Left, -1, 13).X + 4f
-            : label.Text.Length * 7.5f;
-        float btnW = Math.Max(78f, endBtn.GetCombinedMinimumSize().X) + 8f + Math.Max(64f, cancelBtn.GetCombinedMinimumSize().X);
-        float desiredW = textW + btnW + 30f; // 20f margins + 8f separation + 2f border
+            ? measureFont.GetStringSize(label.Text, HorizontalAlignment.Left, -1, TrainModeStyle.SizeCaption).X + 6f
+            : label.Text.Length * 9f;
+        float btnW = Math.Max(88f, endBtn.GetCombinedMinimumSize().X) + 8f + Math.Max(74f, cancelBtn.GetCombinedMinimumSize().X);
+        float desiredW = textW + btnW + 38f; // 24f margins + 8f separation + 6f buffer
         float w = Math.Min(desiredW, maxAllowedW);
-        float labelCapW = Math.Max(60f, w - btnW - 30f);
+        float labelCapW = Math.Max(60f, w - btnW - 38f);
 
         label.CustomMinimumSize = new Vector2(labelCapW, 0f);
-        float h = Math.Max(32f, banner.GetCombinedMinimumSize().Y);
+        float h = Math.Clamp(banner.GetCombinedMinimumSize().Y, 36f, 44f);
         banner.CustomMinimumSize = new Vector2(w, h);
         banner.Size = new Vector2(w, h);
         banner.GlobalPosition = new Vector2(Math.Max(16f, rightEdge - w), topY);
-    }
-
-    private static void ApplyPillButtonStyles(
-        Button btn,
-        Color normalBg,
-        Color hoverBg,
-        Color pressedBg,
-        Color borderColor)
-    {
-        static StyleBoxFlat MakeStyle(Color bg, Color border) => new()
-        {
-            BgColor = bg,
-            BorderColor = border,
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            BorderWidthTop = 1,
-            CornerRadiusBottomLeft = 4,
-            CornerRadiusBottomRight = 4,
-            CornerRadiusTopLeft = 4,
-            CornerRadiusTopRight = 4,
-            ContentMarginLeft = 8,
-            ContentMarginRight = 8,
-            ContentMarginTop = 2,
-            ContentMarginBottom = 2,
-        };
-        btn.AddThemeStyleboxOverride("normal", MakeStyle(normalBg, borderColor));
-        btn.AddThemeStyleboxOverride("hover", MakeStyle(hoverBg, borderColor));
-        btn.AddThemeStyleboxOverride("pressed", MakeStyle(pressedBg, borderColor));
-        btn.AddThemeStyleboxOverride("focus", MakeStyle(hoverBg, borderColor));
     }
 
     private static SandboxRunSummary BuildSummary(
@@ -393,6 +344,7 @@ internal static class DetachedSandboxRunner
             combatRoom: room as CombatRoom,
             runState: prep.SandboxState,
             preStartRemovedCardsCount: prep.PreStartRemovedCardsCount,
-            preStartStolenLoot: prep.PreStartStolenLoot);
+            preStartStolenLoot: prep.PreStartStolenLoot,
+            isSameSeedReplay: scenario.PreserveRealSeed);
     }
 }

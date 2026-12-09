@@ -577,6 +577,87 @@ if ($vfxOk) {
     Write-Host "PASS  NCard VFX pool-rescue safety invariants verified across sts2.dll & RunContextSwapper.cs"
 }
 
+# --- 11. Monster behavior hover graph, condensed layouts, and Refight / invalid-run safety invariants ---
+$refightOk = $true
+$nCreatureTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Nodes.Combat.NCreature"))
+foreach ($reqMember in @("OnFocus", "OnUnfocus", "OnTargetingStarted", "Hitbox", "Entity")) {
+    if (-not (Test-MemberExists $nCreatureTd $reqMember)) {
+        Write-Host "FAIL  NCreature.$reqMember missing in sts2.dll (needed by CombatMonsterHoverHost)"
+        $fail = 1
+        $refightOk = $false
+    }
+}
+$monsterModelTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Models.MonsterModel"))
+foreach ($reqMember in @("MoveStateMachine", "NextMove")) {
+    if (-not (Test-MemberExists $monsterModelTd $reqMember)) {
+        Write-Host "FAIL  MonsterModel.$reqMember missing in sts2.dll (needed by CombatMonsterHoverHost)"
+        $fail = 1
+        $refightOk = $false
+    }
+}
+
+$stagingUiText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Staging/NStagingScreen.cs"))
+if ($stagingUiText -match 'BuildMoveTable|BuildCombatWikiContent') {
+    Write-Host "FAIL  NStagingScreen.cs should delegate monster move behavior to hover graph instead of inline BuildMoveTable/BuildCombatWikiContent"
+    $fail = 1
+    $refightOk = $false
+}
+if ($stagingUiText -notmatch 'ActionButtonRole\.SafeTest' -or $stagingUiText -notmatch 'ActionButtonRole\.RealCommit') {
+    Write-Host "FAIL  NStagingScreen.cs must use universal ActionButtonRole.SafeTest and ActionButtonRole.RealCommit"
+    $fail = 1
+    $refightOk = $false
+}
+$whatIfUiText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NWhatIfPanel.cs"))
+if ($whatIfUiText -notmatch 'TrainModeWhatIfTargetSelect' -or $whatIfUiText -notmatch 'ActionButtonRole\.SafeTest') {
+    Write-Host "FAIL  NWhatIfPanel.cs must expose condensed TrainModeWhatIfTargetSelect OptionButton and ActionButtonRole.SafeTest"
+    $fail = 1
+    $refightOk = $false
+}
+
+$tmConfigText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Config/TrainModeConfig.cs"))
+if ($tmConfigText -notmatch '_allowAcceptRefightResult\s*=\s*false') {
+    Write-Host "FAIL  TrainModeConfig._allowAcceptRefightResult must default to false (opt-in rule override only)"
+    $fail = 1
+    $refightOk = $false
+}
+
+$guardsText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SandboxGuards.cs"))
+foreach ($guardTarget in @(
+    'UpdateProgressAfterCombatWon',
+    'UpdateProgressWithRunData',
+    'CheckForDefeatedAllEnemiesAchievement',
+    'AfterBossDefeated',
+    'AfterRunEnded',
+    'CreateRunHistoryEntry',
+    'UploadRunMetrics',
+    'IncrementArchitectDamage'
+)) {
+    if ($guardsText -notmatch [Regex]::Escape("`"$guardTarget`"")) {
+        Write-Host "FAIL  SandboxGuards.cs missing invalid-run guard for $guardTarget"
+        $fail = 1
+        $refightOk = $false
+    }
+}
+
+$runMgrOnEndedSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Runs.RunManager"))
+foreach ($sinkCall in @("UpdateProgressWithRunData", "AfterRunEnded", "CreateRunHistoryEntry", "UploadRunMetrics", "DeleteCurrentRun", "IncrementArchitectDamage")) {
+    if ($runMgrOnEndedSrc -notmatch [Regex]::Escape($sinkCall)) {
+        Write-Host "FAIL  RunManager progress sink $sinkCall changed or moved in sts2.dll — audit SandboxGuards"
+        $fail = 1
+        $refightOk = $false
+    }
+}
+
+$refightCtrlText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Refight/RefightController.cs"))
+if ($refightCtrlText -notmatch 'IsAbandoned' -or $refightCtrlText -notmatch 'AllowAcceptRefightResult') {
+    Write-Host "FAIL  RefightController.cs must guard defeat interception behind !rm.IsAbandoned and TrainModeConfig.AllowAcceptRefightResult"
+    $fail = 1
+    $refightOk = $false
+}
+if ($refightOk) {
+    Write-Host "PASS  Combat hover graph, condensed layouts, and Refight invalid-run invariants verified"
+}
+
 Write-Host ""
 if ($fail -eq 0) {
     Write-Host "ALL HOOKS & INVARIANTS PASSED"

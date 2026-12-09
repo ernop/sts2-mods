@@ -83,8 +83,16 @@ internal static class SandboxSanitizer
         if (string.IsNullOrWhiteSpace(scenario.AltSeed))
             throw new ArgumentException("SandboxScenario.AltSeed must be set.");
 
-        SerializableRun rawSnapshot = RunManager.Instance.ToSave(null);
-        ReadSaveResult<SerializableRun> cloned = SaveManager.FromJson<SerializableRun>(SaveManager.ToJson(rawSnapshot));
+        ReadSaveResult<SerializableRun> cloned;
+        if (!string.IsNullOrEmpty(scenario.BaseSaveJsonOverride))
+        {
+            cloned = SaveManager.FromJson<SerializableRun>(scenario.BaseSaveJsonOverride);
+        }
+        else
+        {
+            SerializableRun rawSnapshot = RunManager.Instance.ToSave(null);
+            cloned = SaveManager.FromJson<SerializableRun>(SaveManager.ToJson(rawSnapshot));
+        }
         if (!cloned.Success || cloned.SaveData == null)
             throw new InvalidOperationException($"Failed to deep-clone SerializableRun snapshot: {cloned.Status} ({cloned.ErrorMessage})");
         RunState sandboxState = RunState.FromSerializable(cloned.SaveData);
@@ -93,50 +101,56 @@ internal static class SandboxSanitizer
             sandboxState.Map = realState.Map;
         string altSeed = scenario.AltSeed;
 
-        // 1. Replace RunRngSet (all 12 Xoshiro256** streams + Seed + StringSeed).
-        var newRunRng = new RunRngSet(altSeed);
-        RunStateRngField.SetValue(sandboxState, newRunRng);
-
-        // 2. Replace each Player's PlayerRngSet (all 4 streams) while keeping public odds floats intact.
-        foreach (Player p in sandboxState.Players)
+        if (!scenario.PreserveRealSeed)
         {
-            float savedCardOffset = p.PlayerOdds.CardRarity.CurrentValue;
-            float savedPotionOdds = p.PlayerOdds.PotionReward.CurrentValue;
-            int slotIndex = sandboxState.GetPlayerSlotIndex(p);
-            ulong playerSeed = StringHelper.GetDeterministicHashCode(altSeed) + (ulong)slotIndex;
-            var newPlayerRng = new PlayerRngSet(playerSeed);
-            PlayerRngField.SetValue(p, newPlayerRng);
-            var newOdds = new PlayerOddsSet(newPlayerRng);
-            newOdds.CardRarity.OverrideCurrentValue(savedCardOffset);
-            newOdds.PotionReward.OverrideCurrentValue(savedPotionOdds);
-            PlayerOddsField.SetValue(p, newOdds);
+            // 1. Replace RunRngSet (all 12 Xoshiro256** streams + Seed + StringSeed).
+            var newRunRng = new RunRngSet(altSeed);
+            RunStateRngField.SetValue(sandboxState, newRunRng);
+
+            // 2. Replace each Player's PlayerRngSet (all 4 streams) while keeping public odds floats intact.
+            foreach (Player p in sandboxState.Players)
+            {
+                float savedCardOffset = p.PlayerOdds.CardRarity.CurrentValue;
+                float savedPotionOdds = p.PlayerOdds.PotionReward.CurrentValue;
+                int slotIndex = sandboxState.GetPlayerSlotIndex(p);
+                ulong playerSeed = StringHelper.GetDeterministicHashCode(altSeed) + (ulong)slotIndex;
+                var newPlayerRng = new PlayerRngSet(playerSeed);
+                PlayerRngField.SetValue(p, newPlayerRng);
+                var newOdds = new PlayerOddsSet(newPlayerRng);
+                newOdds.CardRarity.OverrideCurrentValue(savedCardOffset);
+                newOdds.PotionReward.OverrideCurrentValue(savedPotionOdds);
+                PlayerOddsField.SetValue(p, newOdds);
+            }
+
+            // 3. Re-shuffle SharedRelicGrabBag and every Player.RelicGrabBag using altSeed UpFront RNG
+            // after sorting by ModelId so the result is completely independent of real-seed ordering.
+            ReshuffleGrabBag(sandboxState.SharedRelicGrabBag, sandboxState.Rng.UpFront);
+            foreach (Player p in sandboxState.Players)
+                ReshuffleGrabBag(p.RelicGrabBag, sandboxState.Rng.UpFront);
+
+            // 4. Re-generate every Act's RoomSet queues using altSeed UpFront RNG while preserving
+            // public Boss / SecondBoss / Ancient and already-visited counts.
+            foreach (ActModel act in sandboxState.Acts)
+                RegenerateActRooms(act, sandboxState);
         }
-
-        // 3. Re-shuffle SharedRelicGrabBag and every Player.RelicGrabBag using altSeed UpFront RNG
-        // after sorting by ModelId so the result is completely independent of real-seed ordering.
-        ReshuffleGrabBag(sandboxState.SharedRelicGrabBag, sandboxState.Rng.UpFront);
-        foreach (Player p in sandboxState.Players)
-            ReshuffleGrabBag(p.RelicGrabBag, sandboxState.Rng.UpFront);
-
-        // 4. Re-generate every Act's RoomSet queues using altSeed UpFront RNG while preserving
-        // public Boss / SecondBoss / Ancient and already-visited counts.
-        foreach (ActModel act in sandboxState.Acts)
-            RegenerateActRooms(act, sandboxState);
 
         Player me = LocalContext.GetMe(sandboxState) ?? sandboxState.Players[0];
 
         // Ensure CurrentMapPointHistoryEntry has a room entry before StartCombat logs MonsterIds.
         EnsureHistoryRoomEntry(sandboxState, scenario);
 
-        // 5. Prepare EncounterModel / EventModel with alt-seed RNG so variable encounters roll fresh.
+        // 5. Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
         EncounterModel? preparedEncounter = null;
         if (scenario.RoomKind == SandboxRoomKind.Combat)
         {
             if (scenario.CanonicalEncounter == null)
                 throw new InvalidOperationException("Combat sandbox scenario requires CanonicalEncounter.");
             preparedEncounter = scenario.CanonicalEncounter.CanonicalInstance.ToMutable();
-            ulong encSeed = StringHelper.GetDeterministicHashCode(altSeed + ":" + preparedEncounter.Id.Entry);
-            preparedEncounter.DebugSetRng(encSeed);
+            if (!scenario.PreserveRealSeed)
+            {
+                ulong encSeed = StringHelper.GetDeterministicHashCode(altSeed + ":" + preparedEncounter.Id.Entry);
+                preparedEncounter.DebugSetRng(encSeed);
+            }
         }
 
         EventModel? preparedEvent = null;

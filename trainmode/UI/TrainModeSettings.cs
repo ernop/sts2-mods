@@ -36,6 +36,9 @@ internal static class TrainModeSettings
         public NTickbox? StagingTickbox;
         public NTickbox? WhatIfTickbox;
         public NTickbox? PredictorTickbox;
+        public NTickbox? MonsterGraphTickbox;
+        public NTickbox? RefightTickbox;
+        public NTickbox? AcceptRefightTickbox;
 
         public InjectedSettings(NSettingsPanel panel) => Panel = panel;
     }
@@ -119,6 +122,45 @@ internal static class TrainModeSettings
             tipDescription: "Shows exact ex-seed room-type and encounter/event distributions (computed strictly from canonical Act pools and public run history) when hovering over map nodes.",
             getValue: () => TrainModeConfig.MapHoverPredictorEnabled,
             setValue: v => TrainModeConfig.MapHoverPredictorEnabled = v);
+
+        record.MonsterGraphTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeMonsterGraph",
+            rowLabel: "Training Mode: Combat Monster Graph",
+            tipTitle: "Training Mode — Monster Behavior Graph on Hover",
+            tipDescription: "Automatically displays a visual state-machine graph of a monster's moves, odds, branches, and current active state when hovering over enemies in combat (or enemy portraits in Staging/What-If). Hides automatically while targeting a card.",
+            getValue: () => TrainModeConfig.MonsterHoverGraphEnabled,
+            setValue: v => TrainModeConfig.MonsterHoverGraphEnabled = v);
+
+        record.RefightTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeRefight",
+            rowLabel: "Training Mode: Post-Fight Refight",
+            tipTitle: "Training Mode — Post-Fight Refight Analyzer",
+            tipDescription: "Adds a Refight... button after any real combat (including after defeat when acceptance is enabled) so you can replay the exact pre-combat snapshot on alternative seeds and compare outcomes against the real fight.",
+            getValue: () => TrainModeConfig.PostFightRefightEnabled,
+            setValue: v => TrainModeConfig.PostFightRefightEnabled = v);
+
+        record.AcceptRefightTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeAcceptRefight",
+            rowLabel: "Training Mode: Allow Accepting Refight Result",
+            tipTitle: "Training Mode — Accept Refight Result (Rule Override · Off by Default)",
+            tipDescription: "Opt-in run rule override: intercepts combat defeat before deleting your run save, lets you accept any winning refight to replace the real outcome and continue playing, and permanently marks the run as INVALID (blocking STS2 unlocks, achievements, run history, and telemetry).",
+            getValue: () => TrainModeConfig.AllowAcceptRefightResult,
+            setValue: v => TrainModeConfig.AllowAcceptRefightResult = v);
 
         Live.RemoveAll(r => !GodotObject.IsInstanceValid(r.Panel));
         Live.Add(record);
@@ -268,6 +310,12 @@ internal static class TrainModeSettings
                 record.WhatIfTickbox.IsTicked = TrainModeConfig.WhatIfSimEnabled;
             if (record.PredictorTickbox != null && GodotObject.IsInstanceValid(record.PredictorTickbox))
                 record.PredictorTickbox.IsTicked = TrainModeConfig.MapHoverPredictorEnabled;
+            if (record.MonsterGraphTickbox != null && GodotObject.IsInstanceValid(record.MonsterGraphTickbox))
+                record.MonsterGraphTickbox.IsTicked = TrainModeConfig.MonsterHoverGraphEnabled;
+            if (record.RefightTickbox != null && GodotObject.IsInstanceValid(record.RefightTickbox))
+                record.RefightTickbox.IsTicked = TrainModeConfig.PostFightRefightEnabled;
+            if (record.AcceptRefightTickbox != null && GodotObject.IsInstanceValid(record.AcceptRefightTickbox))
+                record.AcceptRefightTickbox.IsTicked = TrainModeConfig.AllowAcceptRefightResult;
         }
     }
 

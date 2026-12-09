@@ -17,10 +17,13 @@ using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Runs.Metrics;
 using MegaCrit.Sts2.Core.Saves;
 using TrainMode.Core;
+using TrainMode.Refight;
 
 namespace TrainMode.Sandbox;
 
@@ -166,7 +169,25 @@ internal static class SaveManager_SaveProgressFile_SandboxGuard
 [HarmonyPatch(typeof(SaveManager), "UpdateProgressAfterCombatWon")]
 internal static class SaveManager_UpdateProgressAfterCombatWon_SandboxGuard
 {
-    private static bool Prefix() => !(ModRuntime.Enabled && SandboxSession.IsInSandbox);
+    private static bool Prefix() =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox || InvalidatedRunRegistry.IsCurrentRunInvalidated()));
+}
+
+[HarmonyPatch(typeof(SaveManager), "UpdateProgressWithRunData")]
+internal static class SaveManager_UpdateProgressWithRunData_SandboxGuard
+{
+    private static bool Prefix(SerializableRun serializableRun, ref PostRunProgressUpdateResult __result)
+    {
+        if (!ModRuntime.Enabled) return true;
+        if (!SandboxSession.IsInSandbox &&
+            !InvalidatedRunRegistry.IsRunInvalidated(serializableRun) &&
+            !InvalidatedRunRegistry.IsCurrentRunInvalidated())
+        {
+            return true;
+        }
+        __result = PostRunProgressUpdateResult.Unsuccessful(serializableRun);
+        return false;
+    }
 }
 
 [HarmonyPatch(typeof(SaveManager), "DeleteCurrentRun")]
@@ -186,7 +207,8 @@ internal static class SaveManager_IncrementNumReloads_SandboxGuard
 {
     private static bool Prefix(ref Task __result)
     {
-        if (!ModRuntime.Enabled || !SandboxSession.IsInSandbox) return true;
+        if (!ModRuntime.Enabled || (!SandboxSession.IsInSandbox && !RefightController.IsAcceptingRefight))
+            return true;
         __result = Task.CompletedTask;
         return false;
     }
@@ -195,13 +217,47 @@ internal static class SaveManager_IncrementNumReloads_SandboxGuard
 [HarmonyPatch(typeof(AchievementsHelper), "CheckForDefeatedAllEnemiesAchievement")]
 internal static class AchievementsHelper_DefeatedEnemies_SandboxGuard
 {
-    private static bool Prefix() => !(ModRuntime.Enabled && SandboxSession.IsInSandbox);
+    private static bool Prefix() =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox || InvalidatedRunRegistry.IsCurrentRunInvalidated()));
 }
 
 [HarmonyPatch(typeof(AchievementsHelper), "AfterBossDefeated")]
 internal static class AchievementsHelper_AfterBoss_SandboxGuard
 {
-    private static bool Prefix() => !(ModRuntime.Enabled && SandboxSession.IsInSandbox);
+    private static bool Prefix() =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox || InvalidatedRunRegistry.IsCurrentRunInvalidated()));
+}
+
+[HarmonyPatch(typeof(AchievementsHelper), "AfterRunEnded")]
+internal static class AchievementsHelper_AfterRunEnded_SandboxGuard
+{
+    private static bool Prefix() =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox || InvalidatedRunRegistry.IsCurrentRunInvalidated()));
+}
+
+[HarmonyPatch(typeof(RunHistoryUtilities), "CreateRunHistoryEntry")]
+internal static class RunHistoryUtilities_CreateRunHistoryEntry_SandboxGuard
+{
+    private static bool Prefix(SerializableRun run) =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox ||
+                                 InvalidatedRunRegistry.IsRunInvalidated(run) ||
+                                 InvalidatedRunRegistry.IsCurrentRunInvalidated()));
+}
+
+[HarmonyPatch(typeof(MetricUtilities), "UploadRunMetrics", new[] { typeof(SerializableRun), typeof(bool), typeof(ulong) })]
+internal static class MetricUtilities_UploadRunMetrics_SandboxGuard
+{
+    private static bool Prefix(SerializableRun run) =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox ||
+                                 InvalidatedRunRegistry.IsRunInvalidated(run) ||
+                                 InvalidatedRunRegistry.IsCurrentRunInvalidated()));
+}
+
+[HarmonyPatch(typeof(StatsManager), "IncrementArchitectDamage")]
+internal static class StatsManager_IncrementArchitectDamage_SandboxGuard
+{
+    private static bool Prefix() =>
+        !(ModRuntime.Enabled && (SandboxSession.IsInSandbox || InvalidatedRunRegistry.IsCurrentRunInvalidated()));
 }
 
 [HarmonyPatch(typeof(RunManager), "WriteReplay")]
@@ -213,11 +269,22 @@ internal static class RunManager_WriteReplay_SandboxGuard
 [HarmonyPatch(typeof(RunManager), "OnEnded")]
 internal static class RunManager_OnEnded_SandboxGuard
 {
-    private static bool Prefix(ref PostRunProgressUpdateResult __result)
+    private static bool Prefix(RunManager __instance, bool isVictory, ref PostRunProgressUpdateResult __result)
     {
-        if (!ModRuntime.Enabled || !SandboxSession.IsInSandbox) return true;
-        __result = default;
-        return false;
+        if (!ModRuntime.Enabled)
+            return true;
+        if (SandboxSession.IsInSandbox)
+        {
+            __result = default;
+            return false;
+        }
+        if (RefightController.ShouldInterceptCombatDefeat(__instance, isVictory))
+        {
+            RefightController.MarkPendingDefeatIntercept();
+            __result = default;
+            return false;
+        }
+        return true;
     }
 }
 
@@ -263,9 +330,15 @@ internal static class NRun_ShowGameOverScreen_SandboxGuard
 {
     private static bool Prefix()
     {
-        if (!ModRuntime.Enabled || !SandboxSession.IsInSandbox) return true;
-        SandboxSession.NotifyDefeat();
-        return false;
+        if (!ModRuntime.Enabled) return true;
+        if (SandboxSession.IsInSandbox)
+        {
+            SandboxSession.NotifyDefeat();
+            return false;
+        }
+        if (RefightController.ConsumePendingDefeatIntercept())
+            return false;
+        return true;
     }
 }
 

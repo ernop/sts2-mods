@@ -25,8 +25,10 @@ using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Runs.Metrics;
 using MegaCrit.Sts2.Core.Saves;
 
 namespace TrainMode;
@@ -176,22 +178,31 @@ internal static class HookCatalog
         Field(typeof(NCardExhaustQuickVfx), "_isFinishing", missing);
         Field(typeof(NCardFlyPowerVfx), "<CardNode>k__BackingField", missing);
 
-        // SandboxGuards patches
+        // SandboxGuards & Refight patches
         Method(typeof(SaveManager), "SaveRun", missing);
         Method(typeof(SaveManager), "SaveProgressFile", missing);
         Method(typeof(SaveManager), "UpdateProgressAfterCombatWon", missing);
+        Method(typeof(SaveManager), "UpdateProgressWithRunData", missing);
         Method(typeof(SaveManager), "DeleteCurrentRun", missing);
         Method(typeof(SaveManager), "SaveRunHistory", missing);
         Method(typeof(SaveManager), "IncrementNumReloads", missing);
         Method(typeof(AchievementsHelper), "CheckForDefeatedAllEnemiesAchievement", missing);
         Method(typeof(AchievementsHelper), "AfterBossDefeated", missing);
+        Method(typeof(AchievementsHelper), "AfterRunEnded", missing);
+        Method(typeof(RunHistoryUtilities), "CreateRunHistoryEntry", missing);
+        Method(typeof(MetricUtilities), "UploadRunMetrics", missing, new[] { typeof(SerializableRun), typeof(bool), typeof(ulong) });
+        Method(typeof(StatsManager), "IncrementArchitectDamage", missing);
         Method(typeof(RunManager), "WriteReplay", missing);
         Method(typeof(RunManager), "OnEnded", missing);
+        PropertySetter(typeof(RunManager), "ShouldSave", missing);
         Method(typeof(RunManager), "Proceed", missing);
         Method(typeof(RunManager), "ProceedFromTerminalRewardsScreen", missing);
         Method(typeof(RunManager), "ProceedFromTerminalRewardsScreenAsync", missing);
         Method(typeof(Hook), "AfterCombatEnd", missing);
         Method(typeof(NCombatUi), "OnCombatWon", missing);
+        Method(typeof(NCreature), "OnFocus", missing);
+        Method(typeof(NCreature), "OnUnfocus", missing);
+        Method(typeof(NCreature), "OnTargetingStarted", missing);
         Method(typeof(CombatRoom), "OfferRoomEndRewards", missing);
         Method(typeof(NRun), "ShowGameOverScreen", missing);
         Method(typeof(CombatManager), "LoseCombat", missing);

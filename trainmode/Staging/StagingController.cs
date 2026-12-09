@@ -145,16 +145,25 @@ internal static class StagingController
             return;
 
         rm.ActionExecutor.Pause();
-        if (room is CombatRoom cr && altSeeds.History.Any(s => !s.IsCancelledEffective))
+        if (room is CombatRoom cr)
         {
-            PostCombatDebriefHost.ArmForRealCombat(
-                state.TotalFloor,
-                cr.Encounter.CanonicalInstance.Id.Entry,
-                GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
-                altSeeds.History);
+            Refight.RefightController.CapturePreCombatSnapshot(rm, cr, altSeeds.History);
+            if (altSeeds.History.Any(s => !s.IsCancelledEffective))
+            {
+                PostCombatDebriefHost.ArmForRealCombat(
+                    state.TotalFloor,
+                    cr.Encounter.CanonicalInstance.Id.Entry,
+                    GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
+                    altSeeds.History);
+            }
+            else
+            {
+                PostCombatDebriefHost.OnRealRoomStarting();
+            }
         }
         else
         {
+            Refight.RefightController.OnNonCombatRealRoomEntering(room, isRestoringRoomStackBase);
             PostCombatDebriefHost.OnRealRoomStarting();
         }
         await ApproveAndEnter(rm, room, isRestoringRoomStackBase);

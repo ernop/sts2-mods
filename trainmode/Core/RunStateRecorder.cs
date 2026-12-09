@@ -52,7 +52,8 @@ internal static class CombatDiffHelper
         CombatRoom? combatRoom = null,
         RunState? runState = null,
         int preStartRemovedCardsCount = 0,
-        int preStartStolenLoot = 0)
+        int preStartStolenLoot = 0,
+        bool isSameSeedReplay = false)
     {
         int endHpFinal = player.Creature.CurrentHp;
         int effectivePreHealHp = preHealHp >= 0 ? preHealHp : endHpFinal;
@@ -205,7 +206,8 @@ internal static class CombatDiffHelper
             EncounterId: encounterId,
             TrialId: null,
             CardsStolen: cardsStolen,
-            IsCancelled: outcome == SandboxOutcome.Cancelled);
+            IsCancelled: outcome == SandboxOutcome.Cancelled,
+            IsSameSeedReplay: isSameSeedReplay);
     }
 
     internal static string FormatSerializableCardTitle(SerializableCard sc)
@@ -509,12 +511,16 @@ internal static class RunStateRecorder
                 Player idPlayer = realPlayer ?? prep.SandboxPlayer;
                 string actId = idState.Act.CanonicalInstance.Id.Entry;
 
+                TrialSourceKind sourceKind = scenario.IsPostFightRefight
+                    ? (scenario.PreserveRealSeed ? TrialSourceKind.PostFightSameSeed : TrialSourceKind.PostFightRefight)
+                    : (scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice);
+
                 var record = new TrialRecord(
                     StateSnapshotHasher.CurrentSchemaVersion,
                     trialId,
                     timestamp,
                     IsReal: false,
-                    SourceKind: scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice,
+                    SourceKind: sourceKind,
                     StateId: effectiveState.StateId,
                     OriginStateId: originState?.StateId,
                     AppliedMutations: prep.AppliedMutationNotes.ToList(),
@@ -808,6 +814,7 @@ internal static class RunStateRecorder
             }
 
             Staging.PostCombatDebriefHost.OnRealCombatFinished(pending.EncounterId, summary);
+            Refight.RefightController.OnRealCombatFinished(pending.EncounterId, summary);
         }
         catch (Exception ex)
         {
@@ -840,9 +847,18 @@ internal static class RunStateRecorder
         return list;
     }
 
-    private static string ComputeRunId(RunState state, Player player)
+    internal static string ComputeRunId(RunState state, Player player)
     {
         string raw = $"{state.Rng.StringSeed}|{player.Character.Id.Entry}|{state.AscensionLevel}|{state.GameMode}";
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return $"run_{Convert.ToHexString(hash)[..12].ToLowerInvariant()}";
+    }
+
+    internal static string ComputeRunId(MegaCrit.Sts2.Core.Saves.SerializableRun save)
+    {
+        string seed = save.SerializableRng?.Seed ?? "";
+        string charId = save.Players.Count > 0 ? (save.Players[0].CharacterId?.Entry ?? "") : "";
+        string raw = $"{seed}|{charId}|{save.Ascension}|{save.GameMode}";
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
         return $"run_{Convert.ToHexString(hash)[..12].ToLowerInvariant()}";
     }

@@ -14,9 +14,9 @@ namespace TrainMode.MapPredictor;
 /// </summary>
 internal sealed partial class NMapNodePredictorPanel : Panel
 {
-    private const float PanelWidth = 430f;
-    private const float MinPanelHeight = 140f;
-    private const float MaxPanelHeight = 640f;
+    private const float PanelWidth = 470f;
+    private const float MinPanelHeight = 156f;
+    private const float MaxPanelHeight = 680f;
     private const float TopSafeMargin = 96f;
     private const float BottomSafeMargin = 96f;
     private const float SidePadding = 18f;
@@ -44,8 +44,8 @@ internal sealed partial class NMapNodePredictorPanel : Panel
 
         var style = new StyleBoxFlat
         {
-            BgColor = new Color(0.06f, 0.08f, 0.13f, 0.95f),
-            BorderColor = new Color(0.45f, 0.72f, 0.98f, 0.85f),
+            BgColor = TrainModeStyle.FrameBg,
+            BorderColor = TrainModeStyle.FrameBorder,
             CornerRadiusTopLeft = 8,
             CornerRadiusTopRight = 8,
             CornerRadiusBottomLeft = 8,
@@ -59,8 +59,8 @@ internal sealed partial class NMapNodePredictorPanel : Panel
 
         _portraitStyle = new StyleBoxFlat
         {
-            BgColor = new Color(0.03f, 0.05f, 0.09f, 0.9f),
-            BorderColor = new Color(0.28f, 0.38f, 0.54f, 0.7f),
+            BgColor = TrainModeStyle.CardBg,
+            BorderColor = TrainModeStyle.CardBorder,
             CornerRadiusTopLeft = 5,
             CornerRadiusTopRight = 5,
             CornerRadiusBottomLeft = 5,
@@ -79,10 +79,10 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             AnchorRight = 1f,
             AnchorBottom = 1f,
         };
-        margin.AddThemeConstantOverride("margin_left", 12);
-        margin.AddThemeConstantOverride("margin_right", 12);
-        margin.AddThemeConstantOverride("margin_top", 10);
-        margin.AddThemeConstantOverride("margin_bottom", 10);
+        margin.AddThemeConstantOverride("margin_left", 14);
+        margin.AddThemeConstantOverride("margin_right", 14);
+        margin.AddThemeConstantOverride("margin_top", 12);
+        margin.AddThemeConstantOverride("margin_bottom", 12);
         AddChild(margin);
 
         var vbox = new VBoxContainer
@@ -100,10 +100,9 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             Text = "Training Mode — Ex-Seed Odds",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(PanelWidth - 28f, 0f),
+            CustomMinimumSize = new Vector2(PanelWidth - 32f, 0f),
         };
-        _titleLabel.AddThemeFontSizeOverride("font_size", 15);
-        _titleLabel.AddThemeColorOverride("font_color", new Color(0.97f, 0.85f, 0.52f));
+        TrainModeStyle.ApplyLabelStyle(_titleLabel, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
         vbox.AddChild(_titleLabel);
 
         _summaryLabel = new RichTextLabel
@@ -115,11 +114,10 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             BbcodeEnabled = false,
             SelectionEnabled = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(PanelWidth - 28f, 0f),
+            CustomMinimumSize = new Vector2(PanelWidth - 32f, 0f),
             Visible = false,
         };
-        _summaryLabel.AddThemeFontSizeOverride("normal_font_size", 13);
-        _summaryLabel.AddThemeColorOverride("default_color", new Color(0.88f, 0.92f, 0.98f));
+        TrainModeStyle.ApplyRichTextStyle(_summaryLabel, TrainModeStyle.SizeCaption, TrainModeStyle.LightSlate);
         vbox.AddChild(_summaryLabel);
 
         _sectionsBox = new VBoxContainer
@@ -150,8 +148,8 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             totalRows += sec.Rows.Count;
 
         bool compact = totalRows > 5 || (hasSummary && totalRows > 3);
-        float thumbW = compact ? 72f : 84f;
-        float thumbH = compact ? 36f : 44f;
+        float thumbW = compact ? 76f : 88f;
+        float thumbH = compact ? 42f : 50f;
 
         if (!sameRender)
             RebuildEncounterSections(result.EncounterSections, thumbW, thumbH);
@@ -164,19 +162,19 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             ? Math.Min(MaxPanelHeight, Math.Max(MinPanelHeight, vpSize.Y - TopSafeMargin - BottomSafeMargin))
             : MaxPanelHeight;
 
-        float innerWidth = PanelWidth - 28f;
-        float height = 34f + EstimateWrappedHeight(result.Headline, innerWidth, 15f);
+        float innerWidth = PanelWidth - 32f;
+        float height = 38f + EstimateWrappedHeight(result.Headline, innerWidth, TrainModeStyle.SizeSectionHeader);
         if (hasSummary)
-            height += 6f + EstimateWrappedHeight(result.SummaryText, innerWidth, 13f);
+            height += 8f + EstimateWrappedHeight(result.SummaryText, innerWidth, TrainModeStyle.SizeCaption);
         if (result.EncounterSections.Count > 0)
         {
-            float rowStep = thumbH + 5f;
+            float rowStep = Math.Max(thumbH, 44f) + 6f;
             foreach (EncounterPreviewSection sec in result.EncounterSections)
             {
-                height += 24f; // section header + spacing
+                height += 28f; // section header + spacing
                 height += sec.Rows.Count * rowStep;
                 if (sec.OverflowCount > 0)
-                    height += 20f;
+                    height += 24f;
             }
             height += 8f;
         }
@@ -209,8 +207,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
                 Text = section.Header,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            headerLabel.AddThemeFontSizeOverride("font_size", 13);
-            headerLabel.AddThemeColorOverride("font_color", new Color(0.68f, 0.80f, 0.96f));
+            TrainModeStyle.ApplyLabelStyle(headerLabel, TrainModeStyle.SizeCaption, TrainModeStyle.HealAqua, bold: true);
             _sectionsBox.AddChild(headerLabel);
 
             foreach (EncounterPreviewRow row in section.Rows)
@@ -223,8 +220,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
                     MouseFilter = MouseFilterEnum.Ignore,
                     Text = $"  (+{section.OverflowCount} more in pool)",
                 };
-                more.AddThemeFontSizeOverride("font_size", 12);
-                more.AddThemeColorOverride("font_color", new Color(0.62f, 0.70f, 0.82f));
+                TrainModeStyle.ApplyLabelStyle(more, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
                 _sectionsBox.AddChild(more);
             }
         }
@@ -241,14 +237,14 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         hbox.AddThemeConstantOverride("separation", 8);
 
         Color pctColor = row.ExcludedByLastTag
-            ? new Color(0.55f, 0.60f, 0.68f)
-            : new Color(0.98f, 0.86f, 0.50f);
+            ? TrainModeStyle.MutedGray
+            : TrainModeStyle.Gold;
         hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(
             row.PercentLabel,
-            intWidth: 28f,
-            tailWidth: 24f,
+            intWidth: 36f,
+            tailWidth: 30f,
             color: pctColor,
-            fontSize: 13,
+            fontSize: TrainModeStyle.SizeCaption,
             height: thumbH));
 
         var portraitFrame = new Panel
@@ -268,7 +264,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
-        textCol.AddThemeConstantOverride("separation", 1);
+        textCol.AddThemeConstantOverride("separation", 2);
 
         var nameLabel = new Label
         {
@@ -277,12 +273,11 @@ internal sealed partial class NMapNodePredictorPanel : Panel
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        nameLabel.AddThemeFontSizeOverride("font_size", 13);
-        nameLabel.AddThemeColorOverride(
-            "font_color",
-            row.ExcludedByLastTag
-                ? new Color(0.58f, 0.64f, 0.72f)
-                : new Color(0.91f, 0.94f, 0.99f));
+        TrainModeStyle.ApplyLabelStyle(
+            nameLabel,
+            TrainModeStyle.SizeCaption,
+            row.ExcludedByLastTag ? TrainModeStyle.MutedGray : TrainModeStyle.Cream,
+            bold: !row.ExcludedByLastTag);
         textCol.AddChild(nameLabel);
 
         if (!string.IsNullOrEmpty(row.SecondaryLabel))
@@ -294,8 +289,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            subLabel.AddThemeFontSizeOverride("font_size", 11);
-            subLabel.AddThemeColorOverride("font_color", new Color(0.64f, 0.74f, 0.88f));
+            TrainModeStyle.ApplyLabelStyle(subLabel, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
             textCol.AddChild(subLabel);
         }
 

@@ -89,6 +89,11 @@ internal static class TrainModeLiveScenario
 
         string tempStoreDir = Path.Combine(Path.GetTempPath(), $"trainmode_live_store_{Guid.NewGuid():N}");
         setOverrideDirMethod.Invoke(null, new object?[] { tempStoreDir });
+        Type invalidRegType = trainModeAsm.GetType("TrainMode.Refight.InvalidatedRunRegistry")
+            ?? throw new MissingMemberException("TrainMode.Refight.InvalidatedRunRegistry");
+        MethodInfo setInvalidDirMethod = invalidRegType.GetMethod("SetStoreDirectoryForTesting", AllStatic)
+            ?? throw new MissingMemberException("InvalidatedRunRegistry.SetStoreDirectoryForTesting");
+        setInvalidDirMethod.Invoke(null, new object?[] { tempStoreDir });
         try
         {
             // Exhaustive in-run guide sweep (every Event, Ancient incl. Tezcatara, & Encounter while IsInProgress == true)
@@ -390,10 +395,15 @@ internal static class TrainModeLiveScenario
                     ctx.Assert(sectionsBox != null && sectionsBox.GetChildCount() == 1,
                         $"NWhatIfPanel expected 1 target section after 1st sim, got {sectionsBox?.GetChildCount() ?? -1}");
 
-                    // Simulate against a 2nd target and verify strictly separated per-target sections
-                    Button? target1Btn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfTargetBtn_1");
-                    ctx.Assert(target1Btn != null, "NWhatIfPanel missing TrainModeWhatIfTargetBtn_1");
-                    ctx.ClickButton(target1Btn, "TrainModeWhatIfTargetBtn_1");
+                    // Simulate against a 2nd target via condensed OptionButton and verify strictly separated per-target sections
+                    var targetSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSelect") as OptionButton;
+                    ctx.Assert(targetSelect != null && targetSelect.Visible && targetSelect.ItemCount > 1,
+                        $"NWhatIfPanel missing OptionButton TrainModeWhatIfTargetSelect with >=2 targets (items={targetSelect?.ItemCount ?? -1})");
+                    if (targetSelect != null && targetSelect.ItemCount > 1)
+                    {
+                        targetSelect.Select(1);
+                        targetSelect.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
+                    }
                     await LiveVerifyContext.AwaitFrames(panel, 2);
 
                     Button? simBtn2 = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
@@ -843,11 +853,28 @@ internal static class TrainModeLiveScenario
             $"TrainModeStagingHeader Y={stagingHeader?.GetGlobalRect().Position.Y ?? -1f:F1} overlaps top-left relic bar");
         Button? lastChoiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingLastChoiceBtn");
         ctx.Assert(lastChoiceBtn != null && lastChoiceBtn.Visible, "NStagingScreen missing TrainModeStagingLastChoiceBtn when prior card choice exists");
+        Button? practiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingPracticeBtn");
+        Button? enterRealStagingBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
+        ctx.Assert(practiceBtn != null && practiceBtn.GetThemeFontSize("font_size") >= 18,
+            $"Staging practice button font_size expected >= 18, got {practiceBtn?.GetThemeFontSize("font_size") ?? -1}");
+        ctx.Assert(enterRealStagingBtn != null && enterRealStagingBtn.GetThemeFontSize("font_size") >= 18,
+            $"Staging Enter Real button font_size expected >= 18, got {enterRealStagingBtn?.GetThemeFontSize("font_size") ?? -1}");
+
+        Control? stagingHero = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeStagingHeroPortrait");
+        if (ctx.Assert(stagingHero != null && stagingHero.Visible, "Staging missing TrainModeStagingHeroPortrait"))
+        {
+            stagingHero!.EmitSignal(Control.SignalName.MouseEntered);
+            await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
+            Control? hoverGraph = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeMonsterBehaviorGraph");
+            ctx.Assert(hoverGraph != null && hoverGraph.Visible, "Hovering Staging hero portrait did not show TrainModeMonsterBehaviorGraph");
+            stagingHero.EmitSignal(Control.SignalName.MouseExited);
+            await LiveVerifyContext.AwaitFrames(stagingScreen, 1);
+            ctx.Assert(hoverGraph == null || !hoverGraph.Visible, "MouseExited on Staging hero portrait did not hide TrainModeMonsterBehaviorGraph");
+        }
         ctx.SaveDebugScreenshot(stagingScreen, "staging_screen");
         ctx.LogInfo("4/4: Staging screen opened & validated");
 
         // Click Practice Fight button on NStagingScreen -> unoccluded sandbox -> click End Test & Return
-        Button? practiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingPracticeBtn");
         ctx.ClickButton(practiceBtn, "TrainModeStagingPracticeBtn");
 
         bool practiceStarted = await ctx.WaitUntilAsync(
@@ -970,9 +997,10 @@ internal static class TrainModeLiveScenario
             if (lcOpened && lcPanel != null)
             {
                 await LiveVerifyContext.AwaitFrames(lcPanel, 2);
-                Button? target0Btn = LiveVerifyContext.FindVisibleButtonByName(lcPanel, "TrainModeWhatIfTargetBtn_0");
-                ctx.Assert(target0Btn != null && target0Btn.Text.StartsWith("This Staged Fight:", StringComparison.Ordinal),
-                    $"Expected pinned Target 0 'This Staged Fight: ...', got '{target0Btn?.Text}'");
+                var lcTargetSelect = LiveVerifyContext.FindControlByName(lcPanel, "TrainModeWhatIfTargetSelect") as OptionButton;
+                ctx.Assert(lcTargetSelect != null && lcTargetSelect.ItemCount > 0 &&
+                           lcTargetSelect.GetItemText(0).StartsWith("This Staged Fight:", StringComparison.Ordinal),
+                    $"Expected pinned Target 0 'This Staged Fight: ...', got '{(lcTargetSelect != null && lcTargetSelect.ItemCount > 0 ? lcTargetSelect.GetItemText(0) : "<null>")}'");
 
                 Button? altCandBtn = LiveVerifyContext.FindVisibleButtonByName(lcPanel, "TrainModeWhatIfCandidateBtn_1");
                 ctx.ClickButton(altCandBtn, "TrainModeWhatIfCandidateBtn_1 (LastCardChoice)");
@@ -1046,6 +1074,35 @@ internal static class TrainModeLiveScenario
             {
                 await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
                 List<Creature> enemiesToKill = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Where(e => e.IsAlive).ToList();
+
+                // Verify live-combat enemy hover monster behavior graph + auto-hide on card targeting & unfocus
+                var enemyNode = NCombatRoom.Instance?.GetCreatureNode(enemiesToKill[0]);
+                if (ctx.Assert(enemyNode != null, "NCombatRoom.GetCreatureNode returned null for live enemy"))
+                {
+                    MethodInfo? onFocusMethod = typeof(MegaCrit.Sts2.Core.Nodes.Combat.NCreature).GetMethod("OnFocus", AllInst);
+                    MethodInfo? onUnfocusMethod = typeof(MegaCrit.Sts2.Core.Nodes.Combat.NCreature).GetMethod("OnUnfocus", AllInst);
+                    MethodInfo? onTargetingMethod = typeof(MegaCrit.Sts2.Core.Nodes.Combat.NCreature).GetMethod("OnTargetingStarted", AllInst);
+
+                    onFocusMethod?.Invoke(enemyNode, null);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                    Control? combatGraph = LiveVerifyContext.FindControlByName(NRun.Instance?.GlobalUi, "TrainModeMonsterBehaviorGraph");
+                    ctx.Assert(combatGraph != null && combatGraph.Visible,
+                        "Focusing live enemy NCreature did not display TrainModeMonsterBehaviorGraph");
+                    ctx.SaveDebugScreenshot(NRun.Instance!, "combat_monster_behavior_graph");
+
+                    onTargetingMethod?.Invoke(enemyNode, null);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+                    ctx.Assert(combatGraph == null || !combatGraph.Visible,
+                        "NCreature.OnTargetingStarted did not hide TrainModeMonsterBehaviorGraph");
+
+                    onFocusMethod?.Invoke(enemyNode, null);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+                    onUnfocusMethod?.Invoke(enemyNode, null);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+                    ctx.Assert(combatGraph == null || !combatGraph.Visible,
+                        "NCreature.OnUnfocus did not hide TrainModeMonsterBehaviorGraph");
+                }
+
                 await CreatureCmd.Kill(enemiesToKill, force: true);
                 await CombatManager.Instance.CheckWinCondition();
 
@@ -1101,13 +1158,85 @@ internal static class TrainModeLiveScenario
                         }
                     }
 
-                    // Verify updated UR placement & styling of "Simulate Fight..." on NRewardsScreen
+                    // Verify updated UR placement & styling of "Simulate Fight..." and "Refight..." on NRewardsScreen
                     VerifyWhatIfButtonPlacement(
                         ctx,
                         NRun.Instance?.GlobalUi,
                         NRun.Instance!.GetViewportRect().Size,
                         "Simulate Fight...",
                         "NRewardsScreen");
+
+                    Button? refightBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance?.GlobalUi, "TrainModeRefightButton");
+                    Button? whatIfRewardsBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance?.GlobalUi, "TrainModeWhatIfButton");
+                    if (ctx.Assert(refightBtn != null && refightBtn.Visible, "Post-combat TrainModeRefightButton missing on NRewardsScreen"))
+                    {
+                        if (whatIfRewardsBtn != null && whatIfRewardsBtn.Visible)
+                        {
+                            ctx.Assert(!refightBtn!.GetGlobalRect().Intersects(whatIfRewardsBtn.GetGlobalRect()),
+                                "TrainModeRefightButton overlaps TrainModeWhatIfButton in upper-right GlobalUi");
+                        }
+
+                        ctx.ClickButton(refightBtn, "TrainModeRefightButton");
+                        Control? refightOverlay = null;
+                        bool rfOpened = await ctx.WaitUntilAsync(() =>
+                        {
+                            refightOverlay = NOverlayStack.Instance?.Peek() as Control;
+                            return refightOverlay != null && refightOverlay.Name == "TrainModeRefightOverlay";
+                        }, 4000, "NRefightOverlay to open");
+
+                        if (rfOpened && refightOverlay != null)
+                        {
+                            await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                            Control? acceptBestBar = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightAcceptBestBar");
+                            ctx.Assert(acceptBestBar == null || !acceptBestBar.Visible,
+                                "TrainModeRefightAcceptBestBar should be hidden while AllowAcceptRefightResult defaults to false");
+
+                            Button? rfAltBtn = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightAltSeedBtn");
+                            ctx.Assert(rfAltBtn != null && rfAltBtn.GetThemeFontSize("font_size") >= 18,
+                                $"TrainModeRefightAltSeedBtn missing or small font_size={rfAltBtn?.GetThemeFontSize("font_size") ?? -1}");
+                            ctx.SaveDebugScreenshot(refightOverlay, "refight_overlay");
+
+                            ctx.ClickButton(rfAltBtn, "TrainModeRefightAltSeedBtn");
+                            bool rfSandboxStarted = await ctx.WaitUntilAsync(
+                                () => isSandbox() && CombatManager.Instance.IsInProgress,
+                                12000,
+                                "Refight alt-seed sandbox combat to begin");
+                            if (rfSandboxStarted)
+                            {
+                                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                                VerifySandboxBanner(
+                                    ctx,
+                                    NRun.Instance!.GlobalUi,
+                                    NRun.Instance!.GetViewportRect().Size,
+                                    expectedExactText: "Refight (alt seed)",
+                                    expectedPrefix: null,
+                                    forbiddenSeed: rm.DebugOnlyGetState()?.Rng.StringSeed,
+                                    contextLabel: "Post-fight Refight");
+                                Button? rfEndBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+                                ctx.ClickButton(rfEndBtn, "TrainModeEndSandboxButton (Refight)");
+                            }
+
+                            bool rfRestored = await ctx.WaitUntilAsync(
+                                () => !isSandbox() && GodotObject.IsInstanceValid(refightOverlay) && NOverlayStack.Instance?.Peek() == (IOverlayScreen)refightOverlay && refightOverlay.Visible,
+                                10000,
+                                "NRefightOverlay to restore cleanly after refight sandbox");
+                            if (rfRestored)
+                            {
+                                await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                Control? rfTbl = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeTrialHistoryTable");
+                                Node? rfRows = LiveVerifyContext.FindControlByName(rfTbl, "TrialRows");
+                                ctx.Assert(rfRows != null && rfRows.GetChildCount() >= 4,
+                                    $"NRefightOverlay TrialRows expected >=4 rows after refight, got {rfRows?.GetChildCount() ?? -1}");
+
+                                Button? rfClose = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightCloseBtn");
+                                ctx.ClickButton(rfClose, "TrainModeRefightCloseBtn");
+                                await ctx.WaitUntilAsync(
+                                    () => NOverlayStack.Instance?.Peek() is NRewardsScreen,
+                                    5000,
+                                    "NRewardsScreen to restore after closing NRefightOverlay");
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -64,7 +64,8 @@ internal sealed record SandboxRunSummary(
     string? EncounterId = null,
     string? TrialId = null,
     IReadOnlyList<string>? CardsStolen = null,
-    bool IsCancelled = false)
+    bool IsCancelled = false,
+    bool IsSameSeedReplay = false)
 {
     public int NetHpDelta => EndHpFinal - StartHp;
     public int CombatOnlyHpDelta => EndHpBeforePostCombatHeals - StartHp;
