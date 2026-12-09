@@ -358,7 +358,9 @@ internal sealed partial class FlatChromeOverlay : Control
             return;
 
         GameStyle.EnsureLoaded();
-        Font font = GameStyle.Font ?? GetThemeDefaultFont();
+        Font? font = GameStyle.Font ?? GetThemeDefaultFont();
+        if (font == null || !GodotObject.IsInstanceValid(font))
+            return;
         Vector2 sz = Size.X > 10f ? Size : (IsInsideTree() ? GetViewportRect().Size : new Vector2(1920f, 1080f));
         Vector2 textSize = font.GetStringSize(_actTitle, HorizontalAlignment.Left, -1, TitleFontSize);
         var pos = new Vector2(sz.X - EdgeMargin - textSize.X, sz.Y - EdgeMargin - 4f);

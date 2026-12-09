@@ -145,9 +145,7 @@ internal static class DetachedSandboxRunner
         };
         banner.AddThemeStyleboxOverride("panel", style);
 
-        Font? kreon = ResourceLoader.Exists("res://themes/kreon_regular_shared.tres")
-            ? GD.Load<Font>("res://themes/kreon_regular_shared.tres")
-            : null;
+        Font? kreon = TrainModeStyle.Font;
 
         var hbox = new HBoxContainer
         {

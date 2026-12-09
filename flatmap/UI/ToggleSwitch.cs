@@ -9,14 +9,49 @@ namespace FlatMap;
 /// <summary>Shared game-native visual metrics for FlatMap controls.</summary>
 internal static class GameStyle
 {
-    internal static Font? Font { get; private set; }
-    internal static Texture2D? Ticked { get; private set; }
-    internal static Texture2D? Unticked { get; private set; }
+    private const string FontPath = "res://themes/kreon_regular_shared.tres";
+    private const string TickedPath = "res://images/atlases/ui_atlas.sprites/checkbox_ticked.tres";
+    private const string UntickedPath = "res://images/atlases/ui_atlas.sprites/checkbox_unticked.tres";
+
+    private static Font? _font;
+    private static Texture2D? _ticked;
+    private static Texture2D? _unticked;
+    private static bool _loggedInitialLoad;
+
+    internal static Font? Font
+    {
+        get
+        {
+            if (_font == null || !GodotObject.IsInstanceValid(_font))
+                _font = TryLoad<Font>(FontPath);
+            return _font != null && GodotObject.IsInstanceValid(_font) ? _font : null;
+        }
+    }
+
+    internal static Texture2D? Ticked
+    {
+        get
+        {
+            if (_ticked == null || !GodotObject.IsInstanceValid(_ticked))
+                _ticked = TryLoad<Texture2D>(TickedPath);
+            return _ticked != null && GodotObject.IsInstanceValid(_ticked) ? _ticked : null;
+        }
+    }
+
+    internal static Texture2D? Unticked
+    {
+        get
+        {
+            if (_unticked == null || !GodotObject.IsInstanceValid(_unticked))
+                _unticked = TryLoad<Texture2D>(UntickedPath);
+            return _unticked != null && GodotObject.IsInstanceValid(_unticked) ? _unticked : null;
+        }
+    }
+
     internal static int ToggleFontSize { get; private set; } = 28;
     internal static float ToggleBoxSize { get; private set; } = 38.5f;
 
     private static readonly List<ToggleSwitch> Toggles = new();
-    private static bool _loaded;
 
     static GameStyle() => ModRuntime.Disabled += HideAllToggles;
 
@@ -29,12 +64,25 @@ internal static class GameStyle
 
     internal static void EnsureLoaded()
     {
-        if (_loaded) return;
-        _loaded = true;
-        Font = GD.Load<Font>("res://themes/kreon_regular_shared.tres");
-        Ticked = GD.Load<Texture2D>("res://images/atlases/ui_atlas.sprites/checkbox_ticked.tres");
-        Unticked = GD.Load<Texture2D>("res://images/atlases/ui_atlas.sprites/checkbox_unticked.tres");
-        Log.Info($"[FlatMap] game style: font={Font != null}, ticked={Ticked != null}, unticked={Unticked != null}");
+        Font? f = Font;
+        Texture2D? t = Ticked;
+        Texture2D? u = Unticked;
+        if (_loggedInitialLoad)
+            return;
+        _loggedInitialLoad = true;
+        Log.Info($"[FlatMap] game style: font={f != null}, ticked={t != null}, unticked={u != null}");
+    }
+
+    private static T? TryLoad<T>(string path) where T : class
+    {
+        try
+        {
+            return GD.Load<T>(path);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     internal static void Register(ToggleSwitch toggle)
@@ -92,8 +140,10 @@ internal sealed partial class ToggleSwitch : Control
     {
         _fontSize = GameStyle.ToggleFontSize;
         _box = GameStyle.ToggleBoxSize;
-        Font font = GameStyle.Font ?? GetThemeDefaultFont();
-        float textWidth = font.GetStringSize(_label, HorizontalAlignment.Left, -1, _fontSize).X;
+        Font? font = GameStyle.Font ?? GetThemeDefaultFont();
+        float textWidth = (font != null && GodotObject.IsInstanceValid(font))
+            ? font.GetStringSize(_label, HorizontalAlignment.Left, -1, _fontSize).X
+            : _label.Length * _fontSize * 0.55f;
         float glyphWidth = (GameStyle.Ticked != null || GameStyle.Unticked != null) ? _box : TrackW;
         float height = Mathf.Max(_box, _fontSize + 8f) + Pad * 2f;
         Size = new Vector2(Mathf.Ceil(Pad * 2f + glyphWidth + 10f + textWidth + 4f), Mathf.Ceil(height));
@@ -157,7 +207,7 @@ internal sealed partial class ToggleSwitch : Control
         float labelX;
 
         Texture2D? tex = _on ? GameStyle.Ticked : GameStyle.Unticked;
-        if (tex != null)
+        if (tex != null && GodotObject.IsInstanceValid(tex))
         {
             DrawTextureRect(tex, new Rect2(Pad, cy - _box * 0.5f, _box, _box), false);
             labelX = Pad + _box + 10f;
@@ -174,16 +224,19 @@ internal sealed partial class ToggleSwitch : Control
             labelX = Pad + TrackW + 8f;
         }
 
-        Font font = GameStyle.Font ?? GetThemeDefaultFont();
-        var textPos = new Vector2(labelX, cy + _fontSize * 0.35f);
-        if (_onLightBg)
+        Font? font = GameStyle.Font ?? GetThemeDefaultFont();
+        if (font != null && GodotObject.IsInstanceValid(font))
         {
-            DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, Colors.Black);
-        }
-        else
-        {
-            DrawStringOutline(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, 4, new Color(0f, 0f, 0f, 0.85f));
-            DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, Colors.White);
+            var textPos = new Vector2(labelX, cy + _fontSize * 0.35f);
+            if (_onLightBg)
+            {
+                DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, Colors.Black);
+            }
+            else
+            {
+                DrawStringOutline(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, 4, new Color(0f, 0f, 0f, 0.85f));
+                DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, Colors.White);
+            }
         }
 
         if (HasFocus())

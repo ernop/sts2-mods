@@ -128,27 +128,30 @@ internal static class TrainModeStyle
         return row;
     }
 
-    private static bool _fontChecked;
+    private static bool _fontMissing;
     private static Font? _kreonFont;
 
     internal static Font? Font
     {
         get
         {
-            if (!_fontChecked)
+            if (_kreonFont != null && GodotObject.IsInstanceValid(_kreonFont))
+                return _kreonFont;
+            _kreonFont = null;
+            if (_fontMissing)
+                return null;
+            try
             {
-                _fontChecked = true;
-                try
-                {
-                    if (ResourceLoader.Exists("res://themes/kreon_regular_shared.tres"))
-                        _kreonFont = GD.Load<Font>("res://themes/kreon_regular_shared.tres");
-                }
-                catch
-                {
-                    _kreonFont = null;
-                }
+                if (ResourceLoader.Exists("res://themes/kreon_regular_shared.tres"))
+                    _kreonFont = GD.Load<Font>("res://themes/kreon_regular_shared.tres");
+                else
+                    _fontMissing = true;
             }
-            return _kreonFont;
+            catch
+            {
+                _kreonFont = null;
+            }
+            return _kreonFont != null && GodotObject.IsInstanceValid(_kreonFont) ? _kreonFont : null;
         }
     }
 

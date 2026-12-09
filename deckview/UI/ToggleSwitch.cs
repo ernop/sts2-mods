@@ -15,9 +15,47 @@ internal static class GameStyle
     // Matches STS2's native view-toggle label gold (#EFC851: View Upgrades, View Stats, Multiplayer Cards).
     internal static readonly Color TextColor = new(0.937255f, 0.784314f, 0.317647f, 1f);
     internal static readonly Color TextOutlineColor = new(0f, 0f, 0f, 0.72f);
-    internal static Font? Font { get; private set; }
-    internal static Texture2D? Ticked { get; private set; }
-    internal static Texture2D? Unticked { get; private set; }
+    private const string TickedPath = "res://images/atlases/ui_atlas.sprites/checkbox_ticked.tres";
+    private const string UntickedPath = "res://images/atlases/ui_atlas.sprites/checkbox_unticked.tres";
+
+    private static Font? _font;
+    private static Texture2D? _ticked;
+    private static Texture2D? _unticked;
+    private static bool _loggedInitialLoad;
+
+    internal static Font? Font
+    {
+        get
+        {
+            if (_font == null || !GodotObject.IsInstanceValid(_font))
+            {
+                _font = TryLoad<Font>("res://themes/kreon_bold_glyph_space_one.tres")
+                    ?? TryLoad<Font>("res://themes/kreon_bold_shared.tres")
+                    ?? TryLoad<Font>("res://themes/kreon_regular_shared.tres");
+            }
+            return _font != null && GodotObject.IsInstanceValid(_font) ? _font : null;
+        }
+    }
+
+    internal static Texture2D? Ticked
+    {
+        get
+        {
+            if (_ticked == null || !GodotObject.IsInstanceValid(_ticked))
+                _ticked = TryLoad<Texture2D>(TickedPath);
+            return _ticked != null && GodotObject.IsInstanceValid(_ticked) ? _ticked : null;
+        }
+    }
+
+    internal static Texture2D? Unticked
+    {
+        get
+        {
+            if (_unticked == null || !GodotObject.IsInstanceValid(_unticked))
+                _unticked = TryLoad<Texture2D>(UntickedPath);
+            return _unticked != null && GodotObject.IsInstanceValid(_unticked) ? _unticked : null;
+        }
+    }
 
     // Defaults match STS2's scaled bottom-left "View Upgrades" tickbox (27px * 0.75 = 20px,
     // 38.4px checkbox glyph, ~5px gap) so screens without a View Upgrades sibling look identical.
@@ -26,7 +64,6 @@ internal static class GameStyle
     internal const float DefaultBoxGap = 5f;
 
     private static readonly List<ToggleSwitch> Toggles = new();
-    private static bool _loaded;
 
     // One static subscription hides every live toggle on disable; per-instance subscriptions
     // would outlive freed Godot objects and throw on disposed wrappers during cleanup.
@@ -41,14 +78,25 @@ internal static class GameStyle
 
     internal static void EnsureLoaded()
     {
-        if (_loaded) return;
-        _loaded = true;
-        Font = GD.Load<Font>("res://themes/kreon_bold_glyph_space_one.tres")
-            ?? GD.Load<Font>("res://themes/kreon_bold_shared.tres")
-            ?? GD.Load<Font>("res://themes/kreon_regular_shared.tres");
-        Ticked = GD.Load<Texture2D>("res://images/atlases/ui_atlas.sprites/checkbox_ticked.tres");
-        Unticked = GD.Load<Texture2D>("res://images/atlases/ui_atlas.sprites/checkbox_unticked.tres");
-        Log.Info($"[DeckView] game style: font={Font != null}, ticked={Ticked != null}, unticked={Unticked != null}");
+        Font? f = Font;
+        Texture2D? t = Ticked;
+        Texture2D? u = Unticked;
+        if (_loggedInitialLoad)
+            return;
+        _loggedInitialLoad = true;
+        Log.Info($"[DeckView] game style: font={f != null}, ticked={t != null}, unticked={u != null}");
+    }
+
+    private static T? TryLoad<T>(string path) where T : class
+    {
+        try
+        {
+            return GD.Load<T>(path);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     internal static ToggleMetrics DefaultMetrics
@@ -209,14 +257,27 @@ internal sealed partial class ToggleSwitch : Control
         _box = metrics.BoxSize;
         _gap = metrics.BoxGap;
         _textColor = metrics.TextColor;
-        Font font = _font ?? GameStyle.Font ?? GetThemeDefaultFont();
-        float textWidth = font.GetStringSize(
-            _label, HorizontalAlignment.Left, -1, _fontSize).X;
+        Font? font = ResolveValidFont();
+        float textWidth = font != null
+            ? font.GetStringSize(_label, HorizontalAlignment.Left, -1, _fontSize).X
+            : _label.Length * _fontSize * 0.55f;
         float glyphWidth = (GameStyle.Ticked != null || GameStyle.Unticked != null) ? _box : TrackW;
         float height = Mathf.Max(_box, _fontSize + 8f) + Pad * 2f;
         Size = new Vector2(Mathf.Ceil(Pad * 2f + glyphWidth + _gap + textWidth + 6f), Mathf.Ceil(height));
         CustomMinimumSize = Size;
         QueueRedraw();
+    }
+
+    private Font? ResolveValidFont()
+    {
+        if (_font != null && GodotObject.IsInstanceValid(_font))
+            return _font;
+        _font = null;
+        Font? shared = GameStyle.Font;
+        if (shared != null && GodotObject.IsInstanceValid(shared))
+            return shared;
+        Font? fallback = GetThemeDefaultFont();
+        return fallback != null && GodotObject.IsInstanceValid(fallback) ? fallback : null;
     }
 
     internal void SetOn(bool on)
@@ -277,7 +338,7 @@ internal sealed partial class ToggleSwitch : Control
         float labelX;
 
         Texture2D? tex = _on ? GameStyle.Ticked : GameStyle.Unticked;
-        if (tex != null)
+        if (tex != null && GodotObject.IsInstanceValid(tex))
         {
             DrawTextureRect(tex, new Rect2(Pad, cy - _box * 0.5f, _box, _box), false);
             labelX = Pad + _box + _gap;
@@ -294,10 +355,13 @@ internal sealed partial class ToggleSwitch : Control
             labelX = Pad + TrackW + 8f;
         }
 
-        Font font = _font ?? GameStyle.Font ?? GetThemeDefaultFont();
-        var textPos = new Vector2(labelX, cy + _fontSize * 0.35f);
-        DrawStringOutline(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, 6, GameStyle.TextOutlineColor);
-        DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, _textColor);
+        Font? font = ResolveValidFont();
+        if (font != null)
+        {
+            var textPos = new Vector2(labelX, cy + _fontSize * 0.35f);
+            DrawStringOutline(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, 6, GameStyle.TextOutlineColor);
+            DrawString(font, textPos, _label, HorizontalAlignment.Left, -1, _fontSize, _textColor);
+        }
 
         if (HasFocus())
             DrawRect(new Rect2(1f, 1f, Size.X - 2f, Size.Y - 2f),

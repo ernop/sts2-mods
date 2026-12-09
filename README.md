@@ -81,6 +81,8 @@ between runs):
   sizes at any time. Automatically hides when you peek at combat during card selection.
 - **T** — Hotkey to toggle mini-cards on or off while viewing an affected screen (ignored while
   typing in search boxes).
+- **U** — Hotkey to toggle **Show Upgrades** on card-grid screens with an upgrades checkbox
+  (ignored while typing in search boxes).
 - **Settings → General** options *(remembered in `user://deckview.cfg`, no other mods required)*:
   - **DeckView: Persistent multi-sort** *(on by default)* — Keeps your Deck View sort order and
     direction across repeated openings and sessions, fixes secondary **Obtained** and **Cost**
