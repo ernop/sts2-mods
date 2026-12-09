@@ -55,6 +55,9 @@ public static class DeckViewMod
     // Hotkey to toggle mini <-> large card mode while a card grid screen is active.
     public const Key ToggleDeckModeKey = Key.T;
 
+    // Hotkey to toggle the vanilla "Show Upgrades" tickbox while a card grid screen is active.
+    public const Key ToggleShowUpgradesKey = Key.U;
+
     // DeckView was built and tested against this game version. On another build, every private
     // hook and every game member our compiled code calls is preflighted before Harmony changes
     // anything. Missing members disable the mod and leave the game's UI untouched.
@@ -123,6 +126,7 @@ internal static class DeckModeController
     private static readonly Dictionary<NCardGrid, Vector2> _grids = new();
 
     private static bool _keyWasDown;
+    private static bool _upgradeKeyWasDown;
     private static ulong _lastPollFrame = ulong.MaxValue;
 
     static DeckModeController() => ModRuntime.Disabled += RestoreVanilla;
@@ -146,11 +150,15 @@ internal static class DeckModeController
             return;
 
         _lastPollFrame = frame;
-        bool down = Input.IsKeyPressed(DeckViewMod.ToggleDeckModeKey);
-        bool rising = down && !_keyWasDown;
-        _keyWasDown = down;
+        bool miniDown = Input.IsKeyPressed(DeckViewMod.ToggleDeckModeKey);
+        bool miniRising = miniDown && !_keyWasDown;
+        _keyWasDown = miniDown;
 
-        if (!rising)
+        bool upgradeDown = Input.IsKeyPressed(DeckViewMod.ToggleShowUpgradesKey);
+        bool upgradeRising = upgradeDown && !_upgradeKeyWasDown;
+        _upgradeKeyWasDown = upgradeDown;
+
+        if (!miniRising && !upgradeRising)
             return;
         if (!NGame.IsGameFocusedWindow() || NGame.Instance?.Transition?.InTransition == true)
             return;
@@ -162,7 +170,26 @@ internal static class DeckModeController
         if (focused is LineEdit or TextEdit)
             return;
 
-        Toggle();
+        if (miniRising)
+            Toggle();
+        if (upgradeRising)
+            ToggleShowUpgrades();
+    }
+
+    private static void ToggleShowUpgrades()
+    {
+        if (ActiveScreenContext.Instance?.GetCurrentScreen() is not Node screenNode)
+            return;
+        if (MiniCardsToggleRegistry.HasVisiblePreviewOverlay(screenNode))
+            return;
+        NTickbox? tickbox = screenNode.GetNodeOrNull<NTickbox>("%Upgrades");
+        if (tickbox == null || !GodotObject.IsInstanceValid(tickbox)
+            || !tickbox.IsVisibleInTree() || !tickbox.IsEnabled)
+        {
+            return;
+        }
+        tickbox.ForceToggleTick();
+        Log.Info($"[DeckView] show upgrades -> {tickbox.IsTicked}");
     }
 
     // Rebuilds a visible grid that was flagged _needsReinit while CanScroll == false
@@ -365,6 +392,17 @@ internal static class MiniCardsToggleRegistry
         _toggles.RemoveAll(t => !GodotObject.IsInstanceValid(t));
         foreach (ToggleSwitch t in _toggles)
             t.SetOn(on);
+    }
+
+    internal static bool HasVisiblePreviewOverlay(Node host)
+    {
+        foreach (string name in PreviewOverlayNames)
+        {
+            Node? overlay = host.GetNodeOrNull("%" + name) ?? host.GetNodeOrNull(name);
+            if (overlay is CanvasItem ci && GodotObject.IsInstanceValid(ci) && ci.IsVisibleInTree())
+                return true;
+        }
+        return false;
     }
 
     private static void PlaceBehindPreviewOverlays(Control host, ToggleSwitch toggle)
