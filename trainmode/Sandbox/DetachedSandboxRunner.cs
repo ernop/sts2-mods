@@ -29,6 +29,17 @@ internal static class DetachedSandboxRunner
     private const string SandboxBannerName = "TrainModeSandboxBanner";
     private const string SandboxBannerLabelName = "TrainModeSandboxBannerLabel";
 
+    private sealed class ActiveSandbox
+    {
+        public RunContextSwapper.SavedContext? Saved;
+        public PanelContainer? Banner;
+        public bool CombatWonSubscribed;
+        public bool Restored;
+        public bool AbortedToMainMenu;
+    }
+
+    private static ActiveSandbox? _active;
+
     internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario)
     {
         if (SandboxSession.IsInSandbox)
@@ -46,32 +57,52 @@ internal static class DetachedSandboxRunner
         Log.Info($"[TrainingMode] Sandbox enter: {scenario.RoomKind} {targetId} (seed={scenario.AltSeed}, whatIf={scenario.IsWhatIf}, candidate='{scenario.CandidateLabel}', floor={scenario.OriginFloor})");
 
         SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
-        RunContextSwapper.SavedContext? saved = null;
-        PanelContainer? sandboxBanner = null;
+        var active = new ActiveSandbox();
+        _active = active;
 
         SandboxSession.Begin();
         try
         {
-            saved = await RunContextSwapper.EnterSandboxAsync(prep.SandboxState, prep.ClonedSave, prep.SandboxPlayer);
+            RunContextSwapper.SavedContext saved = await RunContextSwapper.EnterSandboxAsync(prep.SandboxState, prep.ClonedSave, prep.SandboxPlayer);
+            active.Saved = saved;
+            if (active.AbortedToMainMenu)
+            {
+                if (!active.Restored)
+                {
+                    active.Restored = true;
+                    RunContextSwapper.Restore(saved);
+                }
+                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+            }
 
             // Safety-net subscription directly on sandbox CombatManager in case NCombatUi didn't fire OnCombatWon.
             CombatManager.Instance.CombatWon += OnSandboxCombatWon;
+            active.CombatWonSubscribed = true;
 
-            sandboxBanner = MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario);
+            active.Banner = MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario);
 
             // Execute hypothetical What-If mutations via STS2 Cmd pipelines inside the isolated sandbox.
             RunManager.Instance.ActionExecutor.Unpause();
             IReadOnlyList<string> appliedNotes = await SandboxSanitizer.ApplyMutationsAsync(
                 prep.SandboxState, prep.SandboxPlayer, scenario);
+            if (active.AbortedToMainMenu)
+                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
             prep = prep.WithPostMutationBaseline(appliedNotes);
 
             StateSnapshot effectiveState = RunStateRecorder.BuildStateSnapshot(prep.SandboxState, prep.SandboxPlayer);
 
             AbstractRoom room = CreateSandboxRoom(prep, scenario);
             await RunManager.Instance.EnterRoom(room);
+            if (active.AbortedToMainMenu)
+                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room);
 
             // Guarantee CombatWon -> NotifyCombatVictory even if CombatRoom finished without rewards.
             SandboxOutcome outcome = await SandboxSession.WaitForCompletionAsync();
+            if (active.AbortedToMainMenu)
+            {
+                Log.Info($"[TrainingMode] Sandbox aborted to Main Menu: {targetId} ({sw.ElapsedMilliseconds}ms)");
+                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room);
+            }
 
             // Let Godot frame settle cleanly before capturing diff & tearing down sandbox.
             if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
@@ -85,21 +116,57 @@ internal static class DetachedSandboxRunner
         }
         catch (Exception ex)
         {
+            if (active.AbortedToMainMenu)
+            {
+                Log.Info($"[TrainingMode] Sandbox interrupted by Main Menu exit ({ex.GetType().Name})");
+                return BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+            }
             Log.Error($"[TrainingMode] Sandbox error ({targetId}, seed={scenario.AltSeed}, {sw.ElapsedMilliseconds}ms): {ex}");
             throw;
         }
         finally
         {
-            CombatManager.Instance.CombatWon -= OnSandboxCombatWon;
-            if (sandboxBanner != null && GodotObject.IsInstanceValid(sandboxBanner))
-            {
-                sandboxBanner.GetParent()?.RemoveChild(sandboxBanner);
-                sandboxBanner.QueueFree();
-            }
-            if (saved != null)
-                RunContextSwapper.Restore(saved);
-            SandboxSession.End();
+            TeardownActiveSandbox(active, endSession: true);
         }
+    }
+
+    internal static void AbortForMainMenu()
+    {
+        ActiveSandbox? active = _active;
+        Log.Info("[TrainingMode] Aborting active sandbox before returning to Main Menu");
+        if (active != null)
+        {
+            active.AbortedToMainMenu = true;
+            TeardownActiveSandbox(active, endSession: false);
+        }
+        SandboxSession.CompleteAndEnd(SandboxOutcome.Cancelled);
+    }
+
+    private static void TeardownActiveSandbox(ActiveSandbox active, bool endSession)
+    {
+        if (!active.Restored)
+        {
+            active.Restored = true;
+            if (active.CombatWonSubscribed)
+            {
+                CombatManager.Instance.CombatWon -= OnSandboxCombatWon;
+                active.CombatWonSubscribed = false;
+            }
+            if (active.Banner != null && GodotObject.IsInstanceValid(active.Banner))
+            {
+                active.Banner.GetParent()?.RemoveChild(active.Banner);
+                active.Banner.QueueFree();
+            }
+            active.Banner = null;
+            // Restore must run while SandboxSession.IsInSandbox is still true so rm.CleanUp(graceful: true)
+            // stays guarded against writing real saves or replays.
+            if (active.Saved != null)
+                RunContextSwapper.Restore(active.Saved);
+        }
+        if (_active == active)
+            _active = null;
+        if (endSession)
+            SandboxSession.End();
     }
 
     private static void OnSandboxCombatWon(CombatRoom _)
@@ -291,7 +358,7 @@ internal static class DetachedSandboxRunner
         SandboxScenario scenario,
         SandboxPreparedState prep,
         SandboxOutcome outcome,
-        AbstractRoom room)
+        AbstractRoom? room)
     {
         Player me = prep.SandboxPlayer;
         int turns = me.PlayerCombatState?.TurnNumber ?? 0;

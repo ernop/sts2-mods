@@ -788,6 +788,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             };
 
             SandboxRunSummary summary = await DetachedSandboxRunner.RunAsync(scenario);
+            if (!GodotObject.IsInstanceValid(this))
+                return;
             _session.AltSeeds.RecordSummary(summary);
             _collapsedTargets.Remove(TrialTableLogic.GetTargetKey(summary));
             RefreshScorecard();
@@ -799,8 +801,11 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         finally
         {
             _busy = false;
-            SetControlsDisabled(false);
-            SyncSelections();
+            if (GodotObject.IsInstanceValid(this))
+            {
+                SetControlsDisabled(false);
+                SyncSelections();
+            }
         }
     }
 

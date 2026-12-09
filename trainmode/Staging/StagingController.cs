@@ -96,7 +96,8 @@ internal static class StagingController
             && transition?.Material is ShaderMaterial sm
             && sm.GetShaderParameter("threshold").AsSingle() > 0.5f;
 
-        var screen = new NStagingScreen(
+        NStagingScreen? screen = null;
+        screen = new NStagingScreen(
             room,
             state,
             altSeeds,
@@ -107,14 +108,18 @@ internal static class StagingController
             {
                 SandboxScenario scenario = BuildPracticeScenario(room, state, seed);
                 SandboxRunSummary summary = await DetachedSandboxRunner.RunAsync(scenario);
+                if (!GodotObject.IsInstanceValid(screen))
+                    return;
                 altSeeds.RecordSummary(summary);
             });
 
+        screen.TreeExiting += () => proceedTcs.TrySetCanceled();
         _activeScreen = screen;
         overlayStack.Push(screen);
         PrimeTopBarIconsIfUnentered(state, room);
         Callable.From(() => PrimeTopBarIconsIfUnentered(state, room)).CallDeferred();
 
+        bool cancelled = false;
         try
         {
             if (wasFadedOut)
@@ -125,12 +130,19 @@ internal static class StagingController
             if (wasFadedOut && !wasShaderFadeOut)
                 await rm.FadeOut();
         }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+        }
         finally
         {
             _activeScreen = null;
             if (GodotObject.IsInstanceValid(screen))
                 NOverlayStack.Instance?.Remove(screen);
         }
+
+        if (cancelled)
+            return;
 
         rm.ActionExecutor.Pause();
         if (room is CombatRoom cr && altSeeds.History.Any(s => !s.IsCancelledEffective))

@@ -928,6 +928,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         {
             string seed = _altSeeds.NextFreshSeed();
             await _onRunAltSeed(seed, false);
+            if (!GodotObject.IsInstanceValid(this))
+                return;
             RefreshSummary();
         }
         catch (Exception ex)
@@ -936,7 +938,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         }
         finally
         {
-            SetBusy(false);
+            if (GodotObject.IsInstanceValid(this))
+                SetBusy(false);
         }
     }
 
@@ -950,10 +953,12 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _practiceBtn.Disabled = busy;
+        if (GodotObject.IsInstanceValid(_practiceBtn))
+            _practiceBtn.Disabled = busy;
         if (_lastChoiceBtn != null && GodotObject.IsInstanceValid(_lastChoiceBtn))
             _lastChoiceBtn.Disabled = busy;
-        _enterRealBtn.Disabled = busy;
+        if (GodotObject.IsInstanceValid(_enterRealBtn))
+            _enterRealBtn.Disabled = busy;
     }
 
     private static (Color Bg, Color Border, Color Fg, string Icon) GetIntentStyle(MoveIntentKind kind) => kind switch

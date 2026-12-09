@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Pooling;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -34,6 +35,18 @@ internal static class RunContextSwapper
 
     private static readonly FieldInfo ActiveScreenUpdatedField =
         Reflect.Field(typeof(ActiveScreenContext), "Updated");
+
+    private static readonly FieldInfo ExhaustVfxCardField =
+        Reflect.Field(typeof(NCardExhaustVfx), "_cardNode");
+
+    private static readonly FieldInfo QuickExhaustCardField =
+        Reflect.Field(typeof(NCardExhaustQuickVfx), "_cardNode");
+
+    private static readonly FieldInfo QuickExhaustFinishingField =
+        Reflect.Field(typeof(NCardExhaustQuickVfx), "_isFinishing");
+
+    private static readonly FieldInfo PowerFlyCardField =
+        Reflect.Field(typeof(NCardFlyPowerVfx), "<CardNode>k__BackingField");
 
     private static readonly FieldInfo[] RunManagerInstanceFields =
         typeof(RunManager).GetFields(InstAll);
@@ -145,6 +158,10 @@ internal static class RunContextSwapper
         CombatManager cm = CombatManager.Instance;
         NGame? game = NGame.Instance;
 
+        // 0. Cancel active sandbox VFX anticipation timers before running CleanUp / pool rescue so
+        //    detached NCard references are never dereferenced after resuming on a later frame.
+        SandboxSession.CancelVfxWaits();
+
         // 1. Run STS2's own CleanUp(graceful: true) while sandboxNRun is still _currentScene so
         //    overlays, audio loops, combat, synchronizers, and lobbies tear down natively.
         try { rm.CleanUp(graceful: true); }
@@ -153,13 +170,12 @@ internal static class RunContextSwapper
             Log.Error($"[TrainingMode] Sandbox CleanUp failed during restore: {ex}");
         }
 
-        // 2. Detach and rescue all IPoolable descendants (NCard, NGridCardHolder) BEFORE removing
-        //    or freeing sandboxNRun. Otherwise:
-        //    (a) NCardExhaustQuickVfx._ExitTree() calls _cardNode.QueueFreeSafely() mid-RemoveChild,
-        //        where RemoveChild fails ("Parent node is busy"), leaving _cardNode under sandboxNRun
-        //        to be disposed by QueueFree() right before deferred NodePool.Free() puts the dead
-        //        NCard back into NodePool<NCard> — crashing the next fight's Turn 1 draw; and
-        //    (b) any remaining pooled card/holder in hand or piles gets disposed while still in pool.
+        // 2. Neutralize active card VFX node references and rescue all IPoolable descendants
+        //    (NCard, NGridCardHolder) BEFORE removing or freeing sandboxNRun. Otherwise:
+        //    (a) NCardExhaustVfx / NCardExhaustQuickVfx / NCardFlyPowerVfx hold _cardNode / CardNode
+        //        and call QueueFreeSafely() later or in _ExitTree(), double-freeing or stealing a
+        //        pooled NCard from a later fight; and
+        //    (b) remaining pooled cards/holders under sandboxNRun get disposed while in the pool.
         if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
         {
             int rescued = DetachAndRescuePoolables(saved.SandboxNRun);
@@ -177,12 +193,15 @@ internal static class RunContextSwapper
         foreach (var (fi, val) in saved.RunManagerFields)
             fi.SetValue(rm, val);
 
-        // 4. Restore ActiveScreenContext listeners & LocalContext.NetId.
-        ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance, saved.SavedActiveScreenUpdated);
+        // 4. Restore ActiveScreenContext listeners & LocalContext.NetId only while RealNRun is valid.
+        bool realRunValid = saved.RealNRun != null && GodotObject.IsInstanceValid(saved.RealNRun);
+        ActiveScreenUpdatedField.SetValue(
+            ActiveScreenContext.Instance,
+            realRunValid ? saved.SavedActiveScreenUpdated : null);
         LocalContext.NetId = saved.SavedLocalNetId;
 
         // 5. Re-expose real NRun and notify screen context/music.
-        if (game != null && saved.RealNRun != null && GodotObject.IsInstanceValid(saved.RealNRun))
+        if (game != null && realRunValid && saved.RealNRun != null)
         {
             SceneContainerCurrentField.SetValue(game.RootSceneContainer, saved.RealNRun);
             saved.RealNRun.ProcessMode = saved.RealProcessMode;
@@ -204,18 +223,19 @@ internal static class RunContextSwapper
 
     private static int DetachAndRescuePoolables(Node root)
     {
-        var found = new List<(Node Node, bool ParentFreesOnExit)>();
+        NeutralizeCardVfxBeforeRescue(root);
+
+        var found = new List<Node>();
         CollectPoolablesPostOrder(root, found);
         int rescued = 0;
-        foreach ((Node node, bool parentFreesOnExit) in found)
+        foreach (Node node in found)
         {
             if (!GodotObject.IsInstanceValid(node))
                 continue;
             try
             {
                 node.GetParent()?.RemoveChild(node);
-                if (!parentFreesOnExit)
-                    node.QueueFreeSafely();
+                node.QueueFreeSafely();
                 rescued++;
             }
             catch (Exception ex)
@@ -226,7 +246,50 @@ internal static class RunContextSwapper
         return rescued;
     }
 
-    private static void CollectPoolablesPostOrder(Node current, List<(Node Node, bool ParentFreesOnExit)> results)
+    private static void NeutralizeCardVfxBeforeRescue(Node root)
+    {
+        var vfxToDetachAndFree = new List<Node>();
+        void Walk(Node current)
+        {
+            if (!GodotObject.IsInstanceValid(current))
+                return;
+
+            switch (current)
+            {
+                case NCardExhaustVfx exhaustVfx:
+                    ExhaustVfxCardField.SetValue(exhaustVfx, null);
+                    break;
+                case NCardExhaustQuickVfx quickVfx:
+                    // NCardExhaustQuickVfx lives under cardNode.CardVfxContainer and calls
+                    // _cardNode.QueueFreeSafely() in _ExitTree() whenever !_isFinishing.
+                    QuickExhaustFinishingField.SetValue(quickVfx, true);
+                    QuickExhaustCardField.SetValue(quickVfx, null);
+                    vfxToDetachAndFree.Add(quickVfx);
+                    break;
+                case NCardFlyPowerVfx powerVfx:
+                    PowerFlyCardField.SetValue(powerVfx, null);
+                    break;
+                case NCardTransformShineVfx shineVfx:
+                    vfxToDetachAndFree.Add(shineVfx);
+                    break;
+            }
+
+            int count = current.GetChildCount();
+            for (int i = 0; i < count; i++)
+                Walk(current.GetChild(i));
+        }
+
+        Walk(root);
+        foreach (Node vfx in vfxToDetachAndFree)
+        {
+            if (!GodotObject.IsInstanceValid(vfx))
+                continue;
+            vfx.GetParent()?.RemoveChild(vfx);
+            vfx.QueueFree();
+        }
+    }
+
+    private static void CollectPoolablesPostOrder(Node current, List<Node> results)
     {
         if (!GodotObject.IsInstanceValid(current))
             return;
@@ -234,13 +297,6 @@ internal static class RunContextSwapper
         for (int i = 0; i < count; i++)
             CollectPoolablesPostOrder(current.GetChild(i), results);
         if (current is IPoolable)
-        {
-            // NCardExhaustQuickVfx._ExitTree() unconditionally calls _cardNode.QueueFreeSafely()
-            // whenever !_isFinishing (without checking IsAncestorOf). Detaching prevents both the
-            // "Parent node is busy" error and QueueFree disposal while letting _ExitTree() perform
-            // the single deferred NodePool.Free() cleanly without a duplicate-free warning.
-            bool parentFreesOnExit = current.GetParent() is NCardExhaustQuickVfx;
-            results.Add((current, parentFreesOnExit));
-        }
+            results.Add(current);
     }
 }

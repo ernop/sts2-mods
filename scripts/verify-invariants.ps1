@@ -475,6 +475,108 @@ if ($transSrc -notmatch 'new StringName\("threshold"\)' -or
     }
 }
 
+# --- 10. Sandbox Main Menu abort & NCard VFX pool-rescue invariants ---
+Write-Host "=== 10. Sandbox Main Menu abort & NCard VFX pool-rescue invariants ==="
+$ngameSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.NGame"))
+$guardsPath = Join-Segments $root @("trainmode", "Sandbox", "SandboxGuards.cs")
+$swapperPath = Join-Segments $root @("trainmode", "Sandbox", "RunContextSwapper.cs")
+$stagingPath10 = Join-Segments $root @("trainmode", "Staging", "StagingController.cs")
+$guardsText = [IO.File]::ReadAllText($guardsPath)
+$swapperText = [IO.File]::ReadAllText($swapperPath)
+$stagingText10 = [IO.File]::ReadAllText($stagingPath10)
+
+$menuOk = $true
+if ($ngameSrc -notmatch 'GoToTimeline\(\)[\s\S]*?RunManager\.Instance\.CleanUp\(\)' -or
+    $ngameSrc -notmatch 'ReturnToMainMenu\(\)[\s\S]*?RunManager\.Instance\.CleanUp\(\)') {
+    Write-Host "FAIL  NGame.ReturnToMainMenu / GoToTimeline cleanup flow changed in sts2.dll — audit SandboxGuards"
+    $fail = 1
+    $menuOk = $false
+}
+if ($guardsText -notmatch '\[HarmonyPatch\(typeof\(NGame\),\s*"ReturnToMainMenu"\)\][\s\S]*?AbortForMainMenu\(\)' -or
+    $guardsText -notmatch '\[HarmonyPatch\(typeof\(NGame\),\s*"GoToTimeline"\)\][\s\S]*?AbortForMainMenu\(\)') {
+    Write-Host "FAIL  SandboxGuards.cs must intercept both NGame.ReturnToMainMenu and NGame.GoToTimeline via AbortForMainMenu()"
+    $fail = 1
+    $menuOk = $false
+}
+if ($stagingText10 -notmatch 'TreeExiting\s*\+=[\s\S]*?proceedTcs\.TrySetCanceled\(\)') {
+    Write-Host "FAIL  StagingController.cs must cancel proceedTcs when NStagingScreen exits the tree"
+    $fail = 1
+    $menuOk = $false
+}
+if ($swapperText -notmatch 'GodotObject\.IsInstanceValid\(saved\.RealNRun\)[\s\S]*?ActiveScreenUpdatedField\.SetValue') {
+    Write-Host "FAIL  RunContextSwapper.cs must gate ActiveScreenUpdatedField restore on GodotObject.IsInstanceValid(saved.RealNRun)"
+    $fail = 1
+    $menuOk = $false
+}
+if ($menuOk) {
+    Write-Host "PASS  Sandbox Main Menu / Timeline abort & ActiveScreenContext validity guards verified"
+}
+
+$vfxOk = $true
+$knownVfxTypes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($kn in @(
+    "MegaCrit.Sts2.Core.Nodes.Vfx.NCardEnchantVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.NCardFlyPowerVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.NCardFlyVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.NCardSmithVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardRemoveVfx",
+    "MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardTransformShineVfx"
+)) {
+    [void]$knownVfxTypes.Add($kn)
+}
+
+$unexpectedCardVfx = [System.Collections.Generic.List[string]]::new()
+foreach ($t in $ts.MainModule.TypeDefinitions) {
+    if ($null -ne $t.DeclaringType -or $t.Namespace -notlike "MegaCrit.Sts2.Core.Nodes.Vfx*") { continue }
+    $hasCardField = $false
+    foreach ($f in $t.Fields) {
+        if ($f.Type.Name -eq "NCard") { $hasCardField = $true; break }
+    }
+    if ($hasCardField -and -not $knownVfxTypes.Contains($t.FullName)) {
+        $vfxSrc = $dec.DecompileTypeAsString($t.FullTypeName)
+        if ($vfxSrc -match '(_card|CardNode)\w*\??\.QueueFreeSafely') {
+            $unexpectedCardVfx.Add($t.FullName)
+        }
+    }
+}
+if ($unexpectedCardVfx.Count -gt 0) {
+    Write-Host "FAIL  New Vfx type(s) call QueueFreeSafely on an NCard field — audit RunContextSwapper.NeutralizeCardVfxBeforeRescue: $($unexpectedCardVfx -join ', ')"
+    $fail = 1
+    $vfxOk = $false
+}
+
+$exhaustVfxSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustVfx"))
+$quickVfxSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx"))
+$powerVfxSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.Vfx.NCardFlyPowerVfx"))
+if ($exhaustVfxSrc -notmatch '_cardNode\.QueueFreeSafely\(\)' -or
+    $quickVfxSrc -notmatch 'CardVfxContainer\.AddChildSafely' -or
+    $quickVfxSrc -notmatch '_cardNode\.QueueFreeSafely\(\)' -or
+    $powerVfxSrc -notmatch 'CardNode\.QueueFreeSafely\(\)') {
+    Write-Host "FAIL  Audited NCard VFX lifecycle changed in sts2.dll — review RunContextSwapper.NeutralizeCardVfxBeforeRescue"
+    $fail = 1
+    $vfxOk = $false
+}
+
+if ($swapperText -match 'GetParent\(\)\s+is\s+NCardExhaustQuickVfx') {
+    Write-Host "FAIL  RunContextSwapper.cs still contains inverted GetParent() is NCardExhaustQuickVfx check"
+    $fail = 1
+    $vfxOk = $false
+}
+if ($swapperText -notmatch 'NeutralizeCardVfxBeforeRescue' -or
+    $swapperText -notmatch 'NCardExhaustVfx' -or
+    $swapperText -notmatch 'NCardExhaustQuickVfx' -or
+    $swapperText -notmatch 'NCardFlyPowerVfx' -or
+    $swapperText -notmatch 'NCardTransformShineVfx') {
+    Write-Host "FAIL  RunContextSwapper.cs must neutralize NCardExhaustVfx, NCardExhaustQuickVfx, NCardFlyPowerVfx, and NCardTransformShineVfx before pool rescue"
+    $fail = 1
+    $vfxOk = $false
+}
+if ($vfxOk) {
+    Write-Host "PASS  NCard VFX pool-rescue safety invariants verified across sts2.dll & RunContextSwapper.cs"
+}
+
 Write-Host ""
 if ($fail -eq 0) {
     Write-Host "ALL HOOKS & INVARIANTS PASSED"

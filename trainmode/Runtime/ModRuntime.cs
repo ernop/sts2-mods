@@ -4,9 +4,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
+using System.Threading;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Achievements;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.HoverTips;
@@ -21,6 +23,8 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
+using MegaCrit.Sts2.Core.Nodes.Vfx;
+using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -167,6 +171,10 @@ internal static class HookCatalog
         Field(typeof(ActModel), "_rooms", missing);
         Field(typeof(NSceneContainer), "_currentScene", missing);
         Field(typeof(ActiveScreenContext), "Updated", missing);
+        Field(typeof(NCardExhaustVfx), "_cardNode", missing);
+        Field(typeof(NCardExhaustQuickVfx), "_cardNode", missing);
+        Field(typeof(NCardExhaustQuickVfx), "_isFinishing", missing);
+        Field(typeof(NCardFlyPowerVfx), "<CardNode>k__BackingField", missing);
 
         // SandboxGuards patches
         Method(typeof(SaveManager), "SaveRun", missing);
@@ -188,6 +196,10 @@ internal static class HookCatalog
         Method(typeof(NRun), "ShowGameOverScreen", missing);
         Method(typeof(CombatManager), "LoseCombat", missing);
         Method(typeof(NMapScreen), "Open", missing);
+        Method(typeof(NGame), "ReturnToMainMenu", missing, Type.EmptyTypes);
+        Method(typeof(NGame), "GoToTimeline", missing, Type.EmptyTypes);
+        Method(typeof(NCardExhaustQuickVfx), "PlayAnimation", missing, Type.EmptyTypes);
+        Method(typeof(Cmd), "Wait", missing, new[] { typeof(float), typeof(CancellationToken), typeof(bool) });
 
         // StagingPatches
         Method(typeof(RunManager), "EnterRoomInternal", missing, new[] { typeof(AbstractRoom), typeof(bool) });

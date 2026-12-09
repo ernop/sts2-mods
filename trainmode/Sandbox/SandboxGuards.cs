@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Achievements;
@@ -15,6 +16,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -29,9 +31,18 @@ internal static class SandboxSession
 
     private static TaskCompletionSource<SandboxOutcome>? _completionTcs;
     private static bool _victoryArmed;
+    private static CancellationTokenSource? _vfxWaitCts;
+    private static readonly List<CancellationTokenSource> _linkedVfxCts = new();
+    [ThreadStatic]
+    private static int _cancellableVfxWaitDepth;
+
+    internal static bool InCancellableVfxWait => _cancellableVfxWaitDepth > 0;
 
     internal static void Begin()
     {
+        DisposeVfxWaitCts();
+        _vfxWaitCts = new CancellationTokenSource();
+        _cancellableVfxWaitDepth = 0;
         IsInSandbox = true;
         PreHealEndHp = -1;
         _victoryArmed = false;
@@ -40,10 +51,54 @@ internal static class SandboxSession
 
     internal static void End()
     {
+        CancelVfxWaits();
+        DisposeVfxWaitCts();
+        _cancellableVfxWaitDepth = 0;
         IsInSandbox = false;
         _completionTcs = null;
         _victoryArmed = false;
         PreHealEndHp = -1;
+    }
+
+    internal static void CompleteAndEnd(SandboxOutcome outcome)
+    {
+        TaskCompletionSource<SandboxOutcome>? tcs = _completionTcs;
+        End();
+        tcs?.TrySetResult(outcome);
+    }
+
+    internal static void EnterCancellableVfxWait() => _cancellableVfxWaitDepth++;
+
+    internal static void ExitCancellableVfxWait()
+    {
+        if (_cancellableVfxWaitDepth > 0)
+            _cancellableVfxWaitDepth--;
+    }
+
+    internal static CancellationToken LinkVfxCancellationToken(CancellationToken existing)
+    {
+        if (_vfxWaitCts == null)
+            return existing;
+        if (!existing.CanBeCanceled)
+            return _vfxWaitCts.Token;
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(existing, _vfxWaitCts.Token);
+        _linkedVfxCts.Add(linked);
+        return linked.Token;
+    }
+
+    internal static void CancelVfxWaits()
+    {
+        try { _vfxWaitCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private static void DisposeVfxWaitCts()
+    {
+        foreach (CancellationTokenSource cts in _linkedVfxCts)
+            cts.Dispose();
+        _linkedVfxCts.Clear();
+        _vfxWaitCts?.Dispose();
+        _vfxWaitCts = null;
     }
 
     internal static Task<SandboxOutcome> WaitForCompletionAsync()
@@ -274,5 +329,52 @@ internal static class NMapScreen_Open_SandboxGuard
         __result = __instance;
         SandboxSession.NotifyRoomCompleted();
         return false;
+    }
+}
+
+[HarmonyPatch(typeof(NGame), "ReturnToMainMenu")]
+internal static class NGame_ReturnToMainMenu_SandboxGuard
+{
+    private static void Prefix()
+    {
+        if (ModRuntime.Enabled && SandboxSession.IsInSandbox)
+            DetachedSandboxRunner.AbortForMainMenu();
+    }
+}
+
+[HarmonyPatch(typeof(NGame), "GoToTimeline")]
+internal static class NGame_GoToTimeline_SandboxGuard
+{
+    private static void Prefix()
+    {
+        if (ModRuntime.Enabled && SandboxSession.IsInSandbox)
+            DetachedSandboxRunner.AbortForMainMenu();
+    }
+}
+
+[HarmonyPatch(typeof(NCardExhaustQuickVfx), "PlayAnimation")]
+internal static class NCardExhaustQuickVfx_PlayAnimation_SandboxGuard
+{
+    private static void Prefix(out bool __state)
+    {
+        __state = ModRuntime.Enabled && SandboxSession.IsInSandbox;
+        if (__state)
+            SandboxSession.EnterCancellableVfxWait();
+    }
+
+    private static void Postfix(bool __state)
+    {
+        if (__state)
+            SandboxSession.ExitCancellableVfxWait();
+    }
+}
+
+[HarmonyPatch(typeof(Cmd), "Wait", new[] { typeof(float), typeof(CancellationToken), typeof(bool) })]
+internal static class Cmd_Wait_SandboxVfxGuard
+{
+    private static void Prefix(ref CancellationToken cancelToken)
+    {
+        if (ModRuntime.Enabled && SandboxSession.IsInSandbox && SandboxSession.InCancellableVfxWait)
+            cancelToken = SandboxSession.LinkVfxCancellationToken(cancelToken);
     }
 }

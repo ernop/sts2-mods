@@ -14,11 +14,14 @@ using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Pooling;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
@@ -27,6 +30,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
@@ -107,6 +111,9 @@ internal static class TrainModeLiveScenario
 
             // 5. Continue (NTransition.FadeOut -> Staging -> Enter Real -> NTransition.FadeIn) & RoomFadeOut unoccluded checks
             await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state);
+
+            // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
+            await VerifyReturnToMainMenuFromSandboxAsync(ctx, rm, state, IsSandbox);
         }
         finally
         {
@@ -520,20 +527,108 @@ internal static class TrainModeLiveScenario
             12000,
             "Strawberry sandbox combat to begin");
 
-        if (enteredRelicCombat)
+        PrefsSave vfxPrefs = SaveManager.Instance.PrefsSave;
+        FastModeType prevFastMode = vfxPrefs.FastMode;
+        if (vfxPrefs.FastMode == FastModeType.Instant)
+            vfxPrefs.FastMode = FastModeType.Fast;
+
+        try
         {
-            RunState? sbState = rm.DebugOnlyGetState();
-            Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
-            ctx.Assert(sbMe != null && sbMe.Creature.MaxHp == baselineMaxHp + 7,
-                $"Strawberry RelicCmd.Obtain expected sandbox MaxHp={baselineMaxHp + 7}, got {sbMe?.Creature.MaxHp}");
+            if (enteredRelicCombat)
+            {
+                RunState? sbState = rm.DebugOnlyGetState();
+                Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+                ctx.Assert(sbMe != null && sbMe.Creature.MaxHp == baselineMaxHp + 7,
+                    $"Strawberry RelicCmd.Obtain expected sandbox MaxHp={baselineMaxHp + 7}, got {sbMe?.Creature.MaxHp}");
 
-            Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
-            ctx.ClickButton(endBtn, "TrainModeEndSandboxButton (Strawberry)");
+                // Spawn active NCardExhaustVfx (2s DelayedFree) and NCardExhaustQuickVfx (0.4s anticipation + _ExitTree)
+                // inside sandbox combat to verify teardown neutralizes both without double-freeing or stealing pooled NCards.
+                CardModel? sampleCard = sbMe != null
+                    ? PileType.Draw.GetPile(sbMe).Cards.FirstOrDefault() ?? PileType.Hand.GetPile(sbMe).Cards.FirstOrDefault()
+                    : null;
+                NCombatRoom? combatRoomUi = NCombatRoom.Instance;
+                if (sampleCard != null && combatRoomUi != null)
+                {
+                    NCard? exhaustCard = NCard.Create(sampleCard);
+                    NCard? quickCard = NCard.Create(sampleCard);
+                    if (exhaustCard != null)
+                    {
+                        combatRoomUi.Ui.AddChildSafely(exhaustCard);
+                        NCardExhaustVfx? exhaustVfx = NCardExhaustVfx.Create(exhaustCard);
+                        if (exhaustVfx != null)
+                        {
+                            combatRoomUi.Ui.AddChildSafely(exhaustVfx);
+                            _ = TaskHelper.RunSafely(exhaustVfx.PlayAnimation());
+                            await Task.Delay(500);
+                            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                        }
+                    }
+                    if (quickCard != null)
+                    {
+                        combatRoomUi.Ui.AddChildSafely(quickCard);
+                        NCardExhaustQuickVfx? quickVfx = NCardExhaustQuickVfx.Create(quickCard);
+                        if (quickVfx != null)
+                        {
+                            _ = TaskHelper.RunSafely(quickVfx.PlayAnimation());
+                            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                        }
+                    }
+                }
+
+                Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
+                ctx.ClickButton(endBtn, "TrainModeEndSandboxButton (Strawberry)");
+            }
+
+            await ctx.WaitUntilAsync(() => runTask.IsCompleted, 10000, "Strawberry sandbox task to complete");
+            if (runTask.IsCompleted)
+                await runTask;
+
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+            var tempPoolHost = new Control { Name = "LiveVerifyPoolHost" };
+            NRun.Instance!.AddChildSafely(tempPoolHost);
+            var borrowedCards = new List<NCard>();
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    NCard borrowed = NodePool.Get<NCard>();
+                    tempPoolHost.AddChildSafely(borrowed);
+                    borrowedCards.Add(borrowed);
+                }
+
+                await Task.Delay(2300);
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+
+                for (int i = 0; i < borrowedCards.Count; i++)
+                {
+                    NCard bc = borrowedCards[i];
+                    ctx.Assert(GodotObject.IsInstanceValid(bc) && !bc.IsQueuedForDeletion() && bc.IsInsideTree(),
+                        $"Pooled NCard #{i} was double-freed or stolen after sandbox Exhaust VFX teardown");
+                    if (GodotObject.IsInstanceValid(bc) && GodotObject.IsInstanceValid(bc.CardVfxContainer))
+                    {
+                        ctx.Assert(bc.CardVfxContainer.GetChildCount() == 0,
+                            $"Pooled NCard #{i} retained {bc.CardVfxContainer.GetChildCount()} VFX child(ren) in CardVfxContainer");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (NCard bc in borrowedCards)
+                {
+                    if (GodotObject.IsInstanceValid(bc))
+                    {
+                        bc.GetParent()?.RemoveChildSafely(bc);
+                        bc.QueueFreeSafely();
+                    }
+                }
+                if (GodotObject.IsInstanceValid(tempPoolHost))
+                    tempPoolHost.QueueFreeSafely();
+            }
         }
-
-        await ctx.WaitUntilAsync(() => runTask.IsCompleted, 10000, "Strawberry sandbox task to complete");
-        if (runTask.IsCompleted)
-            await runTask;
+        finally
+        {
+            vfxPrefs.FastMode = prevFastMode;
+        }
 
         ctx.Assert(me.Creature.MaxHp == baselineMaxHp, $"Real player MaxHp mutated after Strawberry sandbox ({me.Creature.MaxHp} != {baselineMaxHp})");
         ctx.AssertGameStateUnchanged(rm, baselineJson, "Strawberry RelicCmd What-If sandbox");
@@ -1224,6 +1319,83 @@ internal static class TrainModeLiveScenario
         finally
         {
             prefs.FastMode = prevFastMode;
+        }
+    }
+
+    private static async Task VerifyReturnToMainMenuFromSandboxAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        RunState state,
+        Func<bool> isSandbox)
+    {
+        ctx.LogInfo("TrainingMode 6: ReturnToMainMenu from active Staging-launched Sandbox");
+        if (NGame.Instance == null || NRun.Instance == null)
+        {
+            ctx.Fail("NGame.Instance or NRun.Instance unavailable before ReturnToMainMenu sandbox check");
+            return;
+        }
+
+        NOverlayStack.Instance?.Clear();
+        NCapstoneContainer.Instance?.Close();
+        NMapScreen.Instance?.Close(animateOut: false);
+        rm.ActionExecutor.Unpause();
+        await LiveVerifyContext.AwaitFrames(NRun.Instance, 1);
+
+        EncounterModel firstWeak = state.Act.CanonicalInstance.AllWeakEncounters.First().CanonicalInstance;
+        Task enterTask = rm.EnterRoom(new CombatRoom(firstWeak.ToMutable(), state));
+
+        Control? stagingScreen = null;
+        bool staged = await ctx.WaitUntilAsync(() =>
+        {
+            IOverlayScreen? top = NOverlayStack.Instance?.Peek();
+            if (top is Control c && c.Name == "TrainModeStagingScreen")
+            {
+                stagingScreen = c;
+                return true;
+            }
+            return false;
+        }, 10000, "NStagingScreen to open before ReturnToMainMenu sandbox check");
+
+        if (!staged || stagingScreen == null)
+        {
+            StagingControllerConfirmIfStuck(enterTask);
+            return;
+        }
+
+        await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
+        Button? practiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingPracticeBtn");
+        if (!ctx.ClickButton(practiceBtn, "TrainModeStagingPracticeBtn (ReturnToMainMenu test)"))
+        {
+            StagingControllerConfirmIfStuck(enterTask);
+            return;
+        }
+
+        bool enteredSandbox = await ctx.WaitUntilAsync(
+            () => isSandbox() && CombatManager.Instance.IsInProgress,
+            12000,
+            "Practice sandbox combat to begin before ReturnToMainMenu");
+        if (!enteredSandbox)
+            return;
+
+        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+        await NGame.Instance.ReturnToMainMenu();
+        await LiveVerifyContext.AwaitFrames(NGame.Instance, 4);
+
+        ctx.Assert(!isSandbox(), "SandboxSession.IsInSandbox remained true after NGame.ReturnToMainMenu()");
+        ctx.Assert(NGame.Instance.MainMenu != null && GodotObject.IsInstanceValid(NGame.Instance.MainMenu),
+            "NGame.Instance.MainMenu null or invalid after returning from sandbox");
+        await ctx.WaitUntilAsync(
+            () => enterTask.IsCompleted && !enterTask.IsFaulted,
+            5000,
+            "Staged EnterRoom task to cancel cleanly after ReturnToMainMenu from sandbox");
+
+        try
+        {
+            ActiveScreenContext.Instance.Update();
+        }
+        catch (Exception ex)
+        {
+            ctx.Fail($"ActiveScreenContext.Instance.Update() threw after ReturnToMainMenu from sandbox: {ex}");
         }
     }
 

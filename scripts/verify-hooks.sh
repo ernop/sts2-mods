@@ -337,6 +337,13 @@ MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint|OnFocus
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint|OnUnfocus
 MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardSelectionScreen|_options
 MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen|_rewardsSet
+MegaCrit.Sts2.Core.Nodes.NGame|ReturnToMainMenu
+MegaCrit.Sts2.Core.Nodes.NGame|GoToTimeline
+MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustVfx|_cardNode
+MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|_cardNode
+MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|_isFinishing
+MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|PlayAnimation
+MegaCrit.Sts2.Core.Nodes.Vfx.NCardFlyPowerVfx|<CardNode>k__BackingField
 "
 
 decompile() { # $1 = type ; caches to $TMP/<type>.cs
