@@ -89,7 +89,7 @@ internal sealed partial class NEndTurnPressureWarning : Control
         int rawSelf = BellboundCmd.ComputeIncomingPlayerPressure(_player);
         _unblockedSelf = Math.Max(0, rawSelf - _player.Creature.Block);
 
-        bool show = playerTurn && _unblockedSelf > 0;
+        bool show = playerTurn && _unblockedSelf > 0 && GetParent() is NEndTurnButton etb && etb.IsEnabled;
         Visible = show;
         if (show)
         {

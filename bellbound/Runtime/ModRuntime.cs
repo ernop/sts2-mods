@@ -199,6 +199,7 @@ internal static class HookCatalog
         Method(typeof(NCombatUi), "Activate", missing);
         Method(typeof(NCombatUi), "Deactivate", missing);
         Field(typeof(NCombatUi), "_energyCounter", missing);
+        Method(typeof(NEndTurnButton), "RefreshEnabled", missing);
 
         Method(typeof(NEnergyCounter), "Create", missing);
         Field(typeof(NEnergyCounter), "_player", missing);
@@ -222,6 +223,7 @@ internal static class HookCatalog
 
         Method(typeof(NHealthBar), "RefreshForeground", missing);
         Method(typeof(NHealthBar), "RefreshBlockUi", missing);
+        Method(typeof(NHealthBar), "SetHpBarContainerSizeWithOffsetsImmediately", missing);
         Field(typeof(NHealthBar), "_creature", missing);
         Field(typeof(NHealthBar), "_hpForegroundContainer", missing);
         Field(typeof(NHealthBar), "_hpForeground", missing);

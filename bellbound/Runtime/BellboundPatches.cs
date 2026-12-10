@@ -1016,6 +1016,17 @@ internal static class BellboundPatches
         }
     }
 
+    [HarmonyPatch(typeof(NEndTurnButton), "RefreshEnabled")]
+    private static class NEndTurnButtonRefreshEnabledPatch
+    {
+        static void Postfix(NEndTurnButton __instance)
+        {
+            if (!ModRuntime.Enabled || __instance == null || !GodotObject.IsInstanceValid(__instance))
+                return;
+            __instance.GetNodeOrNull<NEndTurnPressureWarning>("BellboundEndTurnWarning")?.RefreshState();
+        }
+    }
+
     // ---- Health Bar Pressure Forecast, Badges & Combat Dial / Ambient Helpers ----
 
     [HarmonyPatch(typeof(NHealthBar), "RefreshForeground")]
@@ -1026,6 +1037,12 @@ internal static class BellboundPatches
 
     [HarmonyPatch(typeof(NHealthBar), "RefreshBlockUi")]
     private static class NHealthBarRefreshBlockUiPatch
+    {
+        static void Postfix(NHealthBar __instance) => UpdatePressureBar(__instance);
+    }
+
+    [HarmonyPatch(typeof(NHealthBar), "SetHpBarContainerSizeWithOffsetsImmediately")]
+    private static class NHealthBarSetHpBarSizePatch
     {
         static void Postfix(NHealthBar __instance) => UpdatePressureBar(__instance);
     }
@@ -1109,7 +1126,7 @@ internal static class BellboundPatches
                 {
                     Name = "BellboundPressureBar",
                     MouseFilter = Control.MouseFilterEnum.Ignore,
-                    ZIndex = 1,
+                    ZIndex = 0,
                     AnchorLeft = 0f,
                     AnchorRight = 0f,
                     AnchorTop = 0f,
@@ -1148,9 +1165,13 @@ internal static class BellboundPatches
                 badge = new NPressureBadge();
                 hb.AddChildSafely(badge);
             }
+            Vector2 fgInHb = fgContainer.Position;
+            for (Node? cur = fgContainer.GetParent(); cur is Control c && cur != hb; cur = cur.GetParent())
+                fgInHb += c.Position;
             float maxW = (float)HealthBarMaxFgWidthGetter.Invoke(hb, null)!;
-            float fgY = fgContainer.Position.Y + (fgContainer.Size.Y - badge.Size.Y) * 0.5f;
-            badge.Position = new Vector2(fgContainer.Position.X + maxW + 6f, fgY);
+            float fgH = fgContainer.Size.Y > 4f ? fgContainer.Size.Y : 16f;
+            float fgY = fgInHb.Y + (fgH - 19f) * 0.5f;
+            badge.Position = new Vector2(fgInHb.X + maxW + 6f, fgY);
             badge.UpdateState(badgeAmount, isPlayerWarning: isPlayer, isLethal: isLethal);
         }
         else

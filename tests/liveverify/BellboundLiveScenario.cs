@@ -336,15 +336,26 @@ internal static class BellboundLiveScenario
                 && cs != null
                 && cs.Enemies.Any(e => e.IsAlive)
                 && PileType.Hand.GetPile(player).Cards.Count > 0
-                && NCombatRoom.Instance?.Ui?.Visible == true;
+                && NCombatRoom.Instance?.Ui?.Visible == true
+                && NCombatRoom.Instance?.Ui?.EndTurnButton?.IsEnabled == true;
         }, 12000, "Bellbound combat ready");
 
         if (!combatReady)
             return;
 
-        await LiveVerifyContext.AwaitFrames(NCombatRoom.Instance!, 5);
-
         NCreature? heroNode = NCombatRoom.Instance!.GetCreatureNode(player.Creature);
+        Creature initialEnemy = CombatManager.Instance.DebugOnlyGetState()!.Enemies.First(e => e.IsAlive);
+        NCreature? initialEnemyNode = NCombatRoom.Instance.GetCreatureNode(initialEnemy);
+        await ctx.WaitUntilAsync(() =>
+        {
+            Control? heroSd = heroNode != null ? LiveVerifyContext.FindControlByName(heroNode, "HealthBar")?.GetParent() as Control : null;
+            Control? enemySd = initialEnemyNode != null ? LiveVerifyContext.FindControlByName(initialEnemyNode, "HealthBar")?.GetParent() as Control : null;
+            bool barsShown = (heroSd?.Modulate.A ?? 0f) >= 0.95f && (enemySd?.Modulate.A ?? 0f) >= 0.95f;
+            bool endTurnSettled = (NCombatRoom.Instance?.Ui?.EndTurnButton as Control) is Control etb && etb.GetViewportRect().Encloses(etb.GetGlobalRect());
+            return barsShown && endTurnSettled;
+        }, 4000, "Combat health bars and End Turn button faded in");
+        await LiveVerifyContext.AwaitFrames(NCombatRoom.Instance!, 4);
+
         Sprite2D? heroSprite = heroNode?.Visuals?.GetNodeOrNull<Sprite2D>("BellboundHeroSprite");
         ctx.Assert(heroSprite != null && heroSprite.Visible && heroSprite.Texture != null, "BellboundHeroSprite missing/invisible");
 
@@ -378,7 +389,8 @@ internal static class BellboundLiveScenario
         Control? depthAmbient = NCombatRoom.Instance.Ui!.GetNodeOrNull<Control>("BellboundDepthAmbient");
         Control? endTurnWarn = (NCombatRoom.Instance.Ui!.EndTurnButton as Control)?.GetNodeOrNull<Control>("BellboundEndTurnWarning");
         ctx.Assert(depthAmbient != null && depthAmbient.Visible, "BellboundDepthAmbient missing or hidden at Depth 1");
-        ctx.Assert(endTurnWarn != null && endTurnWarn.Visible, "BellboundEndTurnWarning missing or hidden at unblocked Depth 1");
+        ctx.Assert(endTurnWarn != null && endTurnWarn.Visible && endTurnWarn.GetViewportRect().Encloses(endTurnWarn.GetGlobalRect()),
+            $"BellboundEndTurnWarning missing, hidden, or clipped at unblocked Depth 1: vis={endTurnWarn?.Visible}, rect={endTurnWarn?.GetGlobalRect()}, vp={endTurnWarn?.GetViewportRect()}");
         ctx.SaveDebugScreenshot(NCombatRoom.Instance, "bellbound_combat_start");
 
         // Exercise mechanics cleanly on CombatManager main thread
@@ -395,10 +407,20 @@ internal static class BellboundLiveScenario
         Control? pressureBadge = forecastNode != null ? LiveVerifyContext.FindControlByName(forecastNode, "BellboundPressureBadge") : null;
         ctx.Assert(pressureBar != null && pressureBar.Visible, "BellboundPressureBar missing or hidden on enemy NHealthBar at Depth 3");
         ctx.Assert(pressureBadge != null && pressureBadge.Visible, "BellboundPressureBadge missing or hidden on enemy NHealthBar at Depth 3");
+        if (pressureBar?.GetParent() is Control fgCtrl && pressureBadge != null)
+        {
+            Rect2 fgRect = fgCtrl.GetGlobalRect();
+            Rect2 badgeRect = pressureBadge.GetGlobalRect();
+            float dx = badgeRect.Position.X - fgRect.End.X;
+            float dy = MathF.Abs(badgeRect.GetCenter().Y - fgRect.GetCenter().Y);
+            ctx.Assert(dx >= -4f && dx <= 48f && dy <= 18f,
+                $"BellboundPressureBadge misaligned vs enemy HP bar: badge={badgeRect}, fg={fgRect}, dx={dx}, dy={dy}");
+        }
         ctx.SaveDebugScreenshot(NCombatRoom.Instance, "bellbound_combat_depth3");
 
         // 2. Play VentValve at Depth 3 => must deal 3*3=9 damage, gain 5 Block (+3 Brass Bell), Depth->0, and NOT stay stuck in PlayContainer
-        CardModel ventValveModel = bellboundChar.CardPool.AllCards.First(c => c.Id.Entry == "VENT_VALVE").ToMutable();
+        CardModel ventValveCanonical = bellboundChar.CardPool.AllCards.First(c => c.Id.Entry == "VENT_VALVE");
+        CardModel ventValveModel = player.Creature.CombatState!.CreateCard(ventValveCanonical, player);
         await CardPileCmd.AddGeneratedCardToCombat(ventValveModel, PileType.Hand, player);
         int enemyHpBeforeVent = forecastEnemy.CurrentHp;
         int blockBeforeVent = player.Creature.Block;
