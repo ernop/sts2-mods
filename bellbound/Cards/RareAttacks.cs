@@ -76,7 +76,7 @@ public sealed class LeviathanBreach : BellboundCard
         int lost = await BellboundCmd.Surface(choiceContext, base.Owner, this);
         if (lost > 0)
         {
-            decimal dmg = base.DynamicVars.CalculationExtra.BaseValue * lost;
+            decimal dmg = base.DynamicVars.ExtraDamage.BaseValue * lost;
             await DamageCmd.Attack(dmg).FromCard(this, cardPlay)
                 .TargetingAllOpponents(base.CombatState!)
                 .WithHitFx("vfx/vfx_giant_horizontal_slash").Execute(choiceContext);

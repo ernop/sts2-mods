@@ -52,6 +52,19 @@ internal sealed partial class NDepthDial : Control
         RefreshVisuals();
     }
 
+    internal void PulseTrigger()
+    {
+        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree())
+            return;
+
+        _pulseTween?.Kill();
+        Scale = Vector2.One * 1.26f;
+        _pulseTween = CreateTween();
+        _pulseTween.TweenProperty(this, "scale", Vector2.One, 0.30f)
+            .SetEase(Tween.EaseType.Out).SetTrans(Tween.TransitionType.Back);
+        QueueRedraw();
+    }
+
     private void TryLoadFont()
     {
         if (_font != null && GodotObject.IsInstanceValid(_font))
@@ -129,6 +142,7 @@ internal sealed partial class NDepthDial : Control
         var state = BellboundCombatState.Get(_player);
         int depth = state.Depth;
         int selfPressure = BellboundCmd.ComputeIncomingPlayerPressure(_player);
+        int unblockedSelf = Math.Max(0, selfPressure - _player.Creature.Block);
         int enemyPressure = BellboundCmd.ComputeEnemyPressureBase(_player);
 
         Vector2 center = new Vector2(DialSize * 0.5f, DialSize * 0.5f);
@@ -136,12 +150,15 @@ internal sealed partial class NDepthDial : Control
 
         // Outer brass bezel & abyssal dial face
         DrawCircle(center, r + 4f, BrassDark);
-        DrawArc(center, r + 3f, 0f, Mathf.Tau, 40, BrassLight, 3f, antialiased: true);
+        Color rimColor = unblockedSelf > 0 ? CoralWarn : BrassLight;
+        DrawArc(center, r + 3f, 0f, Mathf.Tau, 40, rimColor, 3f, antialiased: true);
         DrawCircle(center, r, AbyssBg);
 
         // Progress arc around bezel representing depth (saturates at 10)
         float ratio = Mathf.Clamp(depth / 10f, 0f, 1f);
-        Color arcColor = depth > 0 ? CyanGlow : new Color(Verdigris, 0.35f);
+        Color arcColor = depth <= 0
+            ? new Color(Verdigris, 0.35f)
+            : unblockedSelf > 0 ? CoralWarn : CyanGlow;
         DrawArc(center, r - 4f, -Mathf.Pi * 0.5f, -Mathf.Pi * 0.5f + Mathf.Tau * Math.Max(0.03f, ratio), 36, arcColor, 4.5f, antialiased: true);
 
         // 8 brass rivets / tick marks
@@ -172,13 +189,16 @@ internal sealed partial class NDepthDial : Control
         // Lower pressure pill badge: You / All Enemies
         string badge = depth <= 0
             ? "SURFACED"
-            : selfPressure == 0
-                ? $"0 / +{enemyPressure} ALL"
-                : $"-{selfPressure} / +{enemyPressure} ALL";
-        Color badgeColor = depth <= 0 ? Verdigris : (selfPressure == 0 ? CyanGlow : CoralWarn);
-        var pillRect = new Rect2(2f, DialSize - 2f, DialSize - 4f, 22f);
-        DrawRect(pillRect, new Color(AbyssBg, 0.92f));
-        DrawRect(pillRect, BrassMid, filled: false, width: 1.5f);
+            : unblockedSelf > 0
+                ? $"-{unblockedSelf} HP / +{enemyPressure} ALL"
+                : selfPressure == 0
+                    ? $"0 / +{enemyPressure} ALL"
+                    : $"BLK / +{enemyPressure} ALL";
+        Color badgeColor = depth <= 0 ? Verdigris : (unblockedSelf == 0 ? CyanGlow : CoralWarn);
+        Color pillBorder = unblockedSelf > 0 ? CoralWarn : BrassMid;
+        var pillRect = new Rect2(-10f, DialSize - 2f, DialSize + 20f, 22f);
+        DrawRect(pillRect, new Color(AbyssBg, 0.94f));
+        DrawRect(pillRect, pillBorder, filled: false, width: 1.5f);
         Vector2 bSize = font.GetStringSize(badge, HorizontalAlignment.Left, -1, 13);
         DrawStringOutline(font, new Vector2(center.X - bSize.X * 0.5f, DialSize + 14f), badge, HorizontalAlignment.Left, -1, 13, 3, Colors.Black);
         DrawString(font, new Vector2(center.X - bSize.X * 0.5f, DialSize + 14f), badge, HorizontalAlignment.Left, -1, 13, badgeColor);

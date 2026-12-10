@@ -5,6 +5,9 @@ using System.Threading.Tasks;
 using Bellbound.Cards;
 using Bellbound.Powers;
 using Bellbound.Relics;
+using Bellbound.Runtime;
+using Bellbound.UI;
+using Godot;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
@@ -15,6 +18,7 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.ValueProps;
 
 namespace Bellbound.Core;
@@ -61,6 +65,10 @@ internal static class BellboundCmd
         state.Depth += amount;
         BellboundCombatState.NotifyDepthChanged(player);
         RefreshDynamicCosts(player);
+        BellboundPatches.RefreshAllCombatHealthBars();
+
+        BellboundCombatVfx.SpawnGaseousBurst(player.Creature, new Color("3BE8D2"));
+        BellboundCombatVfx.SpawnCallout(player.Creature, $"+{amount} DEPTH", new Color("7FF8FF"));
 
         var undertow = player.Creature.GetPower<UndertowPower>();
         if (undertow != null && undertow.Amount > 0 && player.Creature.CombatState != null)
@@ -110,9 +118,12 @@ internal static class BellboundCmd
         state.Depth -= lost;
         BellboundCombatState.NotifyDepthChanged(player);
         RefreshDynamicCosts(player);
+        BellboundPatches.RefreshAllCombatHealthBars();
 
         if (triggerSurfaceIfZero && state.Depth == 0 && !player.Creature.HasPower<HadalPactPower>())
             await OnSurfaced(ctx, player, prev);
+        else if (lost > 0)
+            BellboundCombatVfx.SpawnCallout(player.Creature, $"-{lost} DEPTH", new Color("A8F0DF"));
 
         return lost;
     }
@@ -132,6 +143,7 @@ internal static class BellboundCmd
         state.Depth = 0;
         BellboundCombatState.NotifyDepthChanged(player);
         RefreshDynamicCosts(player);
+        BellboundPatches.RefreshAllCombatHealthBars();
         await OnSurfaced(ctx, player, lost);
         return lost;
     }
@@ -141,6 +153,10 @@ internal static class BellboundCmd
         var state = BellboundCombatState.Get(player);
         state.SurfacedThisTurn = true;
         state.LastSurfaceDepthLost = depthLost;
+
+        BellboundPatches.TriggerSurfaceShimmer();
+        BellboundCombatVfx.SpawnGaseousBurst(player.Creature, new Color("8CF8FF"));
+        BellboundCombatVfx.SpawnCallout(player.Creature, "SURFACE", new Color("F0C878"));
 
         var abyssalBell = player.Relics.OfType<AbyssalBell>().FirstOrDefault();
         if (abyssalBell != null)
@@ -206,12 +222,21 @@ internal static class BellboundCmd
         if (state.Depth <= 0 || player.Creature.IsDead || player.Creature.CombatState == null)
             return;
 
+        bool hasUi = NCombatRoom.Instance != null && GodotObject.IsInstanceValid(NCombatRoom.Instance);
+        BellboundPatches.PulseCombatDial();
+
         if (hitPlayer)
         {
             int selfDmg = ComputeIncomingPlayerPressure(player);
             if (selfDmg > 0)
             {
-                VfxCmd.PlayOnCreatureCenter(player.Creature, "vfx/vfx_attack_blunt");
+                bool unblocked = selfDmg > player.Creature.Block;
+                Color tint = unblocked ? new Color("E86358") : new Color("4CE0CA");
+                BellboundCombatVfx.SpawnCallout(player.Creature, $"PRESSURE -{selfDmg}", tint, -110f);
+                BellboundCombatVfx.SpawnGaseousBurst(player.Creature, tint);
+                if (hasUi)
+                    await Cmd.CustomScaledWait(0.10f, 0.22f);
+
                 await CreatureCmd.Damage(ctx, player.Creature, selfDmg, ValueProp.Unpowered, player.Creature, null, null);
 
                 var suit = player.Creature.GetPower<PressurizedSuitPower>();
@@ -220,6 +245,14 @@ internal static class BellboundCmd
                     suit.FlashPower();
                     await PowerCmd.Apply<BlockNextTurnPower>(ctx, player.Creature, selfDmg * suit.Amount, player.Creature, null);
                 }
+
+                if (hasUi)
+                    await Cmd.CustomScaledWait(0.10f, 0.22f);
+            }
+            else if (hasUi)
+            {
+                BellboundCombatVfx.SpawnCallout(player.Creature, $"DEPTH {state.Depth} PRESSURE", new Color("7FF8FF"), -110f);
+                await Cmd.CustomScaledWait(0.08f, 0.16f);
             }
         }
 
@@ -234,10 +267,16 @@ internal static class BellboundCmd
             {
                 if (!enemy.IsAlive)
                     continue;
+
+                var brine = enemy.GetPower<BrinePower>();
+                if (brine != null)
+                    brine.FlashPower();
+
                 int dmg = ComputeEnemyPressure(player, enemy);
                 if (dmg > 0)
                 {
-                    VfxCmd.PlayOnCreatureCenter(enemy, "vfx/vfx_attack_blunt");
+                    Color eTint = brine != null ? new Color("54E88B") : new Color("2BD4BE");
+                    BellboundCombatVfx.SpawnGaseousBurst(enemy, eTint);
                     await CreatureCmd.Damage(ctx, enemy, dmg, ValueProp.Unpowered, player.Creature, null, null);
                 }
                 if (vent != null && vent.Amount > 0 && enemy.IsAlive)
@@ -245,8 +284,14 @@ internal static class BellboundCmd
                     vent.FlashPower();
                     await PowerCmd.Apply<BrinePower>(ctx, enemy, vent.Amount, player.Creature, null);
                 }
+
+                if (hasUi && enemy.IsAlive)
+                    await Cmd.CustomScaledWait(0.06f, 0.14f);
             }
         }
+
+        if (hasUi)
+            await Cmd.CustomScaledWait(0.08f, 0.20f);
     }
 
     internal static async Task<IReadOnlyList<CardModel>> Salvage(

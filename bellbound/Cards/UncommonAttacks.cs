@@ -192,7 +192,7 @@ public sealed class Decompression : BellboundCard
         int lost = await BellboundCmd.Surface(choiceContext, base.Owner, this);
         if (lost > 0)
         {
-            decimal dmg = base.DynamicVars.CalculationExtra.BaseValue * lost;
+            decimal dmg = base.DynamicVars.ExtraDamage.BaseValue * lost;
             await DamageCmd.Attack(dmg).FromCard(this, cardPlay).Targeting(cardPlay.Target)
                 .WithHitFx("vfx/vfx_heavy_blunt", null, "blunt_attack.mp3").Execute(choiceContext);
             int weak = (lost + 1) / 2;

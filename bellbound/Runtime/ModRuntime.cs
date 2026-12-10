@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Nodes.Relics;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -143,6 +144,9 @@ internal static class HookCatalog
         PropertyGetter(typeof(CharacterModel), "ArmRockTexturePath", missing);
         PropertyGetter(typeof(CharacterModel), "ArmPaperTexturePath", missing);
         PropertyGetter(typeof(CharacterModel), "ArmScissorsTexturePath", missing);
+        PropertyGetter(typeof(CharacterModel), "AttackSfx", missing);
+        PropertyGetter(typeof(CharacterModel), "CastSfx", missing);
+        PropertyGetter(typeof(CharacterModel), "PowerUpSfx", missing);
         PropertyGetter(typeof(CharacterModel), "AssetPaths", missing);
         PropertyGetter(typeof(CharacterModel), "AssetPathsCharacterSelect", missing);
 
@@ -208,10 +212,24 @@ internal static class HookCatalog
         Method(typeof(NTopBarPortrait), "Initialize", missing);
 
         Method(typeof(NRelic), "Reload", missing);
+        Field(typeof(NRelic), "_model", missing);
         Method(typeof(NPotion), "Reload", missing);
+        Field(typeof(NPotion), "_model", missing);
         Method(typeof(NPower), "Reload", missing);
+        Field(typeof(NPower), "_model", missing);
         Field(typeof(NPower), "_icon", missing);
         Field(typeof(NPower), "_powerFlash", missing);
+
+        Method(typeof(NHealthBar), "RefreshForeground", missing);
+        Method(typeof(NHealthBar), "RefreshBlockUi", missing);
+        Field(typeof(NHealthBar), "_creature", missing);
+        Field(typeof(NHealthBar), "_hpForegroundContainer", missing);
+        Field(typeof(NHealthBar), "_hpForeground", missing);
+        Field(typeof(NHealthBar), "_poisonForeground", missing);
+        PropertyGetter(typeof(NHealthBar), "MaxFgWidth", missing);
+        Method(typeof(NHealthBar), "GetFgWidth", new[] { typeof(int), typeof(float) }, missing);
+        Field(typeof(NCreature), "_stateDisplay", missing);
+        Field(typeof(NCreatureStateDisplay), "_healthBar", missing);
 
         return missing;
     }
@@ -225,6 +243,12 @@ internal static class HookCatalog
     private static void Method(Type type, string name, List<string> missing)
     {
         if (AccessTools.Method(type, name) == null)
+            missing.Add($"{type.Name}.{name}()");
+    }
+
+    private static void Method(Type type, string name, Type[] parameters, List<string> missing)
+    {
+        if (AccessTools.Method(type, name, parameters) == null)
             missing.Add($"{type.Name}.{name}()");
     }
 
@@ -327,6 +351,9 @@ internal static class Reflect
 
     internal static MethodInfo Method(Type type, string name) =>
         AccessTools.Method(type, name) ?? throw new MissingMethodException(type.FullName, name);
+
+    internal static MethodInfo Method(Type type, string name, Type[] parameters) =>
+        AccessTools.Method(type, name, parameters) ?? throw new MissingMethodException(type.FullName, name);
 
     internal static MethodInfo PropertyGetter(Type type, string name) =>
         AccessTools.PropertyGetter(type, name) ?? throw new MissingMethodException(type.FullName, "get_" + name);

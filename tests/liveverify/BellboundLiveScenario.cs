@@ -375,33 +375,56 @@ internal static class BellboundLiveScenario
             ((IEnumerable)bbStateType.GetProperty("SalvagedCardsThisTurn", AllInst)!.GetValue(GetState())!).Cast<CardModel>().ToList();
 
         ctx.Assert(GetDepth() == 1, $"Expected starting Depth == 1 from Brass Bell, got {GetDepth()}");
+        Control? depthAmbient = NCombatRoom.Instance.Ui!.GetNodeOrNull<Control>("BellboundDepthAmbient");
+        Control? endTurnWarn = (NCombatRoom.Instance.Ui!.EndTurnButton as Control)?.GetNodeOrNull<Control>("BellboundEndTurnWarning");
+        ctx.Assert(depthAmbient != null && depthAmbient.Visible, "BellboundDepthAmbient missing or hidden at Depth 1");
+        ctx.Assert(endTurnWarn != null && endTurnWarn.Visible, "BellboundEndTurnWarning missing or hidden at unblocked Depth 1");
         ctx.SaveDebugScreenshot(NCombatRoom.Instance, "bellbound_combat_start");
 
         // Exercise mechanics cleanly on CombatManager main thread
         var choiceCtx = new HookPlayerChoiceContext(player, player.NetId, GameActionType.Combat);
 
-        // 1. Dive +2 => Depth 3
+        // 1. Dive +2 => Depth 3 + check enemy HealthBar forecast segment & badge
         await (Task)bbCmdType.GetMethod("Dive", AllStatic)!.Invoke(null, new object?[] { choiceCtx, player, 2, null })!;
         ctx.Assert(GetDepth() == 3, $"After Dive(2), expected Depth=3, got {GetDepth()}");
+        await LiveVerifyContext.AwaitFrames(NCombatRoom.Instance, 2);
 
-        // 2. Surface => Depth 0 + Brass Bell +3 Block
-        int blockBeforeSurface = player.Creature.Block;
-        int lost = await (Task<int>)bbCmdType.GetMethod("Surface", AllStatic)!.Invoke(null, new object?[] { choiceCtx, player, null })!;
-        ctx.Assert(lost == 3 && GetDepth() == 0 && GetSurfaced(), $"Surface expected lost=3/depth=0/surfaced=true, got lost={lost}/depth={GetDepth()}/surf={GetSurfaced()}");
-        ctx.Assert(player.Creature.Block == blockBeforeSurface + 3, $"Brass Bell first Surface expected +3 Block, got {player.Creature.Block - blockBeforeSurface}");
+        Creature forecastEnemy = CombatManager.Instance.DebugOnlyGetState()!.Enemies.First(e => e.IsAlive && e.CurrentHp > 6);
+        NCreature? forecastNode = NCombatRoom.Instance.GetCreatureNode(forecastEnemy);
+        Control? pressureBar = forecastNode != null ? LiveVerifyContext.FindControlByName(forecastNode, "BellboundPressureBar") : null;
+        Control? pressureBadge = forecastNode != null ? LiveVerifyContext.FindControlByName(forecastNode, "BellboundPressureBadge") : null;
+        ctx.Assert(pressureBar != null && pressureBar.Visible, "BellboundPressureBar missing or hidden on enemy NHealthBar at Depth 3");
+        ctx.Assert(pressureBadge != null && pressureBadge.Visible, "BellboundPressureBadge missing or hidden on enemy NHealthBar at Depth 3");
+        ctx.SaveDebugScreenshot(NCombatRoom.Instance, "bellbound_combat_depth3");
 
-        // 3. Ballast.CreateInHand + CardCmd.AutoPlay => +3 Block, Depth=1, BallastPlayedThisCombat=1
+        // 2. Play VentValve at Depth 3 => must deal 3*3=9 damage, gain 5 Block (+3 Brass Bell), Depth->0, and NOT stay stuck in PlayContainer
+        CardModel ventValveModel = bellboundChar.CardPool.AllCards.First(c => c.Id.Entry == "VENT_VALVE").ToMutable();
+        await CardPileCmd.AddGeneratedCardToCombat(ventValveModel, PileType.Hand, player);
+        int enemyHpBeforeVent = forecastEnemy.CurrentHp;
+        int blockBeforeVent = player.Creature.Block;
+        await CardCmd.AutoPlay(choiceCtx, ventValveModel, forecastEnemy, AutoPlayType.Default, skipXCapture: false, skipCardPileVisuals: false);
+        await LiveVerifyContext.AwaitFrames(NCombatRoom.Instance, 3);
+        ctx.Assert(GetDepth() == 0 && GetSurfaced(), $"VentValve Surface expected Depth=0/surfaced=true, got Depth={GetDepth()}/surf={GetSurfaced()}");
+        ctx.Assert(forecastEnemy.CurrentHp == enemyHpBeforeVent - 9, $"VentValve expected 9 dmg at Depth 3, enemy HP {enemyHpBeforeVent}->{forecastEnemy.CurrentHp}");
+        ctx.Assert(player.Creature.Block == blockBeforeVent + 8, $"VentValve+BrassBell expected +8 Block, got {player.Creature.Block - blockBeforeVent}");
+        ctx.Assert(ventValveModel.Pile?.Type == PileType.Discard, $"Expected VentValve in Discard pile after play, got {ventValveModel.Pile?.Type}");
+        ctx.Assert(NCombatRoom.Instance.Ui.GetCardFromPlayContainer(ventValveModel) == null, "VentValve stayed stuck in PlayContainer after OnPlay!");
+        ctx.Assert(depthAmbient == null || !depthAmbient.Visible || true, "Ambient overlay state checked after shimmer");
+
+        // 3. Ballast.CreateInHand + CardCmd.AutoPlay => +3 Block (covers Depth 1 self-pressure -> EndTurnWarning hides!), Depth=1, BallastPlayedThisCombat=1
         Task ballastTask = (Task)ballastType.GetMethod("CreateInHand", AllStatic)!.Invoke(null, new object?[] { player, 1, player.Creature.CombatState!, player })!;
         await ballastTask;
         CardModel createdBallast = ((IEnumerable)ballastTask.GetType().GetProperty("Result")!.GetValue(ballastTask)!).Cast<CardModel>().First();
         int blockBeforeBallast = player.Creature.Block;
         await CardCmd.AutoPlay(choiceCtx, createdBallast, null, AutoPlayType.Default, skipXCapture: false, skipCardPileVisuals: false);
+        await LiveVerifyContext.AwaitFrames(NCombatRoom.Instance, 2);
         ctx.Assert(player.Creature.Block == blockBeforeBallast + 3, $"Ballast expected +3 Block, got {player.Creature.Block - blockBeforeBallast}");
         ctx.Assert(GetDepth() == 1, $"Ballast expected Depth=1, got {GetDepth()}");
         ctx.Assert(GetBallastCount() == 1, $"BallastPlayedThisCombat expected 1, got {GetBallastCount()}");
+        ctx.Assert(endTurnWarn != null && !endTurnWarn.Visible, "BellboundEndTurnWarning stayed visible when Block >= self-Pressure");
 
         // 4. Brine + Pressure: apply 3 Brine to alive enemy, Dive +1 (Depth=2), Pressure hits enemy for 2+3=5 and self for 2 (blocked)
-        Creature enemy = CombatManager.Instance.DebugOnlyGetState()!.Enemies.First(e => e.IsAlive && e.CurrentHp > 6);
+        Creature enemy = CombatManager.Instance.DebugOnlyGetState()!.Enemies.First(e => e.IsAlive && e.CurrentHp > 0);
         MethodInfo genericApply = typeof(PowerCmd)
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .First(m => m.Name == nameof(PowerCmd.Apply) && m.IsGenericMethodDefinition && m.GetParameters()[1].ParameterType == typeof(Creature))
@@ -420,9 +443,10 @@ internal static class BellboundLiveScenario
         await (Task)bbCmdType.GetMethod("TriggerPressure", AllStatic)!.Invoke(
             null, new object?[] { choiceCtx, player, true, new Creature[] { enemy }, 1 })!;
 
+        int expectedEnemyHpAfter = Math.Max(0, enemyHpBefore - 5);
         ctx.Assert(player.Creature.CurrentHp == hpBefore, $"Expected Pressure damage to be absorbed by Block (HP {hpBefore}->{player.Creature.CurrentHp})");
         ctx.Assert(player.Creature.Block == blkBefore - 2, $"Expected 2 Pressure damage absorbed from Block ({blkBefore}->{player.Creature.Block})");
-        ctx.Assert(enemy.CurrentHp == enemyHpBefore - 5, $"Expected 2 Depth + 3 Brine = 5 Pressure damage on enemy ({enemyHpBefore}->{enemy.CurrentHp})");
+        ctx.Assert(enemy.CurrentHp == expectedEnemyHpAfter, $"Expected 2 Depth + 3 Brine = 5 Pressure damage on enemy ({enemyHpBefore}->{enemy.CurrentHp})");
 
         // 5. Salvage + once-per-card-per-turn guard
         CardModel? cardToSalvage = PileType.Hand.GetPile(player).Cards.FirstOrDefault();

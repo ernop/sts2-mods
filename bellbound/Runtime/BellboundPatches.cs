@@ -15,16 +15,19 @@ using MegaCrit.Sts2.Core.Achievements;
 using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Nodes.Relics;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -48,11 +51,24 @@ internal static class BellboundPatches
     private static readonly FieldInfo EnergyCounterPlayer = Reflect.Field(typeof(NEnergyCounter), "_player");
     private static readonly FieldInfo EnergyCounterLayers = Reflect.Field(typeof(NEnergyCounter), "_layers");
 
+    private static readonly FieldInfo NRelicModelField = Reflect.Field(typeof(NRelic), "_model");
+    private static readonly FieldInfo NPotionModelField = Reflect.Field(typeof(NPotion), "_model");
+    private static readonly FieldInfo NPowerModelField = Reflect.Field(typeof(NPower), "_model");
     private static readonly FieldInfo NPowerIcon = Reflect.Field(typeof(NPower), "_icon");
     private static readonly FieldInfo NPowerFlash = Reflect.Field(typeof(NPower), "_powerFlash");
 
+    private static readonly FieldInfo HealthBarCreatureField = Reflect.Field(typeof(NHealthBar), "_creature");
+    private static readonly FieldInfo HealthBarFgContainerField = Reflect.Field(typeof(NHealthBar), "_hpForegroundContainer");
+    private static readonly MethodInfo HealthBarMaxFgWidthGetter = Reflect.PropertyGetter(typeof(NHealthBar), "MaxFgWidth");
+    private static readonly MethodInfo HealthBarGetFgWidthMethod = Reflect.Method(typeof(NHealthBar), "GetFgWidth", new[] { typeof(int), typeof(float) });
+    private static readonly FieldInfo CreatureStateDisplayField = Reflect.Field(typeof(NCreature), "_stateDisplay");
+    private static readonly FieldInfo StateDisplayHealthBarField = Reflect.Field(typeof(NCreatureStateDisplay), "_healthBar");
+
     private static readonly Color VerdigrisTint = new("2BD4BE");
     private static readonly Color BrassTint = new("6EE6D4");
+    private static readonly Color EnemyPressureBarColor = new(0.14f, 0.88f, 0.81f, 0.88f);
+    private static readonly Color EnemyLethalBarColor = new(0.55f, 0.98f, 1.0f, 0.94f);
+    private static readonly Color PlayerPressureBarColor = new(0.91f, 0.39f, 0.35f, 0.88f);
 
     [HarmonyPatch(typeof(ModelDb), "AllCharacters", MethodType.Getter)]
     private static class ModelDbAllCharactersPatch
@@ -337,6 +353,36 @@ internal static class BellboundPatches
         }
     }
 
+    [HarmonyPatch(typeof(CharacterModel), "AttackSfx", MethodType.Getter)]
+    private static class CharAttackSfxPatch
+    {
+        static bool Prefix(CharacterModel __instance, ref string __result)
+        {
+            if (__instance is Models.Bellbound) { __result = "event:/sfx/characters/defect/defect_attack"; return false; }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(CharacterModel), "CastSfx", MethodType.Getter)]
+    private static class CharCastSfxPatch
+    {
+        static bool Prefix(CharacterModel __instance, ref string __result)
+        {
+            if (__instance is Models.Bellbound) { __result = "event:/sfx/characters/defect/defect_cast"; return false; }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(CharacterModel), "PowerUpSfx", MethodType.Getter)]
+    private static class CharPowerUpSfxPatch
+    {
+        static bool Prefix(CharacterModel __instance, ref string __result)
+        {
+            if (__instance is Models.Bellbound) { __result = "event:/sfx/characters/defect/defect_cast"; return false; }
+            return true;
+        }
+    }
+
     // ---- Custom Card, Relic, Potion, Power textures & safe preload paths ----
 
     [HarmonyPatch(typeof(CardPoolModel), "FrameMaterial", MethodType.Getter)]
@@ -575,7 +621,9 @@ internal static class BellboundPatches
     {
         static void Postfix(NRelic __instance)
         {
-            if (!ModRuntime.Enabled || __instance?.Model is not BellboundRelic relic)
+            if (!ModRuntime.Enabled || __instance == null)
+                return;
+            if (NRelicModelField.GetValue(__instance) is not BellboundRelic relic)
                 return;
 
             string id = relic.Id.Entry.ToLowerInvariant();
@@ -591,7 +639,9 @@ internal static class BellboundPatches
     {
         static void Postfix(NPotion __instance)
         {
-            if (!ModRuntime.Enabled || __instance?.Model is not BellboundPotion potion)
+            if (!ModRuntime.Enabled || __instance == null)
+                return;
+            if (NPotionModelField.GetValue(__instance) is not BellboundPotion potion)
                 return;
 
             string id = potion.Id.Entry.ToLowerInvariant();
@@ -607,7 +657,9 @@ internal static class BellboundPatches
     {
         static void Postfix(NPower __instance)
         {
-            if (!ModRuntime.Enabled || __instance?.Model is not BellboundPower power)
+            if (!ModRuntime.Enabled || __instance == null)
+                return;
+            if (NPowerModelField.GetValue(__instance) is not BellboundPower power)
                 return;
 
             Texture2D tex = BellboundAssets.GetPowerIcon(power.Id.Entry.ToLowerInvariant());
@@ -896,21 +948,50 @@ internal static class BellboundPatches
             Player? me = LocalContext.GetMe(state);
             if (me == null) return;
 
+            var existingAmbient = __instance.GetNodeOrNull<NDepthAmbientOverlay>("BellboundDepthAmbient");
+            if (existingAmbient != null)
+            {
+                existingAmbient.SetPlayer(me);
+            }
+            else
+            {
+                var ambient = new NDepthAmbientOverlay(me);
+                __instance.AddChildSafely(ambient);
+                __instance.MoveChild(ambient, 0);
+            }
+
             var existing = __instance.GetNodeOrNull<NDepthDial>("BellboundDepthDial");
             if (existing != null)
             {
                 existing.SetPlayer(me);
-                return;
+            }
+            else
+            {
+                var dial = new NDepthDial(me);
+                Vector2 pos = new Vector2(102f, 676f);
+                if (CombatUiEnergyCounter.GetValue(__instance) is Control energyCounter && energyCounter.GetParent() is Control container)
+                {
+                    pos = container.Position + new Vector2(2f, -142f);
+                }
+                dial.Position = pos;
+                __instance.AddChildSafely(dial);
             }
 
-            var dial = new NDepthDial(me);
-            Vector2 pos = new Vector2(102f, 676f);
-            if (CombatUiEnergyCounter.GetValue(__instance) is Control energyCounter && energyCounter.GetParent() is Control container)
+            if (__instance.EndTurnButton is Control endTurnBtn && GodotObject.IsInstanceValid(endTurnBtn))
             {
-                pos = container.Position + new Vector2(2f, -142f);
+                var existingWarn = endTurnBtn.GetNodeOrNull<NEndTurnPressureWarning>("BellboundEndTurnWarning");
+                if (existingWarn != null)
+                {
+                    existingWarn.SetPlayer(me);
+                }
+                else
+                {
+                    var warn = new NEndTurnPressureWarning(me);
+                    endTurnBtn.AddChildSafely(warn);
+                }
             }
-            dial.Position = pos;
-            __instance.AddChildSafely(dial);
+
+            RefreshAllCombatHealthBars();
         }
     }
 
@@ -923,6 +1004,170 @@ internal static class BellboundPatches
             var existing = __instance.GetNodeOrNull<NDepthDial>("BellboundDepthDial");
             if (existing != null)
                 existing.Visible = false;
+            var ambient = __instance.GetNodeOrNull<NDepthAmbientOverlay>("BellboundDepthAmbient");
+            if (ambient != null)
+                ambient.Visible = false;
+            if (__instance.EndTurnButton is Control endTurnBtn && GodotObject.IsInstanceValid(endTurnBtn))
+            {
+                var warn = endTurnBtn.GetNodeOrNull<NEndTurnPressureWarning>("BellboundEndTurnWarning");
+                if (warn != null)
+                    warn.Visible = false;
+            }
+        }
+    }
+
+    // ---- Health Bar Pressure Forecast, Badges & Combat Dial / Ambient Helpers ----
+
+    [HarmonyPatch(typeof(NHealthBar), "RefreshForeground")]
+    private static class NHealthBarRefreshForegroundPatch
+    {
+        static void Postfix(NHealthBar __instance) => UpdatePressureBar(__instance);
+    }
+
+    [HarmonyPatch(typeof(NHealthBar), "RefreshBlockUi")]
+    private static class NHealthBarRefreshBlockUiPatch
+    {
+        static void Postfix(NHealthBar __instance) => UpdatePressureBar(__instance);
+    }
+
+    internal static void RefreshAllCombatHealthBars()
+    {
+        if (!ModRuntime.Enabled) return;
+        NCombatRoom? room = NCombatRoom.Instance;
+        CombatState? cs = CombatManager.Instance?.DebugOnlyGetState();
+        if (room == null || !GodotObject.IsInstanceValid(room) || cs == null)
+            return;
+
+        foreach (Creature c in cs.Creatures)
+        {
+            if (!c.IsAlive) continue;
+            NCreature? node = room.GetCreatureNode(c);
+            if (node == null || !GodotObject.IsInstanceValid(node)) continue;
+            if (CreatureStateDisplayField.GetValue(node) is not NCreatureStateDisplay display || !GodotObject.IsInstanceValid(display)) continue;
+            if (StateDisplayHealthBarField.GetValue(display) is NHealthBar hb && GodotObject.IsInstanceValid(hb))
+                UpdatePressureBar(hb);
+        }
+
+        if (room.Ui?.EndTurnButton is Control endTurnBtn && GodotObject.IsInstanceValid(endTurnBtn))
+            endTurnBtn.GetNodeOrNull<NEndTurnPressureWarning>("BellboundEndTurnWarning")?.RefreshState();
+        room.Ui?.GetNodeOrNull<NDepthAmbientOverlay>("BellboundDepthAmbient")?.RefreshState();
+    }
+
+    internal static void PulseCombatDial()
+    {
+        NCombatRoom.Instance?.Ui?.GetNodeOrNull<NDepthDial>("BellboundDepthDial")?.PulseTrigger();
+    }
+
+    internal static void TriggerSurfaceShimmer()
+    {
+        NCombatRoom.Instance?.Ui?.GetNodeOrNull<NDepthAmbientOverlay>("BellboundDepthAmbient")?.TriggerSurfaceShimmer();
+    }
+
+    private static void UpdatePressureBar(NHealthBar hb)
+    {
+        if (!ModRuntime.Enabled || hb == null || !GodotObject.IsInstanceValid(hb))
+            return;
+
+        if (HealthBarCreatureField.GetValue(hb) is not Creature creature)
+            return;
+        if (HealthBarFgContainerField.GetValue(hb) is not Control fgContainer || !GodotObject.IsInstanceValid(fgContainer))
+            return;
+
+        ICombatState? cs = creature.CombatState;
+        int totalPressure = 0;
+        if (cs != null && creature.IsAlive && creature.CurrentHp > 0)
+        {
+            if (creature.IsPlayer && creature.Player != null)
+            {
+                totalPressure = BellboundCmd.ComputeIncomingPlayerPressure(creature.Player);
+            }
+            else if (!creature.IsPlayer)
+            {
+                foreach (Player p in cs.Players)
+                {
+                    if (!p.Creature.IsAlive) continue;
+                    int perTrigger = BellboundCmd.ComputeEnemyPressure(p, creature);
+                    if (perTrigger <= 0) continue;
+                    int hits = p.Creature.HasPower<AbyssalFormPower>() ? 2 : 1;
+                    totalPressure += perTrigger * hits;
+                }
+            }
+        }
+
+        int poisonNextTurn = creature.GetPower<PoisonPower>()?.CalculateTotalDamageNextTurn() ?? 0;
+        int hpAfterPoison = Math.Max(0, creature.CurrentHp - poisonNextTurn);
+        int unblocked = Math.Max(0, totalPressure - creature.Block);
+        bool isPlayer = creature.IsPlayer;
+        bool isLethal = !isPlayer && totalPressure > 0 && hpAfterPoison > 0 && unblocked >= hpAfterPoison;
+
+        ColorRect? bar = fgContainer.GetNodeOrNull<ColorRect>("BellboundPressureBar");
+        if (unblocked > 0 && hpAfterPoison > 0 && creature.MaxHp > 0)
+        {
+            if (bar == null)
+            {
+                bar = new ColorRect
+                {
+                    Name = "BellboundPressureBar",
+                    MouseFilter = Control.MouseFilterEnum.Ignore,
+                    ZIndex = 1,
+                    AnchorLeft = 0f,
+                    AnchorRight = 0f,
+                    AnchorTop = 0f,
+                    AnchorBottom = 1f,
+                    OffsetTop = 1f,
+                    OffsetBottom = -1f,
+                };
+                fgContainer.AddChildSafely(bar);
+            }
+
+            float maxW = (float)HealthBarMaxFgWidthGetter.Invoke(hb, null)!;
+            int hpLeftAfter = Math.Max(0, hpAfterPoison - unblocked);
+            float left = (float)HealthBarGetFgWidthMethod.Invoke(hb, new object[] { hpLeftAfter, maxW })!;
+            float right = (float)HealthBarGetFgWidthMethod.Invoke(hb, new object[] { hpAfterPoison, maxW })!;
+            if (right <= left)
+                right = Math.Min(maxW, left + 4f);
+
+            bar.Color = isPlayer
+                ? PlayerPressureBarColor
+                : (isLethal ? EnemyLethalBarColor : EnemyPressureBarColor);
+            bar.OffsetLeft = left;
+            bar.OffsetRight = right;
+            bar.Visible = true;
+        }
+        else if (bar != null)
+        {
+            bar.Visible = false;
+        }
+
+        NPressureBadge? badge = hb.GetNodeOrNull<NPressureBadge>("BellboundPressureBadge");
+        int badgeAmount = isPlayer ? unblocked : totalPressure;
+        if (badgeAmount > 0)
+        {
+            if (badge == null)
+            {
+                badge = new NPressureBadge();
+                hb.AddChildSafely(badge);
+            }
+            float maxW = (float)HealthBarMaxFgWidthGetter.Invoke(hb, null)!;
+            float fgY = fgContainer.Position.Y + (fgContainer.Size.Y - badge.Size.Y) * 0.5f;
+            badge.Position = new Vector2(fgContainer.Position.X + maxW + 6f, fgY);
+            badge.UpdateState(badgeAmount, isPlayerWarning: isPlayer, isLethal: isLethal);
+        }
+        else
+        {
+            badge?.UpdateState(0, isPlayerWarning: false, isLethal: false);
+        }
+
+        if (isPlayer && cs != null && creature.Player == LocalContext.GetMe(cs))
+        {
+            NCombatUi? ui = NCombatRoom.Instance?.Ui;
+            if (ui != null && GodotObject.IsInstanceValid(ui))
+            {
+                ui.GetNodeOrNull<NDepthDial>("BellboundDepthDial")?.SetPlayer(creature.Player);
+                ui.GetNodeOrNull<NDepthAmbientOverlay>("BellboundDepthAmbient")?.RefreshState();
+                if (ui.EndTurnButton is Control endTurn && GodotObject.IsInstanceValid(endTurn))
+                    endTurn.GetNodeOrNull<NEndTurnPressureWarning>("BellboundEndTurnWarning")?.RefreshState();
+            }
         }
     }
 }

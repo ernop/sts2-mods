@@ -308,5 +308,60 @@ foreach ($spec in @(
 }
 Write-Host "PASS  LocValidator ($locValErrs errors) & SmartFormatter ($sfFailures failures across 92 cards / 9 relics / 23 powers / 3 potions)"
 
+# 4. Audit every base.DynamicVars.<Prop> and base.DynamicVars["<Key>"] reference against declared CanonicalVars
+$dvsType = $sts2Asm.GetType("MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVarSet")
+$propKeyMap = @{}
+foreach ($prop in $dvsType.GetProperties([System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Instance)) {
+    $gm = $prop.GetGetMethod()
+    if (-not $gm) { continue }
+    $mb = $gm.GetMethodBody()
+    if (-not $mb) { continue }
+    $il = $mb.GetILAsByteArray()
+    for ($i = 0; $i -lt $il.Length - 4; $i++) {
+        if ($il[$i] -eq 0x72) {
+            $propKeyMap[$prop.Name] = $gm.Module.ResolveString([BitConverter]::ToInt32($il, $i + 1))
+            break
+        }
+    }
+}
+
+$modelVarKeys = @{}
+foreach ($mType in ($cards + $relics + $potions + $powers)) {
+    $inst = [Activator]::CreateInstance($mType, $true)
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($k in $inst.DynamicVars.Keys) { [void]$set.Add($k) }
+    $modelVarKeys[$mType.Name] = $set
+}
+
+$dvBugs = 0
+foreach ($csFile in Get-ChildItem -Path (Join-Path $root "bellbound") -Recurse -Filter "*.cs") {
+    $txt = [IO.File]::ReadAllText($csFile.FullName)
+    foreach ($cm in [regex]::Matches($txt, 'public sealed class (\w+)\b[^\{]*\{(.*?)(?=\r?\npublic sealed class |\z)', 'Singleline')) {
+        $cname = $cm.Groups[1].Value
+        $cbody = $cm.Groups[2].Value
+        if (-not $modelVarKeys.ContainsKey($cname)) { continue }
+        $declared = $modelVarKeys[$cname]
+        foreach ($dm in [regex]::Matches($cbody, 'base\.DynamicVars\.([A-Za-z0-9_]+)\b')) {
+            $pName = $dm.Groups[1].Value
+            if ($pName -in @("ContainsKey", "Keys", "Values", "TryGetValue")) { continue }
+            $expectedKey = $propKeyMap[$pName]
+            if (-not $expectedKey -or -not $declared.Contains($expectedKey)) {
+                Write-Host "FAIL  ${cname}: base.DynamicVars.$pName expects key '$expectedKey', declared: $(($declared | Sort-Object) -join ', ')"
+                $dvBugs++
+                $fail = 1
+            }
+        }
+        foreach ($im in [regex]::Matches($cbody, 'base\.DynamicVars\["([^"]+)"\]')) {
+            $kName = $im.Groups[1].Value
+            if (-not $declared.Contains($kName)) {
+                Write-Host "FAIL  ${cname}: base.DynamicVars[`"$kName`"] missing, declared: $(($declared | Sort-Object) -join ', ')"
+                $dvBugs++
+                $fail = 1
+            }
+        }
+    }
+}
+Write-Host "PASS  DynamicVars key audit ($dvBugs mismatch(es) across all models)"
+
 if ($fail -ne 0) { throw "Bellbound verification failed." }
 Write-Host "ALL BELLBOUND INVARIANTS PASSED"

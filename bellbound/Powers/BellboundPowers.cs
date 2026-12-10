@@ -4,6 +4,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using Bellbound.Cards;
 using Bellbound.Core;
+using Bellbound.Runtime;
+using Bellbound.UI;
+using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -23,6 +26,24 @@ namespace Bellbound.Powers;
 public abstract class BellboundPower : PowerModel
 {
     internal void FlashPower() => Flash();
+
+    public override Task AfterApplied(Creature? applier, CardModel? cardSource)
+    {
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
+    }
+
+    public override Task AfterPowerAmountChanged(PlayerChoiceContext choiceContext, PowerModel power, decimal amount, Creature? applier, CardModel? cardSource)
+    {
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
+    }
+
+    public override Task AfterRemoved(Creature oldOwner)
+    {
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
+    }
 }
 
 public sealed class BrinePower : BellboundPower
@@ -52,6 +73,27 @@ public sealed class BrinePower : BellboundPower
 
         if (!condensed)
             await PowerCmd.Decrement(this);
+    }
+
+    public override Task AfterApplied(Creature? applier, CardModel? cardSource)
+    {
+        BellboundCombatVfx.SpawnGaseousBurst(base.Owner, new Color("54E88B"));
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
+    }
+
+    public override Task AfterPowerAmountChanged(PlayerChoiceContext choiceContext, PowerModel power, decimal amount, Creature? applier, CardModel? cardSource)
+    {
+        if (power == this && amount > 0)
+            BellboundCombatVfx.SpawnGaseousBurst(base.Owner, new Color("54E88B"));
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
+    }
+
+    public override Task AfterRemoved(Creature oldOwner)
+    {
+        BellboundPatches.RefreshAllCombatHealthBars();
+        return Task.CompletedTask;
     }
 }
 

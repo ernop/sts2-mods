@@ -328,7 +328,13 @@ def main() -> int:
     for line in log_text.splitlines():
         if "[LiveVerify] FAIL" in line or "DISABLED —" in line:
             failures.append(f"Error in log: {line.strip()}")
-        if args.bellbound and ("LocException" in line or ("[Bellbound]" in line and "ERROR" in line)):
+        if args.bellbound and (
+            "LocException" in line
+            or ("[Bellbound]" in line and "ERROR" in line)
+            or ("Model was accessed before it was set" in line)
+            or ("cannot find sfx path: event:/sfx/characters/bellbound" in line)
+            or ("KeyNotFoundException" in line)
+        ):
             failures.append(f"Bellbound runtime error in log: {line.strip()}")
         if "is not the tested" in line:
             failures.append(f"TestedGameVersion mismatch: {line.strip()}")
