@@ -16,7 +16,7 @@ param(
     [switch]$Install,
     [switch]$CleanLocal,
     [switch]$Public,
-    [ValidateSet("flatmap", "deckview", "playfast", "trainmode")][string]$Only
+    [ValidateSet("flatmap", "deckview", "playfast", "trainmode", "bellbound")][string]$Only
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +46,7 @@ $mods = @(
     @{ Id = "deckview";  Csproj = Join-Segments $root @("deckview", "deckview.csproj");   Out = Join-Segments $root @("deckview", "bin");  Manifest = Join-Segments $root @("deckview", "deckview.json") }
     @{ Id = "playfast";  Csproj = Join-Segments $root @("playfast", "playfast.csproj");   Out = Join-Segments $root @("playfast", "bin");  Manifest = Join-Segments $root @("playfast", "playfast.json") }
     @{ Id = "trainmode"; Csproj = Join-Segments $root @("trainmode", "trainmode.csproj"); Out = Join-Segments $root @("trainmode", "bin"); Manifest = Join-Segments $root @("trainmode", "trainmode.json") }
+    @{ Id = "bellbound"; Csproj = Join-Segments $root @("bellbound", "bellbound.csproj"); Out = Join-Segments $root @("bellbound", "bin"); Manifest = Join-Segments $root @("bellbound", "bellbound.json") }
 )
 if ($Only) { $mods = @($mods | Where-Object { $_.Id -eq $Only }) }
 

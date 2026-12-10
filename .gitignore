@@ -16,7 +16,7 @@ dist/
 layout/mapviz/
 
 # Downloaded tooling (Mega Crit ModUploader etc.)
-tools/
+/tools/
 mod-uploader.log
 
 # Workshop workspaces: keep workshop.json + mod_id.txt versioned, ignore the

@@ -92,6 +92,11 @@ def main() -> int:
         action="store_true",
         help="Temporarily install <id>/bin/<id>.dll during verification (cleans up on exit)",
     )
+    parser.add_argument(
+        "--bellbound",
+        action="store_true",
+        help="Run live character/card/combat checks against installed bellbound mod",
+    )
     parser.add_argument("--timeout", type=int, default=150, help="Game timeout in seconds")
     parser.add_argument(
         "--screenshots",
@@ -227,6 +232,8 @@ def main() -> int:
         env.setdefault("DISPLAY", ":0")
         env["SteamAppId"] = "2868840"
         env["SteamGameId"] = "2868840"
+        if args.bellbound:
+            env["LIVEVERIFY_BELLBOUND"] = "1"
         if args.screenshots:
             shot_dir = Path(args.screenshots).expanduser().resolve()
             shot_dir.mkdir(parents=True, exist_ok=True)
@@ -290,7 +297,7 @@ def main() -> int:
 
     print("\n=== LiveVerify log summary ===")
     for line in log_text.splitlines():
-        if any(tag in line for tag in ("[FlatMap]", "[DeckView]", "[PlayFast]", "[TrainingMode]", "[LiveVerify]", "DISABLED", STALE_LOCAL_MSG)):
+        if any(tag in line for tag in ("[FlatMap]", "[DeckView]", "[PlayFast]", "[TrainingMode]", "[Bellbound]", "[LiveVerify]", "DISABLED", STALE_LOCAL_MSG)):
             print(line)
 
     failures: list[str] = []
@@ -299,8 +306,8 @@ def main() -> int:
     if proc_rc not in (0, None):
         failures.append(f"Game exited with non-zero code {proc_rc}")
 
-    expected_loaded = ["[FlatMap] loaded", "[DeckView] loaded", "[PlayFast] loaded"]
-    if args.use_built:
+    expected_loaded = ["[Bellbound] Initialized"] if args.bellbound else ["[FlatMap] loaded", "[DeckView] loaded", "[PlayFast] loaded"]
+    if args.use_built and not args.bellbound:
         expected_loaded.append("[TrainingMode] loaded")
 
     for tag in expected_loaded:
@@ -309,7 +316,10 @@ def main() -> int:
 
     if "[LiveVerify] ALL_CHECKS_PASSED" not in log_text:
         failures.append("Missing [LiveVerify] ALL_CHECKS_PASSED")
-    if args.showcase_save:
+    if args.bellbound:
+        if "[LiveVerify] Bellbound checks passed" not in log_text:
+            failures.append("Missing [LiveVerify] Bellbound checks passed")
+    elif args.showcase_save:
         if "[LiveVerify] SHOWCASE_PASSED" not in log_text:
             failures.append("Missing [LiveVerify] SHOWCASE_PASSED")
     elif args.use_built and "[LiveVerify] TrainingMode checks passed" not in log_text:
@@ -318,9 +328,11 @@ def main() -> int:
     for line in log_text.splitlines():
         if "[LiveVerify] FAIL" in line or "DISABLED —" in line:
             failures.append(f"Error in log: {line.strip()}")
+        if args.bellbound and ("LocException" in line or ("[Bellbound]" in line and "ERROR" in line)):
+            failures.append(f"Bellbound runtime error in log: {line.strip()}")
         if "is not the tested" in line:
             failures.append(f"TestedGameVersion mismatch: {line.strip()}")
-        if not args.use_built and STALE_LOCAL_MSG in line:
+        if not args.use_built and not args.bellbound and STALE_LOCAL_MSG in line:
             failures.append(f"Stale local mod shadowing Workshop: {line.strip()}")
 
     for name, path in tracked_files:

@@ -44,7 +44,9 @@ public static class LiveVerifyMod
     public const string HarmonyId = "ernes.liveverify";
     private static bool _started;
     internal static ShowcaseConfig? ActiveShowcaseConfig { get; private set; }
-    internal static bool ShowcaseNoSaveActive => ActiveShowcaseConfig != null;
+    internal static bool BellboundVerifyActive =>
+        string.Equals(System.Environment.GetEnvironmentVariable("LIVEVERIFY_BELLBOUND"), "1", StringComparison.Ordinal);
+    internal static bool ShowcaseNoSaveActive => ActiveShowcaseConfig != null || BellboundVerifyActive;
 
     public static void Init()
     {
@@ -100,6 +102,18 @@ public static class LiveVerifyMod
                     Fail(failures, "TrainingMode assembly not loaded in showcase mode");
                 else
                     await TrainModeShowcaseScenario.RunAsync(ctx, menu, ActiveShowcaseConfig, trainModeAsm);
+                return;
+            }
+
+            if (BellboundVerifyActive)
+            {
+                Assembly? bellboundAsm = AppDomain.CurrentDomain
+                    .GetAssemblies()
+                    .FirstOrDefault(a => string.Equals(a.GetName().Name, "bellbound", StringComparison.OrdinalIgnoreCase));
+                if (bellboundAsm == null)
+                    Fail(failures, "Bellbound assembly not loaded in LIVEVERIFY_BELLBOUND mode");
+                else
+                    await BellboundLiveScenario.RunAsync(ctx, menu, bellboundAsm);
                 return;
             }
 
