@@ -746,6 +746,164 @@ internal static class TrainModeTests
             }
         }
 
+        // ComputeLiveRandomOdds: CannotRepeat, UseOnlyOnce, Cooldown & normalization
+        var rules = new[]
+        {
+            new BehaviorRandomRule("M_A", 0.5, BehaviorRepeatType.CannotRepeat, 0, 0, 1f),
+            new BehaviorRandomRule("M_B", 0.25, BehaviorRepeatType.UseOnlyOnce, 0, 0, 0.5f),
+            new BehaviorRandomRule("M_C", 0.25, BehaviorRepeatType.CanRepeatForever, 0, 2, 0.5f),
+        };
+        var liveOdds1 = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, new[] { "M_B" }, "M_A");
+        expect(liveOdds1["M_A"].IsBlockedNextTurn && liveOdds1["M_A"].LiveNextTurnProbability == 0.0 && liveOdds1["M_A"].BlockedReason == "no repeat",
+            "ComputeLiveRandomOdds blocks CannotRepeat current move M_A");
+        expect(liveOdds1["M_B"].IsBlockedNextTurn && liveOdds1["M_B"].BlockedReason == "used",
+            "ComputeLiveRandomOdds blocks UseOnlyOnce move M_B after prior use");
+        expect(!liveOdds1["M_C"].IsBlockedNextTurn && Math.Abs(liveOdds1["M_C"].LiveNextTurnProbability - 1.0) < 1e-6,
+            "ComputeLiveRandomOdds re-normalizes unblocked M_C to 100%");
+        var liveOddsCd = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, Array.Empty<string>(), "M_C");
+        expect(liveOddsCd["M_C"].IsBlockedNextTurn && liveOddsCd["M_C"].BlockedReason == "cd 2",
+            "ComputeLiveRandomOdds blocks move within cooldown window");
+
+        // Collapsed Random Pool container layout (LouseProgenitor topology)
+        var poolNodes = new[]
+        {
+            new BehaviorGraphNodeInput("RNG", "Random Pick", "RNG", "Weighted pool", BehaviorNodeKind.RandomBranch, BehaviorIntentKind.Unknown, "", false, IsInitial: true, IsCurrent: false, RandomRules: new[]
+            {
+                new BehaviorRandomRule("WEB", 0.4, BehaviorRepeatType.CannotRepeat, 0, 0, 2f),
+                new BehaviorRandomRule("POUNCE", 0.4, BehaviorRepeatType.CannotRepeat, 0, 0, 2f),
+                new BehaviorRandomRule("CURL", 0.2, BehaviorRepeatType.UseOnlyOnce, 0, 0, 1f),
+            }),
+            new BehaviorGraphNodeInput("WEB", "Web Cannon", "Debuff", "2 Frail", BehaviorNodeKind.Move, BehaviorIntentKind.Debuff, "RNG", false, IsInitial: false, IsCurrent: true),
+            new BehaviorGraphNodeInput("POUNCE", "Pounce", "Attack 8", "8 dmg", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "RNG", false, IsInitial: false, IsCurrent: false),
+            new BehaviorGraphNodeInput("CURL", "Curl & Grow", "Buff + Block", "+14 Block", BehaviorNodeKind.Move, BehaviorIntentKind.Buff, "RNG", false, IsInitial: false, IsCurrent: false),
+        };
+        var poolEdges = new[]
+        {
+            new BehaviorGraphEdgeInput("RNG", "WEB", "40% · no repeat", false, true),
+            new BehaviorGraphEdgeInput("RNG", "POUNCE", "40% · no repeat", false, true),
+            new BehaviorGraphEdgeInput("RNG", "CURL", "20% · once", false, true),
+            new BehaviorGraphEdgeInput("WEB", "RNG", "", true, false),
+            new BehaviorGraphEdgeInput("POUNCE", "RNG", "", true, false),
+            new BehaviorGraphEdgeInput("CURL", "RNG", "", true, false),
+        };
+        BehaviorGraphLayout poolLayout = MonsterBehaviorGraphLogic.BuildLayout(poolNodes, poolEdges, new[] { "CURL" });
+        expect(poolLayout.Pools.Count == 1 && poolLayout.Pools[0].IsActiveNext,
+            $"Self-looping RandomBranch collapses into 1 active Pool container (got {poolLayout.Pools.Count})");
+        expect(poolLayout.Nodes.Count == 3 && poolLayout.Nodes.All(n => n.PoolGroupId == "RNG"),
+            "Collapsed pool retains 3 member cards linked via PoolGroupId");
+        expect(poolLayout.Edges.Count == 0,
+            $"Collapsed pure pool suppresses internal return-edge spaghetti (got {poolLayout.Edges.Count})");
+        expect(poolLayout.Nodes.Single(n => n.Input.Id == "WEB").Input.IsBlockedNextTurn &&
+               poolLayout.Nodes.Single(n => n.Input.Id == "CURL").Input.IsBlockedNextTurn &&
+               poolLayout.Nodes.Single(n => n.Input.Id == "POUNCE").Input.PoolOddsText == "100%",
+            "Collapsed pool computes live NEXT lockout odds inside cards");
+
+        // 8-node linear serpentine wrap (WaterfallGiant topology)
+        var chainNodes = Enumerable.Range(0, 8)
+            .Select(i => new BehaviorGraphNodeInput(
+                $"M{i}", $"Move {i}", "Attack 5", "5 dmg", BehaviorNodeKind.Move, BehaviorIntentKind.Attack,
+                NextStateId: i == 7 ? "M1" : $"M{i + 1}", MustPerformOnce: false, IsInitial: i == 0, IsCurrent: i == 2))
+            .ToArray();
+        var chainEdges = Enumerable.Range(0, 8)
+            .Select(i => new BehaviorGraphEdgeInput($"M{i}", i == 7 ? "M1" : $"M{i + 1}", "", false, false))
+            .ToArray();
+        BehaviorGraphLayout chainLayout = MonsterBehaviorGraphLogic.BuildLayout(chainNodes, chainEdges);
+        var byChainId = chainLayout.Nodes.ToDictionary(n => n.Input.Id);
+        expect(byChainId["M0"].Band == 0 && byChainId["M3"].Band == 0 && byChainId["M4"].Band == 1 && byChainId["M7"].Band == 1,
+            "8-move chain wraps cols 0..3 onto Band 0 and cols 4..7 onto Band 1");
+        expect(byChainId["M0"].X < byChainId["M1"].X && byChainId["M1"].X < byChainId["M2"].X && byChainId["M2"].X < byChainId["M3"].X,
+            "Band 0 runs left-to-right");
+        expect(byChainId["M4"].X > byChainId["M5"].X && byChainId["M5"].X > byChainId["M6"].X && byChainId["M6"].X > byChainId["M7"].X,
+            "Band 1 reverses direction (serpentine right-to-left)");
+        BehaviorGraphEdgeLayout wrapEdge = chainLayout.Edges.Single(e => e.FromId == "M3" && e.ToId == "M4");
+        expect(wrapEdge.FromSide == BehaviorEdgeSide.Bottom && wrapEdge.ToSide == BehaviorEdgeSide.Top,
+            "Serpentine band wrap connects M3 Bottom -> M4 Top cleanly");
+        expect(chainLayout.Edges.Single(e => e.FromId == "M7" && e.ToId == "M1").IsLoopBack,
+            "Return edge M7 -> M1 marked IsLoopBack");
+        for (int a = 0; a < chainLayout.Nodes.Count; a++)
+        {
+            BehaviorGraphNodeLayout na = chainLayout.Nodes[a];
+            for (int b = a + 1; b < chainLayout.Nodes.Count; b++)
+            {
+                BehaviorGraphNodeLayout nb = chainLayout.Nodes[b];
+                bool ovX = na.X < nb.X + nb.Width && na.X + na.Width > nb.X;
+                bool ovY = na.Y < nb.Y + nb.Height && na.Y + na.Height > nb.Y;
+                expect(!(ovX && ovY), $"Serpentine nodes {na.Input.Id} and {nb.Input.Id} must not overlap");
+            }
+        }
+
+        // Disconnected phase subchain (WaterfallGiant Explode listed before AboutToBlow) seeds in topological
+        // order onto its own clean L->R band, and Band 1 -> Band 0 loop-back routes cleanly via BandGap.
+        var bossPhaseNodes = chainNodes.Take(6).Select((n, idx) =>
+            idx == 5 ? n with { NextStateId = "M1" } : n)
+            .Concat(new[]
+            {
+                new BehaviorGraphNodeInput("P2_B", "Explode", "Attack", "", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "P2_B", false, false, false),
+                new BehaviorGraphNodeInput("P2_A", "About To Blow", "Stun", "", BehaviorNodeKind.Move, BehaviorIntentKind.Sleep, "P2_B", true, false, false),
+            }).ToArray();
+        var bossPhaseEdges = chainEdges.Take(5)
+            .Concat(new[]
+            {
+                new BehaviorGraphEdgeInput("M5", "M1", "", false, false),
+                new BehaviorGraphEdgeInput("P2_A", "P2_B", "", false, false),
+                new BehaviorGraphEdgeInput("P2_B", "P2_B", "", true, false),
+            }).ToArray();
+        BehaviorGraphLayout bossPhaseLayout = MonsterBehaviorGraphLogic.BuildLayout(bossPhaseNodes, bossPhaseEdges);
+        var byBossId = bossPhaseLayout.Nodes.ToDictionary(n => n.Input.Id);
+        expect(byBossId["P2_A"].Band == 2 && byBossId["P2_B"].Band == 2 && byBossId["P2_A"].X < byBossId["P2_B"].X,
+            "Disconnected phase subchain routes left-to-right on its own dedicated band without stacking");
+        BehaviorGraphEdgeLayout bandGapLoop = bossPhaseLayout.Edges.Single(e => e.FromId == "M5" && e.ToId == "M1");
+        expect(bandGapLoop.IsLoopBack && bandGapLoop.FromSide == BehaviorEdgeSide.Top && bandGapLoop.ToSide == BehaviorEdgeSide.Bottom,
+            "Band 1 -> Band 0 loop-back exits Top -> Bottom through empty BandGap corridor");
+        BehaviorGraphEdgeLayout selfLoop = bossPhaseLayout.Edges.Single(e => e.FromId == "P2_B" && e.ToId == "P2_B");
+        expect(selfLoop.IsLoopBack && selfLoop.FromSide == BehaviorEdgeSide.Right,
+            "Self-loop exits Right side instead of cutting through cards");
+
+        // Stacked Row 0 above Row 1 loop-back (FrogKnight HALF_HEALTH -> TONGUE_LASH) exits outer side gutter.
+        var stackedNodes = new[]
+        {
+            new BehaviorGraphNodeInput("LASH", "Tongue Lash", "Attack 13", "Frail 2", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "DOWN", false, IsInitial: true, IsCurrent: false),
+            new BehaviorGraphNodeInput("DOWN", "Strike Down", "Attack 21", "", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "QUEEN", false, false, false),
+            new BehaviorGraphNodeInput("QUEEN", "For The Queen", "Buff", "Strength 5", BehaviorNodeKind.Move, BehaviorIntentKind.Buff, "CHECK", false, false, false),
+            new BehaviorGraphNodeInput("CHECK", "Check", "Branch", "Condition", BehaviorNodeKind.ConditionalBranch, BehaviorIntentKind.Unknown, "", false, false, false),
+            new BehaviorGraphNodeInput("CHARGE", "Beetle Charge", "Attack 35", "", BehaviorNodeKind.Move, BehaviorIntentKind.Attack, "LASH", false, false, false),
+        };
+        var stackedEdges = new[]
+        {
+            new BehaviorGraphEdgeInput("LASH", "DOWN", "", false, false),
+            new BehaviorGraphEdgeInput("DOWN", "QUEEN", "", false, false),
+            new BehaviorGraphEdgeInput("QUEEN", "CHECK", "", false, false),
+            new BehaviorGraphEdgeInput("CHECK", "LASH", "Charged", true, true),
+            new BehaviorGraphEdgeInput("CHECK", "CHARGE", "<50% HP", false, true),
+            new BehaviorGraphEdgeInput("CHARGE", "LASH", "", false, false),
+        };
+        BehaviorGraphLayout stackedLayout = MonsterBehaviorGraphLogic.BuildLayout(stackedNodes, stackedEdges);
+        BehaviorGraphEdgeLayout checkLoop = stackedLayout.Edges.Single(e => e.FromId == "CHECK" && e.ToId == "LASH");
+        expect(checkLoop.IsLoopBack && checkLoop.FromSide == BehaviorEdgeSide.Right,
+            $"Stacked Row 0 above Row 1 loop-back must exit outer Right side gutter (got {checkLoop.FromSide})");
+        BehaviorGraphEdgeLayout chargeLoop = stackedLayout.Edges.Single(e => e.FromId == "CHARGE" && e.ToId == "LASH");
+        expect(chargeLoop.IsLoopBack && chargeLoop.FromSide == BehaviorEdgeSide.Bottom,
+            $"Beetle Charge with incoming BandGap edge on Top must loop via Bottom channel, not across BandGap label (got {chargeLoop.FromSide})");
+
+        // FormatCombatEffect, HumanizeBranchCondition & ParsePerTargetBranchConditions
+        string cleanLow = MonsterPatternLogic.FormatCombatEffect("Curl Up 14 (Asc:18) -> Self; Block +14 (Asc:18) (Self)", 0);
+        string cleanHigh = MonsterPatternLogic.FormatCombatEffect("Curl Up 14 (Asc:18) -> Self; Block +14 (Asc:18) (Self)", 18);
+        expect(!cleanLow.Contains("(Asc:", StringComparison.Ordinal) && !cleanLow.Contains("(self)", StringComparison.Ordinal) && cleanLow.Contains("14", StringComparison.Ordinal),
+            $"FormatCombatEffect resolves A0 cleanly: '{cleanLow}'");
+        expect(!cleanHigh.Contains("(Asc:", StringComparison.Ordinal) && cleanHigh.Contains("18", StringComparison.Ordinal),
+            $"FormatCombatEffect resolves high Ascension cleanly: '{cleanHigh}'");
+        expect(MonsterPatternLogic.HumanizeBranchCondition("INIT_MOVE -> SKITTER_MOVE when Creature.SlotName == \"first\"") == "Slot 1",
+            "HumanizeBranchCondition simplifies SlotName == \"first\"");
+        expect(MonsterPatternLogic.HumanizeBranchCondition("HALF_HEALTH -> BEETLE_CHARGE when !HasBeetleCharged && Creature.CurrentHp < Creature.MaxHp / 2") == "1st <50% HP",
+            "HumanizeBranchCondition simplifies half-HP beetle condition");
+        var condMap = MonsterPatternLogic.ParsePerTargetBranchConditions(new[]
+        {
+            "HALF_HEALTH -> TONGUE_LASH when HasBeetleCharged || Creature.CurrentHp >= Creature.MaxHp / 2",
+            "HALF_HEALTH -> BEETLE_CHARGE when !HasBeetleCharged && Creature.CurrentHp < Creature.MaxHp / 2",
+        }, "HALF_HEALTH");
+        expect(condMap.Count == 2 && condMap["BEETLE_CHARGE"] == "1st <50% HP" && condMap["TONGUE_LASH"] == "Charged / ≥50%",
+            "ParsePerTargetBranchConditions maps target state IDs cleanly");
+
         // InvalidatedRunStore persistence & idempotency tests
         string tempInvalidDir = Path.Combine(Path.GetTempPath(), $"trainmode_invalid_store_{Guid.NewGuid():N}");
         try

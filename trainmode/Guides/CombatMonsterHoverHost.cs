@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
@@ -39,6 +40,58 @@ internal static class CombatMonsterHoverHost
         ActiveScreenContext.Instance.Updated += OnScreenContextUpdated;
     }
 
+    private static bool _combatStateHooked;
+
+    private static void HookCombatStateTracker()
+    {
+        if (_combatStateHooked)
+            return;
+        CombatStateTracker? tracker = CombatManager.Instance?.StateTracker;
+        if (tracker == null)
+            return;
+        tracker.CombatStateChanged += OnCombatStateChanged;
+        _combatStateHooked = true;
+    }
+
+    private static void UnhookCombatStateTracker()
+    {
+        if (!_combatStateHooked)
+            return;
+        CombatStateTracker? tracker = CombatManager.Instance?.StateTracker;
+        if (tracker != null)
+            tracker.CombatStateChanged -= OnCombatStateChanged;
+        _combatStateHooked = false;
+    }
+
+    private static void OnCombatStateChanged(CombatState _)
+    {
+        if (!ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
+        {
+            UnhookCombatStateTracker();
+            return;
+        }
+        if (_focusedCreature == null ||
+            !GodotObject.IsInstanceValid(_focusedCreature) ||
+            !_focusedCreature.IsInsideTree() ||
+            !_focusedCreature.Entity.IsAlive ||
+            _combatGraph == null ||
+            !GodotObject.IsInstanceValid(_combatGraph) ||
+            !_combatGraph.Visible)
+        {
+            UnhookCombatStateTracker();
+            return;
+        }
+        try
+        {
+            OnCreatureFocused(_focusedCreature);
+        }
+        catch (Exception ex)
+        {
+            UnhookCombatStateTracker();
+            ModRuntime.Disable(nameof(OnCombatStateChanged), ex);
+        }
+    }
+
     internal static void AttachPortraitHover(
         Control portraitFrame,
         Func<IReadOnlyList<MonsterGuide>> monstersProvider,
@@ -56,8 +109,7 @@ internal static class CombatMonsterHoverHost
             IReadOnlyList<MonsterGuide> guides = monstersProvider();
             if (guides.Count == 0)
                 return;
-            MonsterGuide target = guides[0];
-            ShowOnOverlay(overlayHost, portraitFrame, target);
+            ShowEncounterOnOverlay(overlayHost, portraitFrame, guides);
         }));
         portraitFrame.Connect(Control.SignalName.MouseExited, Callable.From(() =>
         {
@@ -67,6 +119,20 @@ internal static class CombatMonsterHoverHost
         {
             HideOverlayFor(portraitFrame);
         }));
+    }
+
+    private static void EnsureOverlayGraph(Control overlayHost)
+    {
+        if (_overlayGraph != null && GodotObject.IsInstanceValid(_overlayGraph) && _overlayGraph.GetParent() == overlayHost)
+            return;
+
+        if (_overlayGraph != null && GodotObject.IsInstanceValid(_overlayGraph))
+        {
+            _overlayGraph.GetParent()?.RemoveChild(_overlayGraph);
+            _overlayGraph.QueueFree();
+        }
+        _overlayGraph = new NMonsterBehaviorGraph { ZIndex = 40 };
+        overlayHost.AddChild(_overlayGraph);
     }
 
     internal static void ShowOnOverlay(
@@ -82,18 +148,28 @@ internal static class CombatMonsterHoverHost
         if (!GodotObject.IsInstanceValid(overlayHost) || !GodotObject.IsInstanceValid(anchorControl))
             return;
 
-        if (_overlayGraph == null || !GodotObject.IsInstanceValid(_overlayGraph) || _overlayGraph.GetParent() != overlayHost)
-        {
-            if (_overlayGraph != null && GodotObject.IsInstanceValid(_overlayGraph))
-            {
-                _overlayGraph.GetParent()?.RemoveChild(_overlayGraph);
-                _overlayGraph.QueueFree();
-            }
-            _overlayGraph = new NMonsterBehaviorGraph { ZIndex = 40 };
-            overlayHost.AddChild(_overlayGraph);
-        }
+        EnsureOverlayGraph(overlayHost);
+        if (_overlayGraph == null || !GodotObject.IsInstanceValid(_overlayGraph))
+            return;
 
-        _overlayGraph.ShowForGuide(anchorControl, guide, anchorControl, currentStateId, liveHp, liveMaxHp);
+        _overlayGraph.ShowForGuide(anchorControl, guide, anchorControl, currentStateId, liveHp, liveMaxHp, isCombatHover: false);
+    }
+
+    internal static void ShowEncounterOnOverlay(
+        Control overlayHost,
+        Control anchorControl,
+        IReadOnlyList<MonsterGuide> guides)
+    {
+        if (!ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
+            return;
+        if (guides.Count == 0 || !GodotObject.IsInstanceValid(overlayHost) || !GodotObject.IsInstanceValid(anchorControl))
+            return;
+
+        EnsureOverlayGraph(overlayHost);
+        if (_overlayGraph == null || !GodotObject.IsInstanceValid(_overlayGraph))
+            return;
+
+        _overlayGraph.ShowForGuides(anchorControl, guides, anchorControl, isCombatHover: false);
     }
 
     internal static void HideOverlayFor(object ownerTag)
@@ -105,6 +181,7 @@ internal static class CombatMonsterHoverHost
     internal static void HideAll()
     {
         _focusedCreature = null;
+        UnhookCombatStateTracker();
         if (_combatGraph != null && GodotObject.IsInstanceValid(_combatGraph))
             _combatGraph.HideGraph();
         if (_overlayGraph != null && GodotObject.IsInstanceValid(_overlayGraph))
@@ -151,7 +228,8 @@ internal static class CombatMonsterHoverHost
             monster,
             runState,
             encounter,
-            liveStateMachine: monster.MoveStateMachine);
+            liveStateMachine: monster.MoveStateMachine,
+            liveCreature: entity);
 
         string? currentStateId = monster.NextMove?.StateId;
         var powerTags = new List<string>();
@@ -163,6 +241,7 @@ internal static class CombatMonsterHoverHost
         }
 
         _focusedCreature = creatureNode;
+        HookCombatStateTracker();
         Control anchor = creatureNode.Hitbox != null && GodotObject.IsInstanceValid(creatureNode.Hitbox)
             ? creatureNode.Hitbox
             : creatureNode;
@@ -173,13 +252,17 @@ internal static class CombatMonsterHoverHost
             currentStateId,
             entity.CurrentHp,
             entity.MaxHp,
-            powerTags);
+            powerTags,
+            isCombatHover: true);
     }
 
     internal static void OnCreatureUnfocusedOrTargeting(NCreature creatureNode)
     {
         if (ReferenceEquals(_focusedCreature, creatureNode))
+        {
             _focusedCreature = null;
+            UnhookCombatStateTracker();
+        }
         if (_combatGraph != null && GodotObject.IsInstanceValid(_combatGraph))
             _combatGraph.HideIfOwner(creatureNode);
     }
@@ -187,13 +270,19 @@ internal static class CombatMonsterHoverHost
     private static void OnConfigChanged()
     {
         if (!TrainModeConfig.MonsterHoverGraphEnabled)
+        {
+            _focusedCreature = null;
+            UnhookCombatStateTracker();
             HideAll();
+        }
     }
 
     private static void OnScreenContextUpdated()
     {
         if (!ModRuntime.Enabled)
         {
+            _focusedCreature = null;
+            UnhookCombatStateTracker();
             HideAll();
             return;
         }
@@ -202,6 +291,7 @@ internal static class CombatMonsterHoverHost
         if (current is not NCombatRoom && _combatGraph != null && GodotObject.IsInstanceValid(_combatGraph))
         {
             _focusedCreature = null;
+            UnhookCombatStateTracker();
             _combatGraph.HideGraph();
         }
     }

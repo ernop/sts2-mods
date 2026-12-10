@@ -1084,10 +1084,53 @@ internal static class TrainModeLiveScenario
                     MethodInfo? onTargetingMethod = typeof(MegaCrit.Sts2.Core.Nodes.Combat.NCreature).GetMethod("OnTargetingStarted", AllInst);
 
                     onFocusMethod?.Invoke(enemyNode, null);
-                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
                     Control? combatGraph = LiveVerifyContext.FindControlByName(NRun.Instance?.GlobalUi, "TrainModeMonsterBehaviorGraph");
                     ctx.Assert(combatGraph != null && combatGraph.Visible,
                         "Focusing live enemy NCreature did not display TrainModeMonsterBehaviorGraph");
+                    if (combatGraph != null && combatGraph.Visible)
+                    {
+                        Control? edgeCanvas = LiveVerifyContext.FindControlByName(combatGraph, "TrainModeGraphEdgeCanvas");
+                        Control? node0 = LiveVerifyContext.FindControlByName(combatGraph, "TrainModeGraphNode_0");
+                        string sizeStr = edgeCanvas == null ? "null" : edgeCanvas.Size.ToString();
+                        ctx.Assert(edgeCanvas != null && edgeCanvas.Visible && edgeCanvas.Size.X > 100f && edgeCanvas.Size.Y > 80f,
+                            $"TrainModeGraphEdgeCanvas missing or collapsed ({sizeStr})");
+                        ctx.Assert(node0 != null && node0.Visible,
+                            "TrainModeGraphNode_0 missing or hidden in TrainModeMonsterBehaviorGraph");
+
+                        Rect2 graphRect = combatGraph.GetGlobalRect();
+                        if (enemyNode.Hitbox != null && GodotObject.IsInstanceValid(enemyNode.Hitbox) && enemyNode.Hitbox.IsVisibleInTree())
+                        {
+                            Rect2 enemyRect = enemyNode.Hitbox.GetGlobalRect();
+                            ctx.Assert(!graphRect.Intersects(enemyRect),
+                                $"TrainModeMonsterBehaviorGraph {graphRect} overlaps hovered enemy Hitbox {enemyRect}");
+                        }
+
+                        Node? hoverContainer = NGame.Instance?.HoverTipsContainer;
+                        if (hoverContainer != null && GodotObject.IsInstanceValid(hoverContainer))
+                        {
+                            Vector2 vp = NRun.Instance!.GetViewport().GetVisibleRect().Size;
+                            foreach (Node tipSetNode in hoverContainer.GetChildren())
+                            {
+                                if (tipSetNode is not Control tipSet || !GodotObject.IsInstanceValid(tipSet) || !tipSet.IsVisibleInTree())
+                                    continue;
+                                if (tipSet.Size.X > 10f && tipSet.Size.Y > 10f && tipSet.Size.X < vp.X * 0.85f && tipSet.Size.Y < vp.Y * 0.85f)
+                                {
+                                    ctx.Assert(!graphRect.Intersects(tipSet.GetGlobalRect()),
+                                        $"TrainModeMonsterBehaviorGraph {graphRect} overlaps HoverTipSet {tipSet.GetGlobalRect()}");
+                                }
+                                foreach (Node subNode in tipSet.GetChildren())
+                                {
+                                    if (subNode is Control sub && GodotObject.IsInstanceValid(sub) && sub.IsVisibleInTree() &&
+                                        sub.Size.X > 10f && sub.Size.Y > 10f && sub.Size.X < vp.X * 0.85f && sub.Size.Y < vp.Y * 0.85f)
+                                    {
+                                        ctx.Assert(!graphRect.Intersects(sub.GetGlobalRect()),
+                                            $"TrainModeMonsterBehaviorGraph {graphRect} overlaps hovertip container '{sub.Name}' {sub.GetGlobalRect()}");
+                                    }
+                                }
+                            }
+                        }
+                    }
                     ctx.SaveDebugScreenshot(NRun.Instance!, "combat_monster_behavior_graph");
 
                     onTargetingMethod?.Invoke(enemyNode, null);
@@ -1101,6 +1144,9 @@ internal static class TrainModeLiveScenario
                     await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
                     ctx.Assert(combatGraph == null || !combatGraph.Visible,
                         "NCreature.OnUnfocus did not hide TrainModeMonsterBehaviorGraph");
+
+                    // Capture diverse monster graph archetypes (Random Pool, Conditional Branch, 8-move Boss Chain)
+                    await CaptureArchetypeBehaviorGraphsAsync(ctx, state, recorderType.Assembly);
                 }
 
                 await CreatureCmd.Kill(enemiesToKill, force: true);
@@ -1717,6 +1763,95 @@ internal static class TrainModeLiveScenario
         }
         Walk(root);
         return list;
+    }
+
+    private static async Task CaptureArchetypeBehaviorGraphsAsync(
+        LiveVerifyContext ctx,
+        RunState state,
+        Assembly trainModeAsm)
+    {
+        NGlobalUi? globalUi = NRun.Instance?.GlobalUi;
+        if (globalUi == null || !GodotObject.IsInstanceValid(globalUi))
+            return;
+
+        Type? guideResolverType = trainModeAsm.GetType("TrainMode.Guides.GuideResolver");
+        MethodInfo? buildSingleMethod = guideResolverType?.GetMethod("BuildSingleMonsterGuide", AllStatic);
+        Type? hoverHostType = trainModeAsm.GetType("TrainMode.Guides.CombatMonsterHoverHost");
+        MethodInfo? showOnOverlayMethod = hoverHostType?.GetMethod("ShowOnOverlay", AllStatic);
+        MethodInfo? hideOverlayMethod = hoverHostType?.GetMethod("HideOverlayFor", AllStatic);
+        FieldInfo? overlayGraphField = hoverHostType?.GetField("_overlayGraph", AllStatic);
+
+        if (!ctx.Assert(buildSingleMethod != null && showOnOverlayMethod != null && hideOverlayMethod != null && overlayGraphField != null,
+                "CombatMonsterHoverHost or GuideResolver reflection members missing for archetype screenshots"))
+            return;
+
+        var anchor = new Control
+        {
+            Name = "TrainModeArchetypeAnchor",
+            Position = new Vector2(28f, 108f),
+            CustomMinimumSize = new Vector2(1f, 1f),
+            Size = new Vector2(1f, 1f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        globalUi.AddChild(anchor);
+        try
+        {
+            var targets = new (string ClassName, string ShotName, bool RequirePool)[]
+            {
+                ("Mawler", "graph_archetype_random_pool", true),
+                ("FrogKnight", "graph_archetype_conditional", false),
+                ("WaterfallGiant", "graph_archetype_boss_chain", false),
+            };
+
+            List<MonsterModel> allMonsters = ModelDb.AllEncounters
+                .SelectMany(e => e.CanonicalInstance.AllPossibleMonsters)
+                .ToList();
+
+            foreach (var (className, shotName, requirePool) in targets)
+            {
+                MonsterModel? monster = allMonsters.FirstOrDefault(m => string.Equals(m.GetType().Name, className, StringComparison.Ordinal));
+                if (!ctx.Assert(monster != null, $"Archetype monster '{className}' not found in ModelDb.AllEncounters"))
+                    continue;
+
+                object? guideObj = buildSingleMethod!.Invoke(null, new object?[] { monster, state, null, null, null });
+                if (!ctx.Assert(guideObj != null, $"BuildSingleMonsterGuide returned null for {className}"))
+                    continue;
+
+                showOnOverlayMethod!.Invoke(null, new object?[] { globalUi, anchor, guideObj, null, null, null });
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+
+                Control? overlayGraph = overlayGraphField!.GetValue(null) as Control;
+                ctx.Assert(overlayGraph != null && overlayGraph.Visible,
+                    $"Archetype {className}: overlay behavior graph missing or hidden");
+                if (overlayGraph != null && overlayGraph.Visible)
+                {
+                    Control? edgeCanvas = LiveVerifyContext.FindControlByName(overlayGraph, "TrainModeGraphEdgeCanvas");
+                    Control? node0 = LiveVerifyContext.FindControlByName(overlayGraph, "TrainModeGraphNode_0");
+                    ctx.Assert(edgeCanvas != null && edgeCanvas.Visible && edgeCanvas.Size.X > 100f && edgeCanvas.Size.Y > 80f,
+                        $"Archetype {className}: TrainModeGraphEdgeCanvas missing or collapsed ({edgeCanvas?.Size})");
+                    ctx.Assert(node0 != null && node0.Visible,
+                        $"Archetype {className}: TrainModeGraphNode_0 missing or hidden");
+                    if (requirePool)
+                    {
+                        Control? pool0 = LiveVerifyContext.FindControlByName(overlayGraph, "TrainModeGraphPool_0");
+                        ctx.Assert(pool0 != null && pool0.Visible,
+                            $"Archetype {className}: expected TrainModeGraphPool_0 collapsed pool container");
+                    }
+                }
+
+                ctx.SaveDebugScreenshot(NRun.Instance!, shotName);
+                hideOverlayMethod!.Invoke(null, new object[] { anchor });
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+            }
+        }
+        finally
+        {
+            if (GodotObject.IsInstanceValid(anchor))
+            {
+                anchor.GetParent()?.RemoveChild(anchor);
+                anchor.QueueFree();
+            }
+        }
     }
 
     private static List<string> CollectVisibleHeaderAndLabelTexts(Node? root)

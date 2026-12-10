@@ -225,7 +225,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             Text = GetRoomTitle(_room),
             VerticalAlignment = VerticalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
-            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
         TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizePageTitle, TrainModeStyle.Cream, bold: true, titleFont: true);
         headerRow.AddChild(titleLbl);

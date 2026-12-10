@@ -39,6 +39,14 @@ internal enum MoveIntentKind
     Sleep,
 }
 
+internal sealed record MoveIntentIconSpec(
+    IntentType IntentType,
+    string Label,
+    int LiveDamage,
+    int BaseDamage,
+    int Repeats,
+    int StatusCards);
+
 internal sealed record MonsterMoveGuide(
     string StateId,
     string IntentsSummary,
@@ -47,13 +55,18 @@ internal sealed record MonsterMoveGuide(
     string DisplayName = "",
     MoveIntentKind PrimaryIntent = MoveIntentKind.Unknown,
     string NextStateId = "",
-    bool MustPerformOnce = false);
+    bool MustPerformOnce = false,
+    IReadOnlyList<MoveIntentIconSpec>? IntentSpecs = null);
 
 internal sealed record MonsterRandomOption(
     string StateId,
     string DisplayName,
     double Probability,
-    string RuleText);
+    string RuleText,
+    MoveRepeatType RepeatType = MoveRepeatType.CanRepeatForever,
+    int MaxTimes = 0,
+    int Cooldown = 0,
+    float RawWeight = 1f);
 
 internal sealed record MonsterBranchGuide(
     string BranchId,
@@ -79,7 +92,10 @@ internal sealed record MonsterGuide(
     IReadOnlyList<MonsterMoveGuide> Moves,
     IReadOnlyList<string> Branches,
     MonsterModel? CanonicalMonster = null,
-    IReadOnlyList<MonsterBranchGuide>? StructuredBranches = null);
+    IReadOnlyList<MonsterBranchGuide>? StructuredBranches = null,
+    IReadOnlyList<string>? ExecutedMoveLog = null,
+    IReadOnlyList<string>? RawBranchConditions = null,
+    int? AscensionLevel = null);
 
 internal sealed record CombatGuide(
     string EncounterTitle,
@@ -252,17 +268,19 @@ internal static class GuideResolver
         MonsterModel monster,
         IRunState? runState,
         EncounterModel? encounter = null,
-        MonsterMoveStateMachine? liveStateMachine = null)
+        MonsterMoveStateMachine? liveStateMachine = null,
+        Creature? liveCreature = null)
     {
         MonsterModel target = liveStateMachine != null ? monster : monster.CanonicalInstance;
-        return BuildMonsterGuide(target, encounter, runState, liveStateMachine);
+        return BuildMonsterGuide(target, encounter, runState, liveStateMachine, liveCreature);
     }
 
     private static MonsterGuide BuildMonsterGuide(
         MonsterModel monsterModel,
         EncounterModel? canonicalEncounter,
         IRunState? runState,
-        MonsterMoveStateMachine? liveStateMachine = null)
+        MonsterMoveStateMachine? liveStateMachine = null,
+        Creature? liveCreature = null)
     {
         MonsterModel mutable = liveStateMachine != null ? monsterModel : monsterModel.ToMutable();
         MonsterModel canonicalRef = monsterModel.CanonicalInstance;
@@ -284,6 +302,7 @@ internal static class GuideResolver
         var moves = new List<MonsterMoveGuide>();
         var branches = new List<string>();
         var structuredBranches = new List<MonsterBranchGuide>();
+        var executedMoveLog = new List<string>();
         string initialStateId = "";
 
         // All 122 STS2 MonsterModels build their MoveStateMachine cleanly without live Creature dereferencing;
@@ -306,11 +325,20 @@ internal static class GuideResolver
             if (InitialStateField.GetValue(sm) is MonsterState initState)
                 initialStateId = initState.Id;
 
+            if (liveStateMachine != null && sm.StateLog != null)
+            {
+                foreach (MonsterState logState in sm.StateLog)
+                {
+                    if (logState.IsMove && !string.IsNullOrEmpty(logState.Id))
+                        executedMoveLog.Add(logState.Id);
+                }
+            }
+
             foreach (KeyValuePair<string, MonsterState> kv in sm.States)
             {
                 if (kv.Value is MoveState ms)
                 {
-                    string intentsText = FormatIntents(ms.Intents);
+                    (string intentsText, List<MoveIntentIconSpec> specs) = FormatIntentsAndSpecs(ms.Intents, liveCreature);
                     MoveIntentKind primaryKind = ClassifyIntent(ms.Intents);
                     string? details = null;
                     staticGuide?.MoveDetails.TryGetValue(ms.StateId, out details);
@@ -326,7 +354,8 @@ internal static class GuideResolver
                         DisplayName: MonsterPatternLogic.HumanizeStateName(ms.StateId),
                         PrimaryIntent: primaryKind,
                         NextStateId: rawNext,
-                        MustPerformOnce: ms.MustPerformOnceBeforeTransitioning));
+                        MustPerformOnce: ms.MustPerformOnceBeforeTransitioning,
+                        IntentSpecs: specs));
                 }
                 else if (kv.Value is RandomBranchState rbs)
                 {
@@ -355,7 +384,11 @@ internal static class GuideResolver
                             sw.stateId,
                             MonsterPatternLogic.HumanizeStateName(sw.stateId),
                             prob,
-                            $"{repeatRule}{cd}"));
+                            $"{repeatRule}{cd}",
+                            sw.repeatType,
+                            sw.maxTimes,
+                            sw.cooldown,
+                            w));
                     }
                     branches.Add($"Random [{rbs.Id}]: " + string.Join(" | ", opts));
                     structuredBranches.Add(new MonsterBranchGuide(rbs.Id, IsRandom: true, structOpts, Array.Empty<string>(), ""));
@@ -397,43 +430,99 @@ internal static class GuideResolver
         return new MonsterGuide(
             className, name, minHp, maxHp, initialStateId, startingPowers, moves, branches,
             CanonicalMonster: canonicalRef,
-            StructuredBranches: structuredBranches);
+            StructuredBranches: structuredBranches,
+            ExecutedMoveLog: executedMoveLog,
+            RawBranchConditions: staticGuide?.BranchConditions,
+            AscensionLevel: runState?.AscensionLevel);
     }
 
-    private static string FormatIntents(IReadOnlyList<AbstractIntent> intents)
+    private static (string Summary, List<MoveIntentIconSpec> Specs) FormatIntentsAndSpecs(
+        IReadOnlyList<AbstractIntent> intents,
+        Creature? liveOwner)
     {
         if (intents.Count == 0)
-            return "None";
+            return ("None", new List<MoveIntentIconSpec>());
+
         var parts = new List<string>(intents.Count);
+        var specs = new List<MoveIntentIconSpec>(intents.Count);
+        IReadOnlyList<Creature> liveTargets = liveOwner?.CombatState != null
+            ? liveOwner.CombatState.Players.Select(p => p.Creature).ToList()
+            : Array.Empty<Creature>();
+
         foreach (AbstractIntent intent in intents)
         {
             switch (intent)
             {
                 case MultiAttackIntent multi:
                 {
-                    int dmg = SafeEval(() => (int)(multi.DamageCalc?.Invoke() ?? 0m), -1);
+                    int baseDmg = SafeEval(() => (int)(multi.DamageCalc?.Invoke() ?? 0m), -1);
+                    bool hasLive = liveOwner?.CombatState != null && liveTargets.Count > 0;
+                    int liveDmg = hasLive
+                        ? SafeEval(() => multi.GetSingleDamage(liveTargets, liveOwner!), baseDmg)
+                        : baseDmg;
                     int rep = SafeEval(() => multi.Repeats, -1);
-                    if (dmg >= 0 && rep > 0)
-                        parts.Add($"Attack {dmg}x{rep} ({dmg * rep})");
+                    if (!hasLive && liveDmg <= 0)
+                    {
+                        string dynLbl = rep > 0 ? $"?×{rep}" : "Scaling";
+                        parts.Add(rep > 0 ? $"Attack ?×{rep} (scaling)" : "Multi-Attack (scaling)");
+                        specs.Add(new MoveIntentIconSpec(multi.IntentType, dynLbl, -1, -1, Math.Max(1, rep), 0));
+                    }
                     else
-                        parts.Add("Multi-Attack");
+                    {
+                        string label = (liveDmg >= 0 && rep > 0) ? $"{liveDmg}×{rep} ({liveDmg * rep})" : "Multi";
+                        parts.Add((liveDmg >= 0 && rep > 0) ? $"Attack {liveDmg}×{rep} ({liveDmg * rep})" : "Multi-Attack");
+                        specs.Add(new MoveIntentIconSpec(multi.IntentType, label, liveDmg, baseDmg, Math.Max(1, rep), 0));
+                    }
                     break;
                 }
                 case SingleAttackIntent single:
                 {
-                    int dmg = SafeEval(() => (int)(single.DamageCalc?.Invoke() ?? 0m), -1);
-                    parts.Add(dmg >= 0 ? $"Attack {dmg}" : "Attack");
+                    int baseDmg = SafeEval(() => (int)(single.DamageCalc?.Invoke() ?? 0m), -1);
+                    bool hasLive = liveOwner?.CombatState != null && liveTargets.Count > 0;
+                    int liveDmg = hasLive
+                        ? SafeEval(() => single.GetSingleDamage(liveTargets, liveOwner!), baseDmg)
+                        : baseDmg;
+                    if (!hasLive && liveDmg <= 0)
+                    {
+                        bool isDeathBlow = single.IntentType == IntentType.DeathBlow;
+                        string dynLbl = isDeathBlow ? "Death Blow (scaling)" : "Attack (scaling)";
+                        parts.Add(dynLbl);
+                        specs.Add(new MoveIntentIconSpec(single.IntentType, dynLbl, -1, -1, 1, 0));
+                    }
+                    else
+                    {
+                        string label = liveDmg >= 0 ? $"{liveDmg}" : "Attack";
+                        parts.Add(liveDmg >= 0 ? $"Attack {liveDmg}" : "Attack");
+                        specs.Add(new MoveIntentIconSpec(single.IntentType, label, liveDmg, baseDmg, 1, 0));
+                    }
                     break;
                 }
                 case StatusIntent status:
-                    parts.Add($"{status.CardCount} Status");
+                {
+                    int count = SafeEval(() => status.CardCount, 1);
+                    string label = $"{count} Status";
+                    parts.Add(label);
+                    specs.Add(new MoveIntentIconSpec(status.IntentType, label, -1, -1, 0, count));
                     break;
+                }
                 default:
-                    parts.Add(intent.IntentType.ToString());
+                {
+                    string lbl = intent.IntentType switch
+                    {
+                        IntentType.Defend => "Block",
+                        IntentType.DebuffStrong => "Strong Debuff",
+                        IntentType.CardDebuff => "Card Debuff",
+                        IntentType.DeathBlow => "Death Blow",
+                        IntentType.StatusCard => "Status",
+                        _ => intent.IntentType.ToString(),
+                    };
+                    parts.Add(lbl);
+                    specs.Add(new MoveIntentIconSpec(intent.IntentType, lbl, -1, -1, 0, 0));
                     break;
+                }
             }
         }
-        return string.Join(" + ", parts);
+        return (string.Join(" + ", parts), specs);
     }
 
     private static MoveIntentKind ClassifyIntent(IReadOnlyList<AbstractIntent> intents)

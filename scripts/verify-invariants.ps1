@@ -654,6 +654,34 @@ if ($refightCtrlText -notmatch 'IsAbandoned' -or $refightCtrlText -notmatch 'All
     $fail = 1
     $refightOk = $false
 }
+
+foreach ($modDir in @("flatmap", "deckview", "playfast", "trainmode")) {
+    $modPath = Join-Path $root $modDir
+    if (-not (Test-Path $modPath)) { continue }
+    $csFiles = Get-ChildItem -Path $modPath -Filter "*.cs" -Recurse |
+        Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }
+    foreach ($f in $csFiles) {
+        $srcText = [IO.File]::ReadAllText($f.FullName)
+        if ($srcText -match 'override\s+(?:public|protected)\s+void\s+_Draw\s*\(') {
+            Write-Host "FAIL  $($f.FullName) declares override void _Draw() — Godot 4 skips non-source-generated _Draw in mod DLLs; connect CanvasItem.SignalName.Draw instead"
+            $fail = 1
+            $refightOk = $false
+        }
+    }
+}
+
+$graphUiText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Guides/NMonsterBehaviorGraph.cs"))
+if ($graphUiText -notmatch 'CanvasItem\.SignalName\.Draw') {
+    Write-Host "FAIL  NMonsterBehaviorGraph.cs must wire EdgeCanvas with CanvasItem.SignalName.Draw"
+    $fail = 1
+    $refightOk = $false
+}
+if ($graphUiText -match 'CallDeferred\s*\(\s*MethodName\.RepositionAfterLayout\s*\)') {
+    Write-Host "FAIL  NMonsterBehaviorGraph.cs must use Callable.From(RepositionAfterLayout).CallDeferred() rather than source-generated MethodName"
+    $fail = 1
+    $refightOk = $false
+}
+
 if ($refightOk) {
     Write-Host "PASS  Combat hover graph, condensed layouts, and Refight invalid-run invariants verified"
 }
