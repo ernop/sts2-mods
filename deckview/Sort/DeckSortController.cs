@@ -38,6 +38,7 @@ internal static class DeckSortController
     private static readonly FieldInfo CostSorterField = Reflect.Field(typeof(NDeckViewScreen), "_costSorter");
     private static readonly FieldInfo AlphabetSorterField = Reflect.Field(typeof(NDeckViewScreen), "_alphabetSorter");
     private static readonly MethodInfo DisplayCardsMethod = Reflect.Method(typeof(NDeckViewScreen), "DisplayCards", Type.EmptyTypes);
+    private static readonly MethodInfo UpdateSorterToGridNavigationMethod = Reflect.Method(typeof(NDeckViewScreen), "UpdateSorterToGridNavigation", Type.EmptyTypes);
 
     private static readonly FieldInfo SortBtnIsDescendingField = Reflect.Field(typeof(NCardViewSortButton), "_isDescending");
     private static readonly FieldInfo SortBtnLabelField = Reflect.Field(typeof(NCardViewSortButton), "_label");
@@ -184,6 +185,7 @@ internal static class DeckSortController
             foreach (NGridCardHolder holder in topRow)
                 holder.FocusNeighborTop = targetPath;
         }
+        UpdateSorterToGridNavigationMethod.Invoke(screen, null);
 
         if (LiveScreens.TryGetValue(screen, out TrackedDeckScreen? tracked))
             SyncButtonVisuals(tracked, state);

@@ -188,6 +188,7 @@ internal static class HookCatalog
 
         Method(typeof(NDeckViewScreen), "_Ready", missing);
         Method(typeof(NDeckViewScreen), "DisplayCards", missing, Type.EmptyTypes);
+        Method(typeof(NDeckViewScreen), "UpdateSorterToGridNavigation", missing, Type.EmptyTypes);
         Method(typeof(NDeckViewScreen), "OnObtainedSort", missing);
         Method(typeof(NDeckViewScreen), "OnCardTypeSort", missing);
         Method(typeof(NDeckViewScreen), "OnCostSort", missing);

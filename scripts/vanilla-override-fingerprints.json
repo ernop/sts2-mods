@@ -1,0 +1,23 @@
+{
+  "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|DoCardHoverEffects": "0505f2e2f108e77daf217eb85499632e0b4bcef9fd2e0680feb93519e4c21054",
+  "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|OnUnfocus": "b5cd361399db6a164ec5d73f08fca7f03eef0b7c5a86344d88ea1e186b6318c3",
+  "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder|OnFocus": "c939243a2e054f3ddaff90422c6f2a639f4f00f45147efbf11322864e26ea68e",
+  "MegaCrit.Sts2.Core.Nodes.Cards.NCardHighlight|AnimShow": "96cfb7f8af8c7b529330c42a03aaf894700d66b5700ce47358237e90407497c9",
+  "MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|OpenTimelineFromGameOverScreen": "28c63ed129b61eeba02d36a925e641c42ca18646c3765fe5bbec77d7fab01fef",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NAncientMapPoint|_Process": "badf30e2d125c24c665ef0519a8677545a161389906524ea6b30ebdbb7b78ba7",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NAncientMapPoint|RefreshColorInstantly": "c14ca947204195a3332a76e52af41b0a6be5f0608a46425b4582b2a5303ef44b",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|HideMapPoint": "f21bedc984ef40d475a3e5de31222af3417d619dd205db248b916ae22c8d7435",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|_Input": "e0663585127cb3193a5b4de9320661ffe3538eaf86af735393cdf10c859b3b26",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetNetPositionFromScreenPosition": "99b922ccfe63cb8f9a4cff9bc7ef5b14c9d166b3a14337e160cc32e6f6940762",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetScreenPositionFromNetPosition": "89161a47c8279e6e3a73aed9e1c5d85bb4cb0c79a31d4393370eeb106ba662de",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|PlayStartOfActAnimation": "d265040f0970637b12b1aa5fd7a3379f9d2c4c93fdb2110ce1e1379c723ffd11",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|UpdateScrollPosition": "ed34c514ef44dabf71235d136b8f31d10413ddce74f28a191821f8daa83a5534",
+  "MegaCrit.Sts2.Core.Nodes.Screens.Map.NNormalMapPoint|RefreshColorInstantly": "19fc7aa3e41fc97fbcc1e329a37f319dcef19faef9c53d424a094cc6a0d4ca9a",
+  "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|DisplayCards": "992e5cf5cf2ebc060d10d07f8d539f0971642da5fe903f27a0af8e8eb54e5060",
+  "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnAlphabetSort": "1be8ddfa60210d5dcc48c9176ec1c0811afcdfaf0e8e5211872402701fa93db1",
+  "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCardTypeSort": "490262ca51ec6e218fa3a13e0e9f83dec20f9db7b983882d510f9f054b0eb293",
+  "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCostSort": "6ef1374378dff4230f6ac425dbe261bd006c7973813389ea1bfa8affef2a60e7",
+  "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnObtainedSort": "cf4c88af968f8116174eb252ace2875b2b6439180ea19ab6620b33766bbc9cde",
+  "MegaCrit.Sts2.Core.Runs.RunManager|EnterRoomInternal": "745da488acb4f58251c07d1be748e2fc5a546ca93963bf4ae9878b6091b863f0",
+  "MegaCrit.Sts2.Core.Runs.RunManager|OnEnded": "3c120cc043c0ccea2bb16d54302664b81b0a9d28b9d5b8e1b22bf4f54bb6a086"
+}

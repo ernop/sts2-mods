@@ -587,6 +587,16 @@ public static class LiveVerifyMod
             if (FirstVisibleHolder() == null)
                 Fail(failures, "DeckView grid empty after clicking sort buttons");
 
+            Control? expectedBottomTarget = grid.FocusedControlFromTopBar;
+            foreach (string sf in sorterFields)
+            {
+                var btn = AccessTools.Field(typeof(NDeckViewScreen), sf)!.GetValue(deckScreen) as NCardViewSortButton;
+                if (btn == null) continue;
+                NodePath expectedBottom = expectedBottomTarget != null ? expectedBottomTarget.GetPath() : btn.GetPath();
+                if (btn.FocusNeighborBottom != expectedBottom)
+                    Fail(failures, $"Sort button {sf} FocusNeighborBottom='{btn.FocusNeighborBottom}' != expected '{expectedBottom}' (UpdateSorterToGridNavigation missing)");
+            }
+
             // Optional pointer hover check when OS allows mouse warping
             Viewport? vp = grid.GetViewport();
             NGridCardHolder? hoverCandidate = FirstVisibleHolder();

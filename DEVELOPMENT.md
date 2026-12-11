@@ -96,9 +96,12 @@ pwsh ./scripts/package.ps1
 
 - Fast static + `sts2.dll` IL invariant verification (`scripts/verify-hooks.sh` ->
   `scripts/verify-invariants.ps1` via `pwsh` + `ICSharpCode.Decompiler` or `ilspycmd`):
-  verifies all 300+ string hooks, 100% `HookCatalog` sync across all 4 mods, all `Transform2D.Inverse()` callers
+  verifies all 300+ string hooks, 100% `HookCatalog` sync across all 4 main mods, all `Transform2D.Inverse()` callers
   in `Screens.Map` / `Cards`, `NGridCardHolder` non-override invariants, exact PlayFast
-  `WaitRules` IL call counts, and Training Mode RNG/queue & `GeneratedGuideData.cs` invariants in ~4s.
+  `WaitRules` IL call counts, Training Mode RNG/queue & `GeneratedGuideData.cs` invariants,
+  compiled DLL Harmony binding + `CompiledReferences` reflection audits across all 5 mods (Section 12),
+  `scripts/vanilla-override-fingerprints.json` drift detection for `Prefix => false` overrides (Section 13),
+  and `bellbound/tools/verify_bellbound.ps1` (Section 14).
 - Post-release live in-game verification (`python3 scripts/verify-live.py`, using dev-only
   `tests/liveverify/` and reusable `LiveVerifyContext`): launches STS2 cleanly (preserving `.cfg`
   and `current_run.save`), exercises live drawing accuracy (`< 2px`), Flat/Classic toggling,

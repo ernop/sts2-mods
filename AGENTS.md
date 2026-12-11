@@ -6,6 +6,7 @@ Four independent, non-gameplay-altering Slay the Spire 2 mods (Godot 4, C#, Harm
 - **DeckView**, id `deckview`, source `deckview/`. Public Steam Workshop item (`3776619975`).
 - **Play Fast**, id `playfast`, source `playfast/`. Public Steam Workshop item (`3848440255`).
 - **Training Mode**, id `trainmode`, source `trainmode/`. Zero-real-seed-leak room staging, detached alt-seed sandbox & What-If simulator, and map hover ex-seed predictor (local / unreleased on Workshop).
+- **The Bellbound**, id `bellbound`, source `bellbound/`. Local-only experimental playable character mod (`affects_gameplay: true`) — **never package into `dist/` or upload to GitHub Releases or Steam Workshop**.
 
 Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 
@@ -19,18 +20,22 @@ Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
 
 ## Test & verify
 
-### Fast pre-release gates (~4s, required before packaging/pushing)
+### Fast pre-release gates (~6s, required before packaging/pushing)
 
 ```bash
+pwsh ./scripts/build.ps1                                                # builds all 5 mod DLLs
 dotnet run --project layout/layouttest.csproj --configuration Release   # last line: ALL GATES PASSED
 python3 scripts/check-metadata.py                                       # metadata OK: ...
 scripts/verify-hooks.sh                                                 # ALL HOOKS & INVARIANTS PASSED
 ```
 
 `scripts/verify-hooks.sh` runs `scripts/verify-invariants.ps1`, which verifies every hook in `sts2.dll`,
-100% `HookCatalog` sync across all 4 mods, every `Transform2D.Inverse()` caller in `Screens.Map` / `Cards`,
-`NGridCardHolder` inheritance invariants, every PlayFast `WaitRule` IL wait count, and Training Mode's
-`RunRngType`/`PlayerRngType`/`RoomSet`/`RelicGrabBag` & `GeneratedGuideData.cs` coverage invariants.
+100% `HookCatalog` sync across all 4 main mods, every `Transform2D.Inverse()` caller in `Screens.Map` / `Cards`,
+`NGridCardHolder` inheritance invariants, every PlayFast `WaitRule` IL wait count, Training Mode's
+`RunRngType`/`PlayerRngType`/`RoomSet`/`RelicGrabBag` & `GeneratedGuideData.cs` coverage invariants,
+compiled DLL `HookCatalog`/`CompiledReferences`/Harmony binding audits across all 5 mods (Section 12),
+vanilla method-body fingerprints for `Prefix => false` overrides in `scripts/vanilla-override-fingerprints.json` (Section 13),
+and `bellbound/tools/verify_bellbound.ps1` (Section 14).
 
 **Invariant rule when mutating vanilla state:** Whenever mutating a vanilla Godot/STS2 node's transform
 (`Scale`, `Position`, `PivotOffset`), visibility, pooling reset, or async wait count — or adding a UI
@@ -71,11 +76,18 @@ app 2868840), and deleting the `mods\` copies made the game load 0.6.3 and 0.3.3
 
 ## After a game update
 
+Run `python3 scripts/bump-version.py --game-version <X.Y.Z> --bump all` to bump versions and update
+manifests/docs consistently (and update `changeNote` in `workshop/*-workshop/workshop.json`).
 Rebuild and reinstall even when no mod code changed. The compiled DLLs call the game's public
 methods by exact signature, so an update that changes one breaks an old build: the startup
 preflight then turns that mod off with a `DISABLED` log line. (Before that check existed, STS2
 v0.113.0 changed `NHotkeyManager`'s hotkey methods and the v0.110.1 One-Page Map build left the
-map stuck open, 2026-11-12.) Then follow `PUBLISHING.md`, "Updating later".
+map stuck open, 2026-11-12.) If Section 13 of `scripts/verify-invariants.ps1` flags changed vanilla
+method bodies behind a `Prefix => false` override, decompile and audit those overrides before
+refreshing `scripts/vanilla-override-fingerprints.json` with
+`pwsh ./scripts/verify-invariants.ps1 -UpdateFingerprints`. After uploading to Workshop, verify
+Mega Crit's automated review result with `./tools/mod-uploader/ModUploader status -w workshop/<id>-workshop`,
+and follow `PUBLISHING.md`, "Updating later".
 
 ## Ship first + mandatory post-release live verification (updated 2026-12-05)
 

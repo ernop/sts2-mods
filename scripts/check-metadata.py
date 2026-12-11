@@ -88,6 +88,21 @@ for relative in ("README.md", "DEVELOPMENT.md", "PUBLISHING.md", "docs/requireme
             fail(f"{relative} contains stale text '{stale}'")
 
 game_version = manifests["flatmap"]["min_game_version"]
+
+# Local-only experimental mod check: target game version must match, and it must never enter
+# workshop/ or dist/.
+bb_manifest = json.loads((ROOT / "bellbound/bellbound.json").read_text(encoding="utf-8"))
+if bb_manifest.get("id") != "bellbound":
+    fail("bellbound/bellbound.json id is not 'bellbound'")
+bb_source = (ROOT / "bellbound/BellboundMod.cs").read_text(encoding="utf-8")
+bb_match = re.search(r'TestedGameVersion\s*=\s*"v([^"]+)"', bb_source)
+if not bb_match:
+    fail("could not find TestedGameVersion in bellbound/BellboundMod.cs")
+if bb_match.group(1) != bb_manifest["min_game_version"]:
+    fail("Bellbound: TestedGameVersion and min_game_version differ")
+if bb_manifest["min_game_version"] != game_version:
+    fail(f"Bellbound min_game_version {bb_manifest['min_game_version']} != {game_version}")
+
 for relative in ("README.md", "DEVELOPMENT.md", "PUBLISHING.md"):
     text = (ROOT / relative).read_text(encoding="utf-8")
     if f"v{game_version}" not in text:
@@ -112,11 +127,12 @@ if "DumpMinimapGraph = true" in map_source:
 
 for forbidden_dir in (ROOT / "workshop", ROOT / "dist"):
     if forbidden_dir.is_dir():
-        for match in forbidden_dir.rglob("*liveverify*"):
-            fail(f"dev test harness artifact '{match}' must never be packaged/uploaded")
+        for pattern in ("*liveverify*", "*bellbound*"):
+            for match in forbidden_dir.rglob(pattern):
+                fail(f"local-only artifact '{match}' must never be packaged/uploaded")
 
 print(
     "metadata OK: "
     + " / ".join(f"{m['name']} {manifests[m['id']]['version']}" for m in MODS)
-    + f" / STS2 {game_version}"
+    + f" / Bellbound {bb_manifest['version']} (local-only) / STS2 {game_version}"
 )

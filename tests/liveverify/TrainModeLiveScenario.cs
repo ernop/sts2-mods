@@ -17,6 +17,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
@@ -98,6 +99,20 @@ internal static class TrainModeLiveScenario
         {
             // Exhaustive in-run guide sweep (every Event, Ancient incl. Tezcatara, & Encounter while IsInProgress == true)
             VerifyGuideResolverExhaustive(ctx, state, trainModeAsm);
+
+            // 1b. Event room What-If host (exercises EventSynchronizer.Events on active Floor 1 Neow NEventRoom)
+            NEventRoom? eventRoom = NRun.Instance?.EventRoom;
+            if (ctx.Assert(eventRoom != null && GodotObject.IsInstanceValid(eventRoom), "NRun.Instance.EventRoom missing on Floor 1 Neow room"))
+            {
+                Type whatIfHostType = trainModeAsm.GetType("TrainMode.WhatIf.WhatIfHost")
+                    ?? throw new MissingMemberException("TrainMode.WhatIf.WhatIfHost");
+                MethodInfo buildForEvent = whatIfHostType.GetMethod("BuildForEventRoom", AllStatic)
+                    ?? throw new MissingMemberException("WhatIfHost.BuildForEventRoom");
+                object? eventSession = buildForEvent.Invoke(null, new object?[] { eventRoom });
+                string? evTitle = eventSession?.GetType().GetProperty("ScreenTitle", AllInst)?.GetValue(eventSession) as string;
+                ctx.Assert(eventSession != null && !string.IsNullOrEmpty(evTitle) && evTitle.StartsWith("Event:", StringComparison.Ordinal),
+                    $"WhatIfHost.BuildForEventRoom returned invalid session title '{evTitle ?? "null"}'");
+            }
 
             // 2. Map Hover Predictor UI + Distribution check
             await VerifyMapPredictorUiAsync(ctx, rm, state, mapScreen, trainModeAsm, baselineJson);
@@ -378,6 +393,43 @@ internal static class TrainModeLiveScenario
                         expectedPrefix: "Sim vs",
                         forbiddenSeed: whatIfAltSeed,
                         contextLabel: "What-If sandbox");
+
+                    // Exercise PlayFast DoTurnEndCards WaitRule + turn-end card stagger with two Burn cards in hand
+                    bool turnReady = await ctx.WaitUntilAsync(
+                        () => NCombatRoom.Instance?.Ui?.EndTurnButton?.IsEnabled == true,
+                        8000,
+                        "Sandbox combat player turn ready before DoTurnEndCards Burn check");
+                    if (turnReady && sbMe?.Creature.CombatState != null)
+                    {
+                        CardModel burn1 = sbMe.Creature.CombatState.CreateCard(ModelDb.Card<Burn>(), sbMe);
+                        CardModel burn2 = sbMe.Creature.CombatState.CreateCard(ModelDb.Card<Burn>(), sbMe);
+                        await CardPileCmd.AddGeneratedCardToCombat(burn1, PileType.Hand, sbMe);
+                        await CardPileCmd.AddGeneratedCardToCombat(burn2, PileType.Hand, sbMe);
+                        PlayerCmd.EndTurn(sbMe, canBackOut: false);
+
+                        bool reachedRound2 = await ctx.WaitUntilAsync(
+                            () => CombatManager.Instance.IsInProgress
+                                && !CombatManager.Instance.IsEnemyTurnStarted
+                                && (sbMe.Creature.CombatState?.RoundNumber ?? 0) >= 2
+                                && NCombatRoom.Instance?.Ui?.EndTurnButton?.IsEnabled == true,
+                            8000,
+                            "DoTurnEndCards Burn end-turn to advance to Round 2");
+                        if (reachedRound2)
+                        {
+                            IReadOnlyList<CardModel> round2Hand = PileType.Hand.GetPile(sbMe).Cards;
+                            ctx.Assert(!round2Hand.Contains(burn1) && !round2Hand.Contains(burn2),
+                                "Burn cards stayed in hand after DoTurnEndCards end-turn");
+                        }
+
+                        Assembly? playFastAsm = AppDomain.CurrentDomain
+                            .GetAssemblies()
+                            .FirstOrDefault(a => string.Equals(a.GetName().Name, "playfast", StringComparison.OrdinalIgnoreCase));
+                        if (playFastAsm != null)
+                        {
+                            bool pfEnabled = (bool)(playFastAsm.GetType("PlayFast.ModRuntime")?.GetProperty("Enabled", AllStatic)?.GetValue(null) ?? false);
+                            ctx.Assert(pfEnabled, "PlayFast.ModRuntime.Enabled became false after DoTurnEndCards");
+                        }
+                    }
 
                     Button? endBtn = LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton");
                     ctx.ClickButton(endBtn, "TrainModeEndSandboxButton");

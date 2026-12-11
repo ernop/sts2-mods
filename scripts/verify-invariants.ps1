@@ -3,7 +3,8 @@
 # ICSharpCode.Decompiler.dll are present.
 [CmdletBinding()]
 param(
-    [string]$DllPath
+    [string]$DllPath,
+    [switch]$UpdateFingerprints
 )
 
 $ErrorActionPreference = "Stop"
@@ -684,6 +685,316 @@ if ($graphUiText -match 'CallDeferred\s*\(\s*MethodName\.RepositionAfterLayout\s
 
 if ($refightOk) {
     Write-Host "PASS  Combat hover graph, condensed layouts, and Refight invalid-run invariants verified"
+}
+
+# --- 12. Compiled DLL reflection audit across all 5 mods (HookCatalog, CompiledReferences, Harmony bindings) ---
+Write-Host "=== 12. Compiled DLL reflection audit across all 5 mods ==="
+$modSpecs = @(
+    @{ Id = "flatmap";   Dll = Join-Segments $root @("flatmap", "bin", "flatmap.dll");     Ns = "FlatMap" }
+    @{ Id = "deckview";  Dll = Join-Segments $root @("deckview", "bin", "deckview.dll");   Ns = "DeckView" }
+    @{ Id = "playfast";  Dll = Join-Segments $root @("playfast", "bin", "playfast.dll");   Ns = "PlayFast" }
+    @{ Id = "trainmode"; Dll = Join-Segments $root @("trainmode", "bin", "trainmode.dll"); Ns = "TrainMode" }
+    @{ Id = "bellbound"; Dll = Join-Segments $root @("bellbound", "bin", "bellbound.dll"); Ns = "Bellbound.Runtime" }
+)
+
+$missingBins = @($modSpecs | Where-Object { -not (Test-Path $_.Dll) })
+if ($missingBins.Count -gt 0) {
+    foreach ($mb in $missingBins) {
+        Write-Host "FAIL  Missing compiled DLL '$($mb.Dll)' — run 'pwsh ./scripts/build.ps1' first"
+    }
+    $fail = 1
+} else {
+    $sts2Dir = Split-Path -Parent $DllPath
+    $auditScript = Join-Path ([IO.Path]::GetTempPath()) ("sts2_audit_" + [Guid]::NewGuid().ToString("N") + ".ps1")
+    $auditCode = @'
+param([string]$Sts2Dir, [string]$RepoRoot)
+$ErrorActionPreference = "Stop"
+
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.Loader;
+public static class Sts2AuditResolver {
+    public static void Install(string dir) {
+        AssemblyLoadContext.Default.Resolving += (alc, name) => {
+            string p = Path.Combine(dir, name.Name + ".dll");
+            return File.Exists(p) ? alc.LoadFromAssemblyPath(p) : null;
+        };
+    }
+}
+"@
+[Sts2AuditResolver]::Install($Sts2Dir)
+
+$null = [System.Reflection.Assembly]::LoadFrom((Join-Path $Sts2Dir "0Harmony.dll"))
+$null = [System.Reflection.Assembly]::LoadFrom((Join-Path $Sts2Dir "sts2.dll"))
+$null = [System.Reflection.Assembly]::LoadFrom((Join-Path $Sts2Dir "GodotSharp.dll"))
+
+$mods = @(
+    @{ Id="flatmap";   Dll=(Join-Path $RepoRoot "flatmap/bin/flatmap.dll");     Ns="FlatMap" }
+    @{ Id="deckview";  Dll=(Join-Path $RepoRoot "deckview/bin/deckview.dll");   Ns="DeckView" }
+    @{ Id="playfast";  Dll=(Join-Path $RepoRoot "playfast/bin/playfast.dll");   Ns="PlayFast" }
+    @{ Id="trainmode"; Dll=(Join-Path $RepoRoot "trainmode/bin/trainmode.dll"); Ns="TrainMode" }
+    @{ Id="bellbound"; Dll=(Join-Path $RepoRoot "bellbound/bin/bellbound.dll"); Ns="Bellbound.Runtime" }
+)
+
+$bfAll = [System.Reflection.BindingFlags]"Public,NonPublic,Instance,Static,DeclaredOnly"
+$bfStatic = [System.Reflection.BindingFlags]"Public,NonPublic,Static"
+$bfLookup = [System.Reflection.BindingFlags]"Public,NonPublic,Instance,Static,FlattenHierarchy"
+
+$issues = 0
+$totalPatches = 0
+
+foreach ($m in $mods) {
+    $asm = [System.Reflection.Assembly]::LoadFrom($m.Dll)
+
+    $hc = $asm.GetType("$($m.Ns).HookCatalog")
+    if ($null -eq $hc) {
+        Write-Host "FAIL  [$($m.Id)] Missing $($m.Ns).HookCatalog"
+        $issues++
+    } else {
+        $missing = $hc.GetMethod("FindMissing", $bfStatic).Invoke($null, @())
+        foreach ($x in $missing) {
+            Write-Host "FAIL  [$($m.Id)] HookCatalog.FindMissing: $x"
+            $issues++
+        }
+    }
+
+    $cr = $asm.GetType("$($m.Ns).CompiledReferences")
+    if ($null -eq $cr) {
+        Write-Host "FAIL  [$($m.Id)] Missing $($m.Ns).CompiledReferences"
+        $issues++
+    } else {
+        $unres = $cr.GetMethod("FindUnresolved", $bfStatic).Invoke($null, @($asm))
+        foreach ($x in $unres) {
+            Write-Host "FAIL  [$($m.Id)] CompiledReferences.FindUnresolved: $x"
+            $issues++
+        }
+    }
+
+    foreach ($t in $asm.GetTypes()) {
+        $attrs = @($t.GetCustomAttributes($false) | Where-Object { $_.GetType().Name -eq "HarmonyPatch" })
+        if ($attrs.Count -eq 0) { continue }
+        $totalPatches++
+
+        $hm = [HarmonyLib.HarmonyMethodExtensions]::GetFromType($t)
+        $merged = [HarmonyLib.HarmonyMethod]::Merge($hm)
+        $targets = @()
+        if ($null -ne $merged.declaringType -and $merged.methodName) {
+            if ($merged.methodType -eq [HarmonyLib.MethodType]::Getter) {
+                $targets = @([HarmonyLib.AccessTools]::PropertyGetter($merged.declaringType, $merged.methodName))
+            } elseif ($merged.methodType -eq [HarmonyLib.MethodType]::Setter) {
+                $targets = @([HarmonyLib.AccessTools]::PropertySetter($merged.declaringType, $merged.methodName))
+            } elseif ($merged.methodType -eq [HarmonyLib.MethodType]::Constructor) {
+                $targets = @([HarmonyLib.AccessTools]::Constructor($merged.declaringType, $merged.argumentTypes))
+            } elseif ($null -ne $merged.argumentTypes) {
+                $targets = @([HarmonyLib.AccessTools]::Method($merged.declaringType, $merged.methodName, $merged.argumentTypes))
+            } else {
+                $overloads = @($merged.declaringType.GetMethods($bfLookup) | Where-Object { $_.Name -eq $merged.methodName -and $_.DeclaringType -eq $merged.declaringType })
+                if ($overloads.Count -gt 1) {
+                    Write-Host "FAIL  [$($m.Id)] Ambiguous overload ($($overloads.Count)): $($t.Name) -> $($merged.declaringType.Name).$($merged.methodName) (specify Type[] arg types)"
+                    $issues++
+                }
+                $targets = @([HarmonyLib.AccessTools]::Method($merged.declaringType, $merged.methodName))
+            }
+        } elseif ($null -ne $t.GetMethod("TargetMethod", $bfAll)) {
+            $targets = @($t.GetMethod("TargetMethod", $bfAll).Invoke($null, @()))
+        } elseif ($null -ne $t.GetMethod("TargetMethods", $bfAll)) {
+            $targets = @($t.GetMethod("TargetMethods", $bfAll).Invoke($null, @()))
+        }
+
+        if ($targets.Count -eq 0 -or $null -eq $targets[0]) {
+            Write-Host "FAIL  [$($m.Id)] Harmony target unresolved: $($t.Name)"
+            $issues++
+            continue
+        }
+
+        foreach ($orig in $targets) {
+            $origParams = @($orig.GetParameters())
+            $origParamMap = @{}
+            foreach ($op in $origParams) { $origParamMap[$op.Name] = $op }
+            $origRet = if ($orig -is [System.Reflection.MethodInfo]) { $orig.ReturnType } else { [void] }
+
+            foreach ($pmName in @("Prefix", "Postfix", "Finalizer")) {
+                $pm = $t.GetMethod($pmName, $bfAll)
+                if ($null -eq $pm) { continue }
+                foreach ($p in $pm.GetParameters()) {
+                    $pn = $p.Name
+                    $pt = if ($p.ParameterType.IsByRef) { $p.ParameterType.GetElementType() } else { $p.ParameterType }
+                    if ($pn -eq "__instance") {
+                        if ($orig.IsStatic -or -not $pt.IsAssignableFrom($orig.DeclaringType)) {
+                            Write-Host "FAIL  [$($m.Id)] __instance mismatch in $($t.Name).$($pmName): $($pt.Name) vs $($orig.DeclaringType.Name)"
+                            $issues++
+                        }
+                    } elseif ($pn -eq "__result") {
+                        if ($origRet -eq [void] -or (-not $pt.IsAssignableFrom($origRet) -and -not $origRet.IsAssignableFrom($pt))) {
+                            Write-Host "FAIL  [$($m.Id)] __result mismatch in $($t.Name).$($pmName): $($pt.Name) vs $($origRet.Name)"
+                            $issues++
+                        }
+                    } elseif ($pn -in @("__state", "__originalMethod", "__exception", "__runOriginal", "__args")) {
+                        # Standard Harmony injection parameter
+                    } elseif ($pn.StartsWith("___")) {
+                        $fname = $pn.Substring(3)
+                        $fi = [HarmonyLib.AccessTools]::Field($orig.DeclaringType, $fname)
+                        if ($null -eq $fi) {
+                            Write-Host "FAIL  [$($m.Id)] ___field not found in $($t.Name).$($pmName): $($orig.DeclaringType.Name).$fname"
+                            $issues++
+                        } elseif (-not $pt.IsAssignableFrom($fi.FieldType) -and -not $fi.FieldType.IsAssignableFrom($pt)) {
+                            Write-Host "FAIL  [$($m.Id)] ___field type mismatch in $($t.Name).$($pmName): $($pt.Name) vs $($fi.FieldType.Name)"
+                            $issues++
+                        }
+                    } else {
+                        if (-not $origParamMap.ContainsKey($pn)) {
+                            Write-Host "FAIL  [$($m.Id)] Parameter '$pn' not found in $($t.Name).$($pmName) -> $($orig.DeclaringType.Name).$($orig.Name)"
+                            $issues++
+                        } else {
+                            $opt = $origParamMap[$pn].ParameterType
+                            if ($opt.IsByRef) { $opt = $opt.GetElementType() }
+                            if (-not $pt.IsAssignableFrom($opt) -and -not $opt.IsAssignableFrom($pt)) {
+                                Write-Host "FAIL  [$($m.Id)] Parameter '$pn' type mismatch in $($t.Name).$($pmName): $($pt.Name) vs $($opt.Name)"
+                                $issues++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+if ($issues -gt 0) {
+    Write-Host "Reflection audit failed with $issues issue(s) across $totalPatches HarmonyPatch classes"
+    exit 1
+}
+Write-Host "PASS  All 5 compiled DLLs passed HookCatalog, CompiledReferences, and Harmony binding audit ($totalPatches patch classes)"
+exit 0
+'@
+    try {
+        [IO.File]::WriteAllText($auditScript, $auditCode, [System.Text.UTF8Encoding]::new($false))
+        & pwsh -NoProfile -File $auditScript -Sts2Dir $sts2Dir -RepoRoot $root
+        if ($LASTEXITCODE -ne 0) { $fail = 1 }
+    } finally {
+        Remove-Item $auditScript -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# --- 13. Vanilla method-body drift guard for Prefix => false overrides ---
+Write-Host "=== 13. Vanilla method-body drift guard (Prefix => false overrides) ==="
+$fpPath = Join-Path $scriptDir "vanilla-override-fingerprints.json"
+$overrideTargets = @(
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|PlayStartOfActAnimation",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|UpdateScrollPosition",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|_Input",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetNetPositionFromScreenPosition",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|GetScreenPositionFromNetPosition",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapMarker|HideMapPoint",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NNormalMapPoint|RefreshColorInstantly",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NAncientMapPoint|_Process",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NAncientMapPoint|RefreshColorInstantly",
+    "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder|OnFocus",
+    "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|OnUnfocus",
+    "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|DoCardHoverEffects",
+    "MegaCrit.Sts2.Core.Nodes.Cards.NCardHighlight|AnimShow",
+    "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|DisplayCards",
+    "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnObtainedSort",
+    "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCardTypeSort",
+    "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCostSort",
+    "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnAlphabetSort",
+    "MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|OpenTimelineFromGameOverScreen",
+    "MegaCrit.Sts2.Core.Runs.RunManager|EnterRoomInternal",
+    "MegaCrit.Sts2.Core.Runs.RunManager|OnEnded"
+)
+
+# Enforce coverage completeness for every bool Prefix override in flatmap/, deckview/, playfast/.
+$shortTargets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($ot in $overrideTargets) {
+    $parts = $ot.Split("|", 2)
+    $shortType = $parts[0].Split(".")[-1]
+    [void]$shortTargets.Add("$shortType|$($parts[1])")
+}
+$uncoveredPrefixes = [System.Collections.Generic.List[string]]::new()
+foreach ($modDir in @("flatmap", "deckview", "playfast")) {
+    $csFiles = Get-ChildItem -Path (Join-Path $root $modDir) -Filter "*.cs" -Recurse |
+        Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }
+    foreach ($f in $csFiles) {
+        $srcText = [IO.File]::ReadAllText($f.FullName)
+        $patchMatches = [regex]::Matches($srcText, '\[HarmonyPatch\(typeof\(([^)]+)\),\s*"([^"]+)"')
+        for ($pi = 0; $pi -lt $patchMatches.Count; $pi++) {
+            $pm = $patchMatches[$pi]
+            $startIdx = $pm.Index
+            $endIdx = if ($pi + 1 -lt $patchMatches.Count) { $patchMatches[$pi + 1].Index } else { $srcText.Length }
+            $chunk = $srcText.Substring($startIdx, $endIdx - $startIdx)
+            if ($chunk -match '\bstatic\s+bool\s+Prefix\s*\(') {
+                $shortPair = "$($pm.Groups[1].Value.Trim())|$($pm.Groups[2].Value.Trim())"
+                if (-not $shortTargets.Contains($shortPair)) {
+                    $uncoveredPrefixes.Add("[$modDir] $($f.Name): $shortPair")
+                }
+            }
+        }
+    }
+}
+if ($uncoveredPrefixes.Count -gt 0) {
+    foreach ($up in $uncoveredPrefixes) {
+        Write-Host "FAIL  Prefix => false override missing from Section 13 fingerprint list: $up"
+    }
+    $fail = 1
+}
+
+$computedFingerprints = [ordered]@{}
+foreach ($ot in ($overrideTargets | Sort-Object)) {
+    $parts = $ot.Split("|", 2)
+    $td = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new($parts[0]))
+    if ($null -eq $td) {
+        Write-Host "FAIL  Fingerprint target type not found: $($parts[0])"
+        $fail = 1
+        continue
+    }
+    $ms = @($td.Methods | Where-Object { $_.Name -eq $parts[1] })
+    if ($ms.Count -eq 0) {
+        Write-Host "FAIL  Fingerprint target method not found: $ot"
+        $fail = 1
+        continue
+    }
+    $decompiled = ($ms | ForEach-Object { $dec.DecompileAsString([System.Reflection.Metadata.EntityHandle]$_.MetadataToken) }) -join "`n"
+    $norm = ($decompiled -replace "`r`n", "`n").Trim()
+    $sha = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($norm))).ToLowerInvariant()
+    $computedFingerprints[$ot] = $sha
+}
+
+if ($UpdateFingerprints) {
+    $jsonText = ($computedFingerprints | ConvertTo-Json -Depth 3) + "`n"
+    [IO.File]::WriteAllText($fpPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "PASS  Updated $($computedFingerprints.Count) vanilla override fingerprints in scripts/vanilla-override-fingerprints.json"
+} elseif (-not (Test-Path $fpPath)) {
+    Write-Host "FAIL  Missing $fpPath — run 'pwsh ./scripts/verify-invariants.ps1 -UpdateFingerprints' after auditing overrides"
+    $fail = 1
+} else {
+    $expectedJson = [IO.File]::ReadAllText($fpPath) | ConvertFrom-Json
+    $driftCount = 0
+    foreach ($kv in $computedFingerprints.GetEnumerator()) {
+        $prop = $expectedJson.PSObject.Properties[$kv.Key]
+        if ($null -eq $prop) {
+            Write-Host "FAIL  Missing entry '$($kv.Key)' in vanilla-override-fingerprints.json (run with -UpdateFingerprints after auditing)"
+            $driftCount++
+        } elseif ($prop.Value -ne $kv.Value) {
+            Write-Host "FAIL  Vanilla method body changed for '$($kv.Key)' (Prefix => false override may skip a game update!) — decompile & audit, then run 'pwsh ./scripts/verify-invariants.ps1 -UpdateFingerprints'"
+            $driftCount++
+        }
+    }
+    if ($driftCount -gt 0) {
+        $fail = 1
+    } elseif ($uncoveredPrefixes.Count -eq 0) {
+        Write-Host "PASS  All $($computedFingerprints.Count) Prefix => false override targets match recorded vanilla method bodies"
+    }
+}
+
+# --- 14. Bellbound model, asset & localization invariants ---
+Write-Host "=== 14. Bellbound model/asset/loc invariants ==="
+$bellboundScript = Join-Segments $root @("bellbound", "tools", "verify_bellbound.ps1")
+& pwsh -NoProfile -File $bellboundScript -DllPath $DllPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL  verify_bellbound.ps1 failed"
+    $fail = 1
 }
 
 Write-Host ""

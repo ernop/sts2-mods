@@ -3,7 +3,7 @@
   "name": "DeckView",
   "author": "ernes",
   "description": "Shrinks cards in Slay the Spire 2 deck grid screens (deck view, draw/discard/exhaust piles, card library, and deck card-selection screens) so more cards fit on screen at once. Hovering a card enlarges it back to full size. Leaves the combat hand, inspect popup, shop, and reward screens at normal size. Includes persistent Deck View multi-sort with gentle sort indicators, an optional stronger selection highlight and chosen counter in Settings -> General, the Mini-cards checkbox or T hotkey, and the U hotkey to toggle Show Upgrades. Does not change cards, combat, rewards, saves, or any other gameplay. Targets Slay the Spire 2 v0.115.0.",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],

@@ -96,6 +96,7 @@ MegaCrit.Sts2.Core.Nodes.Screens.NCardsViewScreen|_grid
 MegaCrit.Sts2.Core.Nodes.Screens.NCardsViewScreen|_cards
 MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|_Ready
 MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|DisplayCards
+MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|UpdateSorterToGridNavigation
 MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnObtainedSort
 MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCardTypeSort
 MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnCostSort
