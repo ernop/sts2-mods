@@ -1,6 +1,6 @@
 # One-Page Map, DeckView, Play Fast & Training Mode — Slay the Spire 2 Mods
 
-Four independent, non-gameplay-altering UI & practice mods for **Slay the Spire 2** (`v0.114.0`). Install
+Four independent, non-gameplay-altering UI & practice mods for **Slay the Spire 2** (`v0.115.0`). Install
 any combination — none alters your real-run RNG, cards, routes, combat outcomes, rewards, or saves,
 and none requires any other mods.
 
@@ -241,7 +241,7 @@ Slay the Spire 2/
 ```
 
 ### Compatibility
-Built and tested for **Slay the Spire 2 `v0.114.0`**. If a future game update changes something a
+Built and tested for **Slay the Spire 2 `v0.115.0`**. If a future game update changes something a
 mod relies on, that mod detects the mismatch on startup, disables itself automatically, and leaves
 the standard game UI intact until an updated build is released.
 

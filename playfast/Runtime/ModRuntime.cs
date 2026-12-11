@@ -153,7 +153,6 @@ internal static class HookCatalog
             new[] { typeof(Godot.Tween), typeof(NCard), typeof(PileType), typeof(PileType?) });
         Method(typeof(CardCmd), "PreviewInternal", missing);
         Method(typeof(Cmd), "Wait", missing, new[] { typeof(float), typeof(bool) });
-        Method(typeof(CombatManager), "AddTurnEndCardToPlayPileWithDelay", missing);
 
         Method(typeof(NPlayerHand), "AnimIn", missing, Type.EmptyTypes);
         Method(typeof(NPlayerHand), "AnimOut", missing, Type.EmptyTypes);

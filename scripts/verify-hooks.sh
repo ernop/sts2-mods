@@ -248,7 +248,7 @@ MegaCrit.Sts2.Core.Commands.Cmd|CustomScaledWait
 MegaCrit.Sts2.Core.Combat.CombatManager|StartCombatInternal
 MegaCrit.Sts2.Core.Combat.CombatManager|StartTurn
 MegaCrit.Sts2.Core.Combat.CombatManager|IsEnemyTurnStarted
-MegaCrit.Sts2.Core.Combat.CombatManager|AddTurnEndCardToPlayPileWithDelay
+MegaCrit.Sts2.Core.Combat.CombatManager|DoTurnEndCards
 MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand|AnimIn
 MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand|AnimOut
 MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand|_animInTween

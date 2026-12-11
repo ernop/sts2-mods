@@ -47,6 +47,13 @@ internal static class WaitRules
             expectedCustomCount: 1, expectedWaitCount: 0,
             customReplacement: M(nameof(CombatZeroCustom)), wait2Replacement: null, wait3Replacement: null),
 
+        // Scale end-of-turn hand card stagger delay (e.g. Burn / Regret / Decay) to 25%.
+        new WaitRule(typeof(CombatManager), "DoTurnEndCards", null,
+            expectedCustomCount: 0, expectedWaitCount: 1,
+            customReplacement: null,
+            wait2Replacement: M(nameof(CombatScale25Wait2)),
+            wait3Replacement: M(nameof(CombatScale25Wait3))),
+
         // Trim per-enemy wrapper padding while leaving MonsterModel's inner MoveState.PerformMove
         // (actual attack/cast animations) untouched so enemy actions stay readable.
         new WaitRule(typeof(NCreature), "PerformIntent", Type.EmptyTypes,
@@ -233,6 +240,16 @@ internal static class WaitRules
         ModRuntime.Enabled && PlayFastConfig.FastCombat && CombatManager.Instance?.IsEnemyTurnStarted != true
             ? Cmd.Wait(Math.Min(Math.Max(fastSeconds, 0f), 0.03f), ct, ignoreCombatEnd)
             : Cmd.CustomScaledWait(fastSeconds, standardSeconds, ignoreCombatEnd, ct);
+
+    private static Task CombatScale25Wait2(float seconds, bool ignoreCombatEnd) =>
+        ModRuntime.Enabled && PlayFastConfig.FastCombat
+            ? Cmd.Wait(seconds * 0.25f, ignoreCombatEnd)
+            : Cmd.Wait(seconds, ignoreCombatEnd);
+
+    private static Task CombatScale25Wait3(float seconds, CancellationToken ct, bool ignoreCombatEnd) =>
+        ModRuntime.Enabled && PlayFastConfig.FastCombat
+            ? Cmd.Wait(seconds * 0.25f, ct, ignoreCombatEnd)
+            : Cmd.Wait(seconds, ct, ignoreCombatEnd);
 
     private static Task CombatScale15Wait2(float seconds, bool ignoreCombatEnd) =>
         ModRuntime.Enabled && PlayFastConfig.FastCombat

@@ -14,7 +14,7 @@ namespace Bellbound;
 [ModInitializer(nameof(Init))]
 public static class BellboundMod
 {
-    internal const string TestedGameVersion = "v0.114.0";
+    internal const string TestedGameVersion = "v0.115.0";
 
     public static void Init()
     {

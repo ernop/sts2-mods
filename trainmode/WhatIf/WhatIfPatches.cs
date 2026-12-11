@@ -415,7 +415,7 @@ internal static class WhatIfHost
         Player? me = state != null ? LocalContext.GetMe(state) : null;
         if (state == null || me == null) return null;
 
-        EventModel? ev = RunManager.Instance.EventSynchronizer.Events.Count > 0
+        EventModel? ev = RunManager.Instance.EventSynchronizer.Events.Any()
             ? RunManager.Instance.EventSynchronizer.GetLocalEvent()
             : null;
         string evTitle = ev != null ? GuideResolver.SafeLocText(ev.Title, ev.Id.Entry) : "Event";

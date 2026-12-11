@@ -2,11 +2,11 @@
   "id": "bellbound",
   "name": "The Bellbound",
   "author": "ernes",
-  "description": "Adds The Bellbound, a custom playable diving-bell character with 91 character cards, Ballast token, 9 relics, 3 potions, and Depth/Pressure, Salvage, and Brine mechanics. Targets Slay the Spire 2 v0.114.0.",
-  "version": "0.1.0",
+  "description": "Adds The Bellbound, a custom playable diving-bell character with 91 character cards, Ballast token, 9 relics, 3 potions, and Depth/Pressure, Salvage, and Brine mechanics. Targets Slay the Spire 2 v0.115.0.",
+  "version": "0.1.1",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],
   "affects_gameplay": true,
-  "min_game_version": "0.114.0"
+  "min_game_version": "0.115.0"
 }

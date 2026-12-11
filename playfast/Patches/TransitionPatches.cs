@@ -194,14 +194,3 @@ internal static class Cmd_Wait_PreviewBridge_Patch
         }
     }
 }
-
-[HarmonyPatch(typeof(CombatManager), "AddTurnEndCardToPlayPileWithDelay")]
-internal static class CombatManager_AddTurnEndCardToPlayPileWithDelay_Patch
-{
-    private static void Prefix(ref float delay)
-    {
-        if (!ModRuntime.Enabled || !PlayFastConfig.FastCombat) return;
-        try { delay *= 0.25f; }
-        catch (Exception ex) { ModRuntime.Disable(nameof(CombatManager_AddTurnEndCardToPlayPileWithDelay_Patch), ex); }
-    }
-}

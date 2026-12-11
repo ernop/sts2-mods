@@ -21,7 +21,7 @@ namespace TrainMode;
 [ModInitializer(nameof(Init))]
 public static class TrainModeMod
 {
-    public const string TestedGameVersion = "v0.114.0";
+    public const string TestedGameVersion = "v0.115.0";
 
     public static void Init()
     {

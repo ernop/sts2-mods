@@ -4,7 +4,7 @@ Living record of everything these mods are meant to do, gathered across developm
 **[done]** shipped & in the build, **[done*]** shipped but wants in-game verification/tuning,
 **[todo]** requested, not yet built.
 
-The repo hosts four independent Slay the Spire 2 (`v0.114.0`, Godot 4 + C# + Harmony) mods:
+The repo hosts four independent Slay the Spire 2 (`v0.115.0`, Godot 4 + C# + Harmony) mods:
 **FlatMap (One-Page Map)** (`flatmap/`), **DeckView** (`deckview/`), **Play Fast** (`playfast/`),
 and **Training Mode** (`trainmode/`).
 (Pre-0.2.0 builds bundled the map inside `deckview`; they are now completely separate assemblies.)
