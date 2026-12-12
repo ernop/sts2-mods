@@ -520,11 +520,16 @@ internal static class PublicDistributionMath
     private static string SampleEncounterId(IReadOnlyList<EncounterProbability> dist, double u)
     {
         double cumulative = 0;
+        string? lastPositiveId = null;
         foreach (var ep in dist)
         {
+            if (ep.Probability > 0)
+                lastPositiveId = ep.Id;
             cumulative += ep.Probability;
             if (u < cumulative) return ep.Id;
         }
+        if (lastPositiveId != null && cumulative >= 1.0 - 1e-9)
+            return lastPositiveId;
         throw new InvalidOperationException($"Encounter probability mass exhausted at {cumulative}.");
     }
 }

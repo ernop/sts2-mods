@@ -451,7 +451,8 @@ internal static class MapNodePredictor
             if (me != null)
             {
                 var removal = new MerchantCardRemovalEntry(me);
-                summarySb.AppendLine($"Now · {me.Gold}g available · {removal.Cost}g removal");
+                int removalCost = (int)Hook.ModifyMerchantPrice(state, me, removal, Sandbox.SandboxSanitizer.MerchantBaseCost(removal));
+                summarySb.AppendLine($"Now · {me.Gold}g available · {removalCost}g removal");
                 var odds = PublicDistributionMath.CardRollOdds(
                     CardRarityOdds.ShopRareOdds, CardRarityOdds.shopUncommonOdds, me.PlayerOdds.CardRarity.CurrentValue);
                 summarySb.AppendLine("Class card roll at current odds");

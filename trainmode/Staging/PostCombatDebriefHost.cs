@@ -73,7 +73,7 @@ internal static class PostCombatDebriefHost
     {
         _active = null;
         FreeCard();
-        if (string.IsNullOrEmpty(encounterId))
+        if (stagedSims.Count == 0 || string.IsNullOrEmpty(encounterId))
         {
             _armed = null;
             return;
