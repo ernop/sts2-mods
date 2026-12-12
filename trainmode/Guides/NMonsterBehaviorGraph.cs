@@ -170,7 +170,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
             int extraCount = (s == 0 && guides.Count > maxSections) ? (guides.Count - maxSections) : 0;
 
             (BehaviorGraphNodeInput[] nodes, BehaviorGraphEdgeInput[] edges) = BuildGraphInputs(guide, sectionStateId);
-            BehaviorGraphLayout layout = MonsterBehaviorGraphLogic.BuildLayout(nodes, edges, guide.ExecutedMoveLog);
+            BehaviorGraphLayout layout = MonsterBehaviorGraphLogic.BuildLayout(nodes, edges, guide.StateLog);
 
             maxCanvasW = Math.Max(maxCanvasW, layout.TotalWidth);
             estTotalH += 40f + layout.TotalHeight + (s > 0 ? 12f : 0f);

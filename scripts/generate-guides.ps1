@@ -74,11 +74,11 @@ function Resolve-SymbolMap([string]$src) {
         $map[$m.Groups[1].Value] = $m.Groups[2].Value
     }
     # CanonicalVars (GoldVar, HealVar, MaxHpVar, HpLossVar, DamageVar, DynamicVar)
-    foreach ($m in [regex]::Matches($src, 'new\s+(Gold|Heal|MaxHp|HpLoss|Damage|Cards|Energy|Block)Var\(\s*([0-9\.]+)m?\s*\)')) {
+    foreach ($m in [regex]::Matches($src, 'new\s+(Gold|Heal|MaxHp|HpLoss|Damage|Cards|Energy|Block)Var\(\s*([0-9\.]+)m?\s*[,\)]')) {
         $vName = $m.Groups[1].Value
         if (-not $map.ContainsKey($vName)) { $map[$vName] = $m.Groups[2].Value }
     }
-    foreach ($m in [regex]::Matches($src, 'new\s+(?:Dynamic|Int|String)Var\(\s*"([^"]+)"\s*,\s*([0-9\.]+)m?\s*\)')) {
+    foreach ($m in [regex]::Matches($src, 'new\s+(?:Dynamic|Int|Gold|Heal|MaxHp|HpLoss|Damage|Cards|Energy|Block)Var\(\s*"([^"]+)"\s*,\s*([0-9\.]+)m?\s*[,\)]')) {
         $vName = $m.Groups[1].Value
         if (-not $map.ContainsKey($vName)) { $map[$vName] = $m.Groups[2].Value }
     }
@@ -87,12 +87,13 @@ function Resolve-SymbolMap([string]$src) {
 
 function Resolve-Expr([string]$expr, [hashtable]$symMap) {
     $e = $expr.Trim()
-    $e = $e -replace 'm$', ''
-    $e = $e -replace 'f$', ''
+    $e = $e -replace '(?<=\d)[mf]$', ''
     $e = $e -replace '\(decimal\)', ''
     $e = $e -replace '\(int\)', ''
-    $e = $e -replace 'base\.DynamicVars\.([A-Za-z0-9_]+)\.(?:IntValue|BaseValue)', '$1'
-    $e = $e -replace 'base\.DynamicVars\["([^"]+)"\]\.(?:IntValue|BaseValue)', '$1'
+    $e = $e -replace '\(DamageVar\)', ''
+    $e = $e -replace 'base\.DynamicVars\.([A-Za-z0-9_]+)(?:\.(?:IntValue|BaseValue))?', '$1'
+    $e = $e -replace 'base\.DynamicVars\["([^"]+)"\](?:\.(?:IntValue|BaseValue))?', '$1'
+    if ($e -eq 'targetCreature.MaxHp - targetCreature.CurrentHp') { return 'all missing HP' }
     if ($symMap.ContainsKey($e)) { return $symMap[$e] }
     foreach ($k in $symMap.Keys) {
         if ($e -match "\b$([regex]::Escape($k))\b") {
@@ -189,9 +190,12 @@ function Extract-MethodEffects([string]$body, [hashtable]$symMap, [bool]$isMonst
     foreach ($m in [regex]::Matches($body, 'CardPileCmd\.AddCurseToDeck<([A-Za-z0-9_]+)>')) {
         $effects.Add("Curse: " + (Clean-Name $m.Groups[1].Value))
     }
+    foreach ($m in [regex]::Matches($body, 'CardPileCmd\.AddCursesToDeck\([^;]*?ModelDb\.Card<(\w+)>')) {
+        $effects.Add("Curse: " + (Clean-Name $m.Groups[1].Value))
+    }
     foreach ($m in [regex]::Matches($body, 'CreateCard<([A-Za-z0-9_]+)>')) {
         $c = Clean-Name $m.Groups[1].Value
-        if ($body -match 'AddGeneratedCardToCombat|AddToCombat|PileType\.(Draw|Discard|Hand)') {
+        if ($body -match 'AddGeneratedCardToCombat|AddToCombat|PileType\.(Draw|Discard|Hand|Deck)') {
             $effects.Add("Card: $c")
         }
     }
@@ -220,20 +224,23 @@ function Extract-MethodEffects([string]$body, [hashtable]$symMap, [bool]$isMonst
             $effects.Add("Gold +" + (Resolve-Expr $m.Groups[1].Value $symMap))
         }
         foreach ($m in [regex]::Matches($body, 'PlayerCmd\.LoseGold\(([^,]+),')) {
-            $effects.Add("Gold -" + (Resolve-Expr $m.Groups[1].Value $symMap))
+            if ($m.Groups[1].Value -eq 'base.Owner.Gold') { $effects.Add("Lose all gold") }
+            else { $effects.Add("Gold -" + (Resolve-Expr $m.Groups[1].Value $symMap)) }
         }
-        foreach ($m in [regex]::Matches($body, 'RelicCmd\.Obtain<([A-Za-z0-9_]+)>')) {
+        foreach ($m in [regex]::Matches($body, 'RelicCmd\.Obtain<(?:\w+\.)*(\w+)>')) {
             $effects.Add("Relic: " + (Clean-Name $m.Groups[1].Value))
         }
         foreach ($m in [regex]::Matches($body, 'RelicCmd\.Obtain\(([^,\)]+)')) {
             $arg = $m.Groups[1].Value.Trim()
             if ($arg -notmatch '^<') { $effects.Add("Obtain Relic") }
         }
+        if ($body -match 'new RelicReward\(') { $effects.Add("Relic reward") }
+        if ($body -match 'PotionCmd\.Discard\(') { $effects.Add("Discard potion") }
         foreach ($m in [regex]::Matches($body, 'CardCmd\.Upgrade')) { $effects.Add("Upgrade Card") }
         foreach ($m in [regex]::Matches($body, 'RemoveFromDeck|FromDeckForRemoval')) { $effects.Add("Remove Card") }
         foreach ($m in [regex]::Matches($body, 'TransformToRandom|TransformTo<|FromDeckForTransformation')) { $effects.Add("Transform Card") }
         foreach ($m in [regex]::Matches($body, 'CardCmd\.Enchant<([A-Za-z0-9_]+)>')) { $effects.Add("Enchant: " + (Clean-Name $m.Groups[1].Value)) }
-        foreach ($m in [regex]::Matches($body, 'PotionCmd\.TryToProcure|CreateRandomPotion|OfferCustom.*Potion')) { $effects.Add("Gain Potion") }
+        foreach ($m in [regex]::Matches($body, 'PotionCmd\.TryToProcure|CreateRandomPotion|new PotionReward\(|OfferCustom.*Potion')) { $effects.Add("Gain Potion") }
         if ($body -match 'EnterCombatWithoutExitingEvent') { $effects.Add("Starts Combat") }
     } else {
         # Monster-specific specials: summon, escape, steal, stun, split
@@ -327,12 +334,15 @@ foreach ($td in $monsterTypes) {
         foreach ($m in [regex]::Matches($gm, '([A-Za-z0-9_]+)\s*=\s*(?:\([^)]+\))?\s*\(?(?:[A-Za-z0-9_.]+\s*=\s*)?new\s+ConditionalBranchState\(\s*"([^"]+)"\s*\)')) {
             $branchVarToId[$m.Groups[1].Value] = $m.Groups[2].Value
         }
-        foreach ($m in [regex]::Matches($gm, '([A-Za-z0-9_]+)\.AddState\(\s*([A-Za-z0-9_]+)\s*,\s*\(\)\s*=>\s*([^\)]+)\)\s*;')) {
+        foreach ($m in [regex]::Matches($gm, '([A-Za-z0-9_]+)\.AddState\(\s*([A-Za-z0-9_]+)\s*,\s*\(\)\s*=>\s*([^;{}\n]+)\)\s*;')) {
             $bVar = $m.Groups[1].Value
             $bId = if ($branchVarToId.ContainsKey($bVar)) { $branchVarToId[$bVar] } else { $bVar }
             $tgtVar = $m.Groups[2].Value
             $tgtId = if ($varToStateId.ContainsKey($tgtVar)) { $varToStateId[$tgtVar] } else { $tgtVar }
             $cond = ($m.Groups[3].Value -replace 'base\.', '' -replace '\s+', ' ').Trim()
+            $cond = $cond -replace '\(\(\w+\)Creature\.Monster\)\.', ''
+            $cond = $cond -replace '^!Creature\.HasPower<(Asleep|Slumber)Power>\(\)$', 'Awake' -replace '^Creature\.HasPower<(Asleep|Slumber)Power>\(\)$', 'Asleep'
+            $cond = $cond -replace '^GetAllyCount\(\) > 0$', 'Has allies' -replace '^GetAllyCount\(\) == 0$', 'Alone'
             $branches.Add("$bId -> $tgtId when $cond")
         }
     }
@@ -343,6 +353,100 @@ foreach ($td in $monsterTypes) {
         Moves = $moves
         Branches = $branches.ToArray()
     })
+}
+
+# Canonical zeroes are uninitialized fields. Use the public formula, never run event RNG.
+function Resolve-EventVars([string]$src, [hashtable]$vars) {
+    foreach ($m in [regex]::Matches($src, 'base\.DynamicVars\.(\w+)\.BaseValue\s*=\s*([^;]+);')) {
+        $key = $m.Groups[1].Value
+        $expr = $m.Groups[2].Value
+        if ($expr -match '^base\.Rng\.NextInt\((\d+), (\d+)\)$') {
+            $vars[$key] = '{0}–{1}' -f $Matches[1], ([int]$Matches[2] - 1)
+        } elseif ($expr -eq 'base.Owner.Creature.MaxHp - base.Owner.Creature.CurrentHp') {
+            $vars[$key] = 'all missing HP'
+        } elseif ($expr -match 'Creature\.MaxHp \* (0\.\d+)m') {
+            $vars[$key] = "$([double]$Matches[1] * 100)% of max HP"
+        } elseif ($expr -eq 'GetHpLoss(base.Owner)' -and $src -match 'player\.Creature\.CurrentHp \* (0\.\d+)m') {
+            $vars[$key] = "$([double]$Matches[1] * 100)% of current HP"
+        }
+    }
+    # Some options perturb their canonical amount after the eligibility check.
+    foreach ($m in [regex]::Matches($src, 'base\.DynamicVars(?:\.(\w+)|\["(\w+)"\])\.BaseValue ([-+])= \(decimal\)([^;]+);')) {
+        $key = $m.Groups[1].Value + $m.Groups[2].Value
+        $expr = $m.Groups[4].Value
+        if ($expr -notmatch 'base\.Rng\.') { continue }
+        if (!$vars.ContainsKey($key)) { throw "Missing base amount for $key" }
+        $base = [int]$vars[$key]
+        if ($expr -match '^base\.Rng\.NextInt\((-?\d+), (\d+)\)$') {
+            $lo = [int]$Matches[1]
+            $hi = [int]$Matches[2] - 1
+        } elseif ($expr -match '^\(base\.Rng\.NextInt\((\d+)\) - (\d+)\)$') {
+            $lo = -[int]$Matches[2]
+            $hi = $lo + [int]$Matches[1] - 1
+        } elseif ($expr -match '^base\.Rng\.NextFloat\((-?\d+)f, (\d+)f\)$') {
+            $lo = [int]$Matches[1]
+            $hi = [int]$Matches[2]
+        } else {
+            throw "Unrecognized random amount $key = $expr"
+        }
+        if ($m.Groups[3].Value -eq '-') { $lo, $hi = (-$hi), (-$lo) }
+        $vars[$key] = '{0}–{1}' -f ($base + $lo), ($base + $hi)
+    }
+    if ($src -match 'CurrentHpLoss => (\d+) \+ NumberOfHoldOns;') {
+        $vars.CurrentHpLoss = "$($Matches[1]) (+1 per repeat)"
+    }
+    foreach ($m in [regex]::Matches($src, 'int\[\] (_prizeCosts|_prizeDamage) = new int\[\d+\] \{ ([0-9, ]+) \}')) {
+        $vars[$m.Groups[1].Value + '[NumberOfDigs]'] = $m.Groups[2].Value.Split(',')[0]
+    }
+}
+
+# Describe public eligibility checks without evaluating them against a live player.
+function Get-EventRequirement([string]$name, [string]$method, [hashtable]$vars) {
+    if (!$method) { return "" }
+    if ($method -match 'return runState\.Players\.All\(\(Player \w+\) => \w+\.Gold >= (\d+)\);' -and $method -notmatch 'if \(') {
+        return "Each player has $($Matches[1])+ gold"
+    }
+    if ($method -match 'return runState\.Players\.All\(\(Player p\) => p\.Creature\.CurrentHp >= (\d+)\);' -and $method -notmatch 'if \(') {
+        return "Each player has $($Matches[1])+ HP"
+    }
+    switch ($name) {
+        Amalgamator         { return 'Each deck has 2 eligible Strikes and 2 Defends' }
+        BrainLeech          { return 'Acts 1–2' }
+        ByrdonisNest        { return 'No player has an event pet' }
+        ColorfulPhilosophers { return 'Each player has 2+ character pools unlocked besides Fool' }
+        CrystalSphere       { return 'Act 2 onward, each player has 100+ gold' }
+        DenseVegetation     { return "Solo or each player above $($vars.HpLoss) HP" }
+        DollRoom            { return 'Act 2' }
+        FakeMerchant        { return 'Solo, Act 2 onward, 100+ gold or a Foul Potion' }
+        FieldOfManSizedHoles { return 'Each deck has a card eligible for Perfect Fit' }
+        GraveOfTheForgotten { return 'Each deck has an eligible card to enchant' }
+        JungleMazeAdventure { return "Solo or each player above $($vars.SoloHp) HP" }
+        LuminousChoir       { return "Each player has $($vars.Gold)+ gold and a relic available" }
+        MorphicGrove        { return 'Each player has 100+ gold and 2 transformable cards' }
+        MuseumOfTorture     { return 'Act 2' }
+        PotionCourier       { return 'Act 2 onward' }
+        PunchOff            { return 'Floor 6 onward' }
+        RanwidTheElder      { return 'Act 2 onward, each player has 100+ gold, a potion and an eligible relic' }
+        RelicTrader         { return 'Act 2 onward, each player has 5+ eligible relics' }
+        RoomFullOfCheese    { return 'Acts 1–2' }
+        ShrineOfTheWarlord  { return 'Unavailable with Tanx' }
+        SlipperyBridge      { return 'Floor 7 onward, each deck has a removable card' }
+        SpiralingWhirlpool  { return 'Each deck has a card eligible for Spiral' }
+        StoneOfAllTime      { return 'Act 2, each player has a potion' }
+        Symbiote            { return 'Act 2 onward' }
+        TeaMaster           { return 'Acts 1–2, each player has 150+ gold' }
+        TheFutureOfPotions  { return 'Each player has 2+ potions' }
+        TheLegendsWereTrue  { return 'Act 1, each player has 10+ HP and a nonempty deck' }
+        ThermaeNonupeipe    { return 'No Nonupeipe, each player has 176+ gold and at most 75% HP' }
+        TrashHeap           { return 'Each player has 6+ HP' }
+        UnrestSite          { return 'Each player is at or below 70% HP' }
+        WarHistorianRepy    { return 'Disabled by the game' }
+        WelcomeToWongos     { return 'Act 2, each player has 100+ gold' }
+        WoodCarvings        { return 'Each deck has a removable Basic card' }
+        WuppyInTrouble      { return 'All players alive, no event pets' }
+        ZenWeaver           { return "Each player has $($vars.EmotionalAwarenessCost)+ gold" }
+        default             { throw "Review the new IsAllowed condition for $name" }
+    }
 }
 
 # --- Extract all top-level concrete Events ---
@@ -365,13 +469,8 @@ foreach ($td in $eventTypes) {
         $encClass = $Matches[1]
     }
 
-    $isAllowedSummary = ""
-    if ($methods.ContainsKey("IsAllowed")) {
-        $al = ($methods["IsAllowed"] -replace 'public override bool IsAllowed\([^\)]*\)\s*\{', '' -replace '\}$', '' -replace '\s+', ' ').Trim()
-        $al = $al -replace 'return\s+', '' -replace ';$', '' -replace 'base\.', ''
-        if ($al.Length -gt 140) { $al = $al.Substring(0, 137) + "..." }
-        $isAllowedSummary = $al
-    }
+    $isAllowedSummary = Get-EventRequirement $td.Name $methods["IsAllowed"] $symMap
+    Resolve-EventVars $src $symMap
 
     $options = [System.Collections.Generic.List[string]]::new()
     if ($methods.ContainsKey("GenerateInitialOptions")) {
@@ -380,8 +479,43 @@ foreach ($td in $eventTypes) {
             $cb = $m.Groups[1].Value
             $optKey = $m.Groups[2].Value
             $shortOpt = if ($optKey) { ($optKey -split '\.')[-1] } else { $cb }
+            if ($cb -eq "null" -or $shortOpt -match '(_LOCKED|^LOCKED)$') { continue }
+            if ($gi -match "Func<Task> $cb = (\w+);") { $cb = $Matches[1] }
             $efs = if ($methods.ContainsKey($cb)) { Extract-MethodEffects $methods[$cb] $symMap $false } else { [System.Collections.Generic.List[string]]::new() }
-            $efText = if ($efs.Count -gt 0) { $efs -join ", " } else { "See option description" }
+            # Multi-step effects that delegate to another option, helper or reward screen.
+            $efText = switch ("$($td.Name).$cb") {
+                'AbyssalBaths.Immerse' { "Max HP +$($symMap.MaxHp), take $($symMap.Damage) damage (+1 per repeat)" }
+                'Amalgamator.CombineStrikes' { 'Trade 2 Strikes for Ultimate Strike' }
+                'Amalgamator.CombineDefends' { 'Trade 2 Defends for Ultimate Defend' }
+                'BrainLeech.ShareKnowledge' { "Take 1 of $($symMap.FromCardChoiceCount) cards" }
+                'BrainLeech.Rip' { "Take $($symMap.RipHpLoss) damage, Colorless card reward" }
+                'DollRoom.ChooseRandom' { 'Random doll' }
+                'DollRoom.TakeSomeTime' { "Take $($symMap.TakeTimeHpLoss) damage, choose 1 of 2 dolls" }
+                'DollRoom.Examine' { "Take $($symMap.ExamineHpLoss) damage, choose 1 of 3 dolls" }
+                'PotionCourier.GrabPotions' { "$($symMap.FoulPotions) Foul Potions" }
+                'PotionCourier.Ransack' { 'Random Uncommon potion' }
+                'PunchOff.TakeThem' { 'Fight for a relic and potion' }
+                'RoomFullOfCheese.Gorge' { 'Choose 2 of 8 Common cards' }
+                'StoneOfAllTime.Push' { "Take $($symMap.PushHpLoss) damage, enchant with Vigorous $($symMap.PushVigorousAmount)" }
+                'Trial.Accept' { 'Judge a random case' }
+                'Trial.Reject' { 'Accept or Double Down to open the abandon run prompt' }
+                'WaterloggedScriptorium.PricklySponge' { "Gold -$($symMap.PricklySpongeGold), Steady on $($symMap.Cards) cards" }
+                'DenseVegetation.Rest' { 'Rest site heal, then fight' }
+                'RoundTeaParty.PickFight' { "Take $($symMap.Damage) damage, obtain relic" }
+                'ColossalFlower.ReachDeeper' { "Take $($symMap['_prizeDamage[NumberOfDigs]']) damage to dig deeper" }
+                'ThermaeNonupeipe.DrinkWaters' { "Take $($symMap.DrinkHpLoss) damage, $($symMap.DrinkGuiltyCount) Guilty curses, obtain relic" }
+                'WuppyInTrouble.HelpImmediately' { "Injury curse, Wuppy ($($symMap.ImmediateWuppyHp) HP)" }
+                'WuppyInTrouble.BeCautious' { "Take $($symMap.HpLoss) damage, Wuppy ($($symMap.CautiousWuppyHp) HP)" }
+                'ZenWeaver.EmotionalAwareness' { "Gold -$($symMap.EmotionalAwarenessCost), remove 1 card" }
+                'ZenWeaver.ArachnidAcupuncture' { "Gold -$($symMap.ArachnidAcupunctureCost), remove 2 cards" }
+                default { if ($efs.Count -gt 0) { $efs -join ", " } else { "See option description" } }
+            }
+            if ($efText -match '(?:[+-]|\b)0\b|base\.|DynamicVars|_\w+\[') {
+                throw "Unresolved guide effect $($td.Name).$cb = $efText"
+            }
+            $shortOpt = $shortOpt -replace '^HOLD_ON_0$', 'HOLD_ON'
+            if ($shortOpt -match '_') { $shortOpt = $shortOpt.Replace('_', ' ') }
+            elseif (!$optKey) { $shortOpt = Clean-Name $shortOpt }
             $options.Add("$shortOpt`: $efText")
         }
     }

@@ -9,6 +9,12 @@ using System.Text.Json.Serialization;
 
 namespace TrainMode.Core;
 
+internal static class TrialRecordingPolicy
+{
+    public static bool AllowsRun(bool singlePlayer, int playerCount, bool daily) =>
+        singlePlayer && playerCount == 1 && !daily;
+}
+
 internal enum TrialSourceKind
 {
     RealRoomEntry,
@@ -91,7 +97,11 @@ internal sealed record StateSnapshot(
     int MaxPotionSlotCount,
     List<CardStamp> Deck,
     List<RelicStamp> Relics,
-    List<PotionStamp> Potions);
+    List<PotionStamp> Potions)
+{
+    // Historical snapshots are shared by loadout. Gold belongs to each trial.
+    [JsonIgnore] public int? Gold { get; init; }
+}
 
 internal sealed record TrialRecord(
     int SchemaVersion,
@@ -129,7 +139,11 @@ internal sealed record TrialRecord(
     List<string> RelicCounterChanges,
     string RemainingEnemiesSummary,
     List<string>? CardsStolen = null,
-    bool IsCancelled = false);
+    bool IsCancelled = false,
+    bool ReusePracticeSeed = false,
+    int? BeforeChoiceHp = null,
+    int? OriginGold = null,
+    string? ParentTrialId = null);
 
 internal sealed record TrialStatusUpdate(
     int SchemaVersion,
@@ -263,7 +277,7 @@ internal static class StateSnapshotHasher
             origin.MaxPotionSlotCount,
             deck,
             origin.Relics,
-            origin.Potions);
+            origin.Potions) with { Gold = origin.Gold };
     }
 
     public static int ComputeDeckSymmetricDiff(IReadOnlyList<CardStamp> a, IReadOnlyList<CardStamp> b)
@@ -409,6 +423,7 @@ internal sealed class StateTrialStore
     private readonly Dictionary<string, List<TrialRecord>> _trialsByCombatHash = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TrialRecord>> _trialsByLoadoutHash = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TrialRecord>> _trialsByDeckRelicHash = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string RunId, string Seed), string> _firstPracticeBySeed = new();
     private readonly HashSet<string> _trialIds = new(StringComparer.Ordinal);
     private readonly List<TrialRecord> _allTrials = new();
 
@@ -443,6 +458,7 @@ internal sealed class StateTrialStore
             _trialsByLoadoutHash.Clear();
             _trialsByDeckRelicHash.Clear();
             _trialIds.Clear();
+            _firstPracticeBySeed.Clear();
             _allTrials.Clear();
             LoadedSkippedLines = 0;
 
@@ -584,7 +600,8 @@ internal sealed class StateTrialStore
             var results = new List<MatchedTrial>(bucket.Count);
             foreach (TrialRecord tr in bucket)
             {
-                if (!tr.HasOutcome)
+                if (!tr.HasOutcome || tr.SourceKind == TrialSourceKind.RealRoomEntry ||
+                    (queryState.Gold.HasValue && queryState.Gold != tr.Gold))
                     continue;
                 if (!string.IsNullOrEmpty(encounterId) && !string.Equals(tr.EncounterId, encounterId, StringComparison.Ordinal))
                     continue;
@@ -595,7 +612,9 @@ internal sealed class StateTrialStore
                 if (scope == StateMatchScope.SameLoadoutWithinHp && Math.Abs(hpDiff) > maxHpDiff)
                     continue;
 
-                results.Add(new MatchedTrial(tr, matchedState, hpDiff));
+                if (tr.StartHp != matchedState.CurrentHp || tr.StartMaxHp != matchedState.MaxHp)
+                    continue;
+                results.Add(new MatchedTrial(tr, matchedState with { Gold = tr.Gold }, hpDiff));
             }
 
             results.Sort((a, b) => string.Compare(b.Trial.TimestampUtc, a.Trial.TimestampUtc, StringComparison.Ordinal));
@@ -632,7 +651,16 @@ internal sealed class StateTrialStore
             EncounterId: t.EncounterId,
             TrialId: t.TrialId,
             CardsStolen: t.CardsStolen ?? (IReadOnlyList<string>)Array.Empty<string>(),
-            IsCancelled: t.IsCancelled || t.Outcome == SandboxOutcome.Cancelled);
+            IsCancelled: t.IsCancelled || t.Outcome == SandboxOutcome.Cancelled,
+            IsSameSeedReplay: t.SourceKind == TrialSourceKind.PostFightSameSeed,
+            SourceKind: t.SourceKind,
+            EffectiveStateId: t.StateId,
+            StartGold: t.Gold,
+            ReusePracticeSeed: t.ReusePracticeSeed,
+            BeforeChoiceHp: t.BeforeChoiceHp,
+            OriginStateId: t.OriginStateId,
+            OriginGold: t.OriginGold,
+            ParentTrialId: t.ParentTrialId);
     }
 
     private bool ApplyTrialCancelledLocked(string trialId, bool isCancelled)
@@ -684,6 +712,20 @@ internal sealed class StateTrialStore
     {
         if (!_trialIds.Add(tr.TrialId))
             return;
+        // Old records predate the explicit reuse flag. Preserve the first exposure
+        // in append order, before queries split by encounter, choice, or HP.
+        if (!tr.IsReal && tr.SourceKind != TrialSourceKind.PostFightSameSeed)
+        {
+            string seed = AltSeedSession.CanonicalizeSeed(tr.AltSeed);
+            if (seed.Length == 0 || seed == AltSeedSession.CanonicalizeSeed(tr.RealSeed))
+                tr = tr with { ReusePracticeSeed = true };
+            else if (!_firstPracticeBySeed.TryAdd((tr.RunId, seed), tr.TrialId))
+                tr = tr with
+                {
+                    ReusePracticeSeed = true,
+                    ParentTrialId = tr.ParentTrialId ?? _firstPracticeBySeed[(tr.RunId, seed)],
+                };
+        }
         _allTrials.Add(tr);
 
         if (_statesById.TryGetValue(tr.StateId, out StateSnapshot? st))
@@ -714,9 +756,7 @@ internal sealed class StateTrialStore
 }
 
 /// <summary>
-/// Append-only JSONL ledger of runs where the player explicitly opted in to accepting a
-/// post-fight refight outcome, permanently flagging those RunIds as invalid for vanilla unlocks,
-/// achievements, telemetry, and run history.
+/// Read-only exclusions for saves whose outcomes were replaced in older builds.
 /// </summary>
 internal sealed class InvalidatedRunStore
 {
@@ -791,28 +831,14 @@ internal sealed class InvalidatedRunStore
             return _byRunId.TryGetValue(runId, out InvalidatedRunRecord? rec) ? rec : null;
     }
 
-    public IReadOnlyList<InvalidatedRunRecord> GetAll()
+    public bool Excludes(string runId, long startedAtSeconds)
     {
-        lock (_gate)
-            return _byRunId.Values.ToList();
-    }
-
-    public void MarkInvalidated(InvalidatedRunRecord record)
-    {
-        if (string.IsNullOrEmpty(record.RunId))
-            throw new ArgumentException("InvalidatedRunRecord.RunId must be non-empty.");
-
-        lock (_gate)
-        {
-            bool alreadyPresent = _byRunId.ContainsKey(record.RunId);
-            _byRunId[record.RunId] = record;
-            if (!alreadyPresent)
-            {
-                Directory.CreateDirectory(_directoryPath);
-                using var sw = new StreamWriter(_filePath, append: true, Encoding.UTF8);
-                sw.WriteLine(JsonSerializer.Serialize(record, JsonOptions));
-                sw.Flush();
-            }
-        }
+        // The old key grouped every run on a seed. A new attempt started after
+        // an override must not inherit the previous attempt’s exclusion.
+        var record = GetRecord(runId);
+        if (record == null) return false;
+        return !DateTimeOffset.TryParse(record.InvalidatedAtUtc, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal, out var changed) ||
+            startedAtSeconds <= changed.ToUnixTimeSeconds();
     }
 }

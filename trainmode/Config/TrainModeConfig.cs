@@ -11,11 +11,11 @@ internal static class TrainModeConfig
     private static bool _loaded;
     private static bool _canSave = true;
     private static bool _roomStagingEnabled = true;
+    private static bool _majorFightsOnly;
     private static bool _whatIfSimEnabled = true;
     private static bool _mapHoverPredictorEnabled = true;
     private static bool _monsterHoverGraphEnabled = true;
     private static bool _postFightRefightEnabled = true;
-    private static bool _allowAcceptRefightResult = false;
 
     internal static event Action? Changed;
 
@@ -29,6 +29,19 @@ internal static class TrainModeConfig
             _roomStagingEnabled = value;
             Save();
             Log.Info($"[TrainingMode] room staging: {(value ? "on" : "off")}");
+            Changed?.Invoke();
+        }
+    }
+
+    internal static bool MajorFightsOnly
+    {
+        get { EnsureLoaded(); return _majorFightsOnly; }
+        set
+        {
+            EnsureLoaded();
+            if (_majorFightsOnly == value) return;
+            _majorFightsOnly = value;
+            Save();
             Changed?.Invoke();
         }
     }
@@ -89,20 +102,6 @@ internal static class TrainModeConfig
         }
     }
 
-    internal static bool AllowAcceptRefightResult
-    {
-        get { EnsureLoaded(); return _allowAcceptRefightResult; }
-        set
-        {
-            EnsureLoaded();
-            if (_allowAcceptRefightResult == value) return;
-            _allowAcceptRefightResult = value;
-            Save();
-            Log.Info($"[TrainingMode] allow accepting refight result (invalidates run): {(value ? "on" : "off")}");
-            Changed?.Invoke();
-        }
-    }
-
     private static void EnsureLoaded()
     {
         if (_loaded) return;
@@ -120,12 +119,12 @@ internal static class TrainModeConfig
             return;
         }
 
+        _majorFightsOnly = cfg.GetValue("trainmode", "major_fights_only", false).AsBool();
         _roomStagingEnabled = cfg.GetValue("trainmode", "room_staging", true).AsBool();
         _whatIfSimEnabled = cfg.GetValue("trainmode", "what_if_sim", true).AsBool();
         _mapHoverPredictorEnabled = cfg.GetValue("trainmode", "map_predictor", true).AsBool();
         _monsterHoverGraphEnabled = cfg.GetValue("trainmode", "monster_hover_graph", true).AsBool();
         _postFightRefightEnabled = cfg.GetValue("trainmode", "post_fight_refight", true).AsBool();
-        _allowAcceptRefightResult = cfg.GetValue("trainmode", "allow_accept_refight", false).AsBool();
     }
 
     private static void Save()
@@ -140,12 +139,14 @@ internal static class TrainModeConfig
             Log.Info($"[TrainingMode] WARNING: could not preserve preferences ({loadResult}); save skipped");
             return;
         }
+        cfg.SetValue("trainmode", "major_fights_only", _majorFightsOnly);
         cfg.SetValue("trainmode", "room_staging", _roomStagingEnabled);
         cfg.SetValue("trainmode", "what_if_sim", _whatIfSimEnabled);
         cfg.SetValue("trainmode", "map_predictor", _mapHoverPredictorEnabled);
         cfg.SetValue("trainmode", "monster_hover_graph", _monsterHoverGraphEnabled);
         cfg.SetValue("trainmode", "post_fight_refight", _postFightRefightEnabled);
-        cfg.SetValue("trainmode", "allow_accept_refight", _allowAcceptRefightResult);
+        if (cfg.HasSectionKey("trainmode", "allow_accept_refight"))
+            cfg.EraseSectionKey("trainmode", "allow_accept_refight");
         Error result = cfg.Save(Path);
         if (result != Error.Ok)
             Log.Info($"[TrainingMode] WARNING: could not save preferences ({result})");

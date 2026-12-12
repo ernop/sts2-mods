@@ -574,6 +574,12 @@ if ($swapperText -notmatch 'NeutralizeCardVfxBeforeRescue' -or
     $fail = 1
     $vfxOk = $false
 }
+$timerSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.TopBar.NRunTimer"))
+if ($timerSrc -notmatch 'CallDeferred\("DeferredInit"\)' -or $swapperText -notmatch 'timer\.Free\(\)') {
+    Write-Host "FAIL  Audit deferred startup of the practice timer on same-frame rollback"
+    $fail = 1
+    $vfxOk = $false
+}
 if ($vfxOk) {
     Write-Host "PASS  NCard VFX pool-rescue safety invariants verified across sts2.dll & RunContextSwapper.cs"
 }
@@ -616,8 +622,11 @@ if ($whatIfUiText -notmatch 'TrainModeWhatIfTargetSelect' -or $whatIfUiText -not
 }
 
 $tmConfigText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Config/TrainModeConfig.cs"))
-if ($tmConfigText -notmatch '_allowAcceptRefightResult\s*=\s*false') {
-    Write-Host "FAIL  TrainModeConfig._allowAcceptRefightResult must default to false (opt-in rule override only)"
+$sanitizerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SandboxSanitizer.cs"))
+if ($sanitizerText -notmatch '(?s)save\.SerializableRng = new RunRngSet.*save\.Players\[0\]\.Rng = new PlayerRngSet.*RunState\.FromSerializable\(save\)' -or
+    $sanitizerText -notmatch 'new SavedActMap' -or $sanitizerText -notmatch 'new BlitzActMap' -or
+    $sanitizerText -match '\.Map\s*=\s*realState\.Map' -or $sanitizerText -notmatch 'DailyTime\.HasValue') {
+    Write-Host "FAIL  Rebind RNG streams before restoring odds and rebuild the private map for eligible runs"
     $fail = 1
     $refightOk = $false
 }
@@ -641,6 +650,18 @@ foreach ($guardTarget in @(
 }
 
 $runMgrOnEndedSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Runs.RunManager"))
+$saveManagerSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Saves.SaveManager"))
+$profileSrc = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SandboxProfile.cs"))
+if ($saveManagerSrc -notmatch 'return _mockInstance;' -or
+    $runMgrOnEndedSrc -notmatch '(?s)SetUpSavedSingleplayer\(.*?shouldSave: true' -or
+    $profileSrc -notmatch 'new MockGodotFileIo' -or
+    $swapperText -notmatch 'SetShouldSave\.Invoke\(rm, new object\[\] \{ false \}\)' -or
+    $guardsText -notmatch 'BlockPersistence => IsInSandbox \|\| SandboxProfile\.IsDetachedCall;' -or
+    $guardsText -notmatch 'NAbandonRunConfirmPopup') {
+    Write-Host "FAIL  Audit the private practice profile, save gate, modal guard and delayed callbacks"
+    $fail = 1
+    $refightOk = $false
+}
 foreach ($sinkCall in @("UpdateProgressWithRunData", "AfterRunEnded", "CreateRunHistoryEntry", "UploadRunMetrics", "DeleteCurrentRun", "IncrementArchitectDamage")) {
     if ($runMgrOnEndedSrc -notmatch [Regex]::Escape($sinkCall)) {
         Write-Host "FAIL  RunManager progress sink $sinkCall changed or moved in sts2.dll — audit SandboxGuards"
@@ -650,8 +671,11 @@ foreach ($sinkCall in @("UpdateProgressWithRunData", "AfterRunEnded", "CreateRun
 }
 
 $refightCtrlText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Refight/RefightController.cs"))
-if ($refightCtrlText -notmatch 'IsAbandoned' -or $refightCtrlText -notmatch 'AllowAcceptRefightResult') {
-    Write-Host "FAIL  RefightController.cs must guard defeat interception behind !rm.IsAbandoned and TrainModeConfig.AllowAcceptRefightResult"
+$refightUiText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Refight/NRefightOverlay.cs"))
+if (($tmConfigText + $guardsText + $refightCtrlText + $refightUiText) -match 'AllowAcceptRefightResult|DefeatIntercept|RefightSaveMerger|CapturePostCombatSave|AcceptRefightAndContinue' -or
+    $refightCtrlText -match 'SaveManager\.Instance\.|\.OnEnded\(' -or
+    $refightCtrlText -notmatch 'TrialComparison\.ForState' -or $refightCtrlText -notmatch 'ReferenceEquals\(_activeSnapshot\.Owner') {
+    Write-Host "FAIL  Refights must be practice-only and belong to the current fight and starting state"
     $fail = 1
     $refightOk = $false
 }

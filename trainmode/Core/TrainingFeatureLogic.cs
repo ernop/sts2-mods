@@ -19,61 +19,27 @@ internal sealed record DeckCardSpec(
     int UpgradeLevel,
     int? FloorAddedToDeck);
 
-internal sealed record ResolvedCardChoiceGroup(
-    int Floor,
-    int? PickedOptionIndex,
-    int? MatchedDeckIndex,
-    bool PickedCardUpgradedSince,
-    IReadOnlyList<CardChoiceOptionSpec> Options);
+internal sealed record ObservedReward(
+    int HistoryStart,
+    IReadOnlyList<(string CardId, int Upgrade)> Options);
 
 internal static class LastCardChoiceLogic
 {
-    public static IReadOnlyList<CardChoiceOptionSpec> ExtractLastRewardSlice(IReadOnlyList<CardChoiceOptionSpec> floorChoices)
+    public static IReadOnlyList<CardChoiceOptionSpec> ExtractLastRewardSlice(
+        IReadOnlyList<CardChoiceOptionSpec> floorChoices, ObservedReward? observed = null)
     {
-        if (floorChoices.Count == 0)
+        // The log flattens a whole floor and writes the chosen card first, regardless
+        // of display order. Only a witnessed boundary can separate multiple offers.
+        if (observed == null || observed.HistoryStart < 0 ||
+            floorChoices.Count - observed.HistoryStart != observed.Options.Count)
             return Array.Empty<CardChoiceOptionSpec>();
-
-        var pickedIndices = new List<int>();
-        for (int i = 0; i < floorChoices.Count; i++)
-        {
-            if (floorChoices[i].WasPicked)
-                pickedIndices.Add(i);
-        }
-
-        if (pickedIndices.Count == 0)
-        {
-            int count = Math.Min(3, floorChoices.Count);
-            return floorChoices.Count > 4
-                ? floorChoices.Skip(floorChoices.Count - count).ToList()
-                : floorChoices;
-        }
-
-        int lastPicked = pickedIndices[^1];
-        int trailingAfterLast = floorChoices.Count - 1 - lastPicked;
-        if (trailingAfterLast >= 4)
-            return floorChoices.Skip(floorChoices.Count - 3).ToList();
-
-        if (pickedIndices.Count >= 2)
-        {
-            int prevPicked = pickedIndices[^2];
-            if (floorChoices.Count % 3 == 0)
-            {
-                int chunkStart = (lastPicked / 3) * 3;
-                if (chunkStart > prevPicked)
-                    return floorChoices.Skip(chunkStart).Take(3).ToList();
-            }
-            return floorChoices.Skip(prevPicked + 1).ToList();
-        }
-
-        if (floorChoices.Count > 4)
-        {
-            int start = Math.Max(0, Math.Min(lastPicked, floorChoices.Count - 3));
-            if (floorChoices.Count % 3 == 0 && (lastPicked / 3) * 3 >= 3)
-                start = (lastPicked / 3) * 3;
-            return floorChoices.Skip(start).ToList();
-        }
-
-        return floorChoices;
+        var slice = floorChoices.Skip(observed.HistoryStart).ToArray();
+        if (slice.Length < 2 || slice.Count(c => c.WasPicked) > 1 ||
+            !observed.Options.ToHashSet().SetEquals(slice.Select(c => (c.CardId, c.UpgradeLevel))) ||
+            slice.Any(c => string.IsNullOrEmpty(c.CardId)) ||
+            slice.Select(c => c.CardId).Distinct(StringComparer.Ordinal).Count() != slice.Length)
+            return Array.Empty<CardChoiceOptionSpec>();
+        return slice;
     }
 
     public static (int? MatchedDeckIndex, bool UpgradedSince) MatchPickedDeckIndex(
@@ -81,38 +47,19 @@ internal static class LastCardChoiceLogic
         CardChoiceOptionSpec picked,
         int choiceFloor)
     {
-        // 1. Exact CardId + acquisition floor + upgrade level (prefer newest copy).
-        for (int i = deck.Count - 1; i >= 0; i--)
+        // Two copies gained on the same floor cannot be distinguished by today's
+        // upgrade level: the player could have upgraded either one since then.
+        DeckCardSpec? match = null;
+        foreach (DeckCardSpec d in deck)
         {
-            DeckCardSpec d = deck[i];
-            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal) &&
-                d.FloorAddedToDeck == choiceFloor &&
-                d.UpgradeLevel == picked.UpgradeLevel)
-            {
-                return (d.DeckIndex, false);
-            }
+            if (!string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal) ||
+                d.FloorAddedToDeck != choiceFloor || d.UpgradeLevel < picked.UpgradeLevel)
+                continue;
+            if (match != null)
+                return (null, false);
+            match = d;
         }
-
-        // 2. Exact CardId + acquisition floor (picked card was later upgraded at Rest Site / Event).
-        for (int i = deck.Count - 1; i >= 0; i--)
-        {
-            DeckCardSpec d = deck[i];
-            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal) &&
-                d.FloorAddedToDeck == choiceFloor)
-            {
-                return (d.DeckIndex, d.UpgradeLevel > picked.UpgradeLevel);
-            }
-        }
-
-        // 3. Fallback: latest copy matching CardId regardless of floor metadata.
-        for (int i = deck.Count - 1; i >= 0; i--)
-        {
-            DeckCardSpec d = deck[i];
-            if (string.Equals(d.CardId, picked.CardId, StringComparison.Ordinal))
-                return (d.DeckIndex, d.UpgradeLevel > picked.UpgradeLevel);
-        }
-
-        return (null, false);
+        return match == null ? (null, false) : (match.DeckIndex, match.UpgradeLevel > picked.UpgradeLevel);
     }
 }
 
@@ -120,7 +67,6 @@ internal sealed record DebriefMetrics(
     string RealHeadline,
     string ComparisonHeadline,
     IReadOnlyList<SandboxRunSummary> MatchingSims,
-    IReadOnlyList<SandboxRunSummary> BaselineSims,
     IReadOnlyList<SandboxRunSummary> AllWithReal);
 
 internal static class PostCombatDebriefLogic
@@ -128,112 +74,43 @@ internal static class PostCombatDebriefLogic
     public static DebriefMetrics Build(
         SandboxRunSummary realOutcome,
         IReadOnlyList<SandboxRunSummary> stagedSims,
-        string? encounterId,
-        string encounterName)
+        string? encounterId)
     {
-        var matching = new List<SandboxRunSummary>();
-        foreach (SandboxRunSummary s in stagedSims)
-        {
-            if (s.IsCancelledEffective)
-                continue;
-            bool idMatch = !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(s.EncounterId)
-                ? string.Equals(s.EncounterId, encounterId, StringComparison.Ordinal)
-                : string.Equals(s.TargetName, encounterName, StringComparison.OrdinalIgnoreCase);
-            if (idMatch)
-                matching.Add(s);
-        }
-
-        var baseline = matching
-            .Where(s => string.Equals(s.CandidateLabel, "Current State", StringComparison.Ordinal) ||
-                        s.CandidateLabel.StartsWith("Current Deck", StringComparison.Ordinal))
-            .ToList();
-
-        SandboxRunSummary realTagged = realOutcome with
+        var real = realOutcome with
         {
             IsReal = true,
             IsCrossRun = false,
-            CandidateLabel = "REAL (Actual)",
+            CandidateLabel = "Live fight",
+            SourceKind = TrialSourceKind.RealCombat,
+        };
+        List<SandboxRunSummary> matching = TrialComparison.Scored(stagedSims.Where(s =>
+            !s.IsReal && !s.IsCrossRun &&
+            s.SourceKind is TrialSourceKind.StagingPractice or TrialSourceKind.WhatIfSim &&
+            real.EncounterId == encounterId &&
+            TrialComparison.Matches(s, encounterId, real.EffectiveStateId, real.StartHp, real.StartMaxHp, real.StartGold)));
+
+        string potions = TrialTableLogic.FormatPotionDelta(real);
+        string potSeg = potions == "—" ? "" : $" · {potions}";
+        string stolen = real.HasStolenCards ? $" · Stolen: {string.Join(", ", real.StolenCards)}" : "";
+        string realHeadline =
+            $"REAL: {TrialTableLogic.FormatOutcome(real)} · {TrialTableLogic.FormatHpDelta(real)} HP " +
+            $"({real.StartHp}→{real.EndHpFinal}/{real.EndMaxHp}) · {real.TurnsTaken} turns{potSeg}{stolen}";
+
+        OutcomeRangeStats stats = AltSeedSession.ComputeOutcomeRangeStats(matching);
+        string comparison = stats.Trials switch
+        {
+            0 => "No completed fresh practice with this starting state.",
+            1 => $"One fresh practice · {TrialTableLogic.FormatOutcome(matching[0])} · " +
+                $"{TrialTableLogic.FormatHpDelta(matching[0])} HP · {matching[0].PotionsUsed.Count} potions used",
+            _ => $"{stats.Wins}/{stats.Trials} practice wins" +
+                 (stats.Wins > 0 ? $" · median HP change on wins {stats.MedianNetHpDelta.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)}" : "") +
+                 (stats.TrialsWithStolenCards > 0 ? $" · {stats.TrialsWithStolenCards} with cards stolen" : ""),
         };
 
-        string outcomeStr = TrialTableLogic.FormatOutcome(realTagged);
-        string hpStr = TrialTableLogic.FormatHpDelta(realTagged);
-        string hpSuffix = realTagged.NetHpDelta == 0 ? "0" : hpStr;
-        string potStr = TrialTableLogic.FormatPotionDelta(realTagged);
-        string potSeg = potStr == "—" ? "" : $" · {potStr}";
-        string stolenSeg = realTagged.HasStolenCards ? $" · Stolen: {string.Join(", ", realTagged.StolenCards)}" : "";
-        string realHeadline =
-            $"REAL: {outcomeStr} · {hpSuffix} HP ({realTagged.StartHp}→{realTagged.EndHpFinal}/{realTagged.EndMaxHp}) · {realTagged.TurnsTaken.ToString(CultureInfo.InvariantCulture)}t{potSeg}{stolenSeg}";
-
-        IReadOnlyList<SandboxRunSummary> refGroup = baseline.Count > 0 ? baseline : matching;
-        string refNoun = baseline.Count > 0 ? "baseline sim" : "sim";
-        string comparisonHeadline;
-        if (refGroup.Count == 0)
-        {
-            comparisonHeadline = "No matching sims on file for this encounter.";
-        }
-        else
-        {
-            OutcomeRangeStats st = AltSeedSession.ComputeOutcomeRangeStats(refGroup);
-            int beatCount = 0;
-            if (realTagged.Outcome != SandboxOutcome.Defeat)
-            {
-                int realLoss = Math.Max(0, -realTagged.NetHpDelta);
-                int realNet = realTagged.NetHpDelta;
-                foreach (SandboxRunSummary sim in refGroup)
-                {
-                    if (sim.Outcome == SandboxOutcome.Defeat)
-                    {
-                        beatCount++;
-                    }
-                    else if (!realTagged.HasStolenCards && sim.HasStolenCards)
-                    {
-                        beatCount++;
-                    }
-                    else if (realTagged.HasStolenCards && !sim.HasStolenCards)
-                    {
-                        // Real run lost a card to theft while the sim kept its deck intact.
-                    }
-                    else if (realTagged.NetHpDelta > 0)
-                    {
-                        if (sim.NetHpDelta < realNet)
-                            beatCount++;
-                    }
-                    else if (Math.Max(0, -sim.NetHpDelta) > realLoss)
-                    {
-                        beatCount++;
-                    }
-                }
-            }
-
-            string medLoss = FormatCompactLoss(st.MedianHpLost);
-            string rangeStr = st.MinHpLost == st.MaxHpLost
-                ? FormatCompactSignedInt(-st.MinHpLost)
-                : $"{FormatCompactSignedInt(-st.MinHpLost)}..{FormatCompactSignedInt(-st.MaxHpLost)}";
-            string defeatPart = st.Defeats > 0 ? $", {st.Defeats.ToString(CultureInfo.InvariantCulture)}L" : "";
-            string stolenPart = st.TrialsWithStolenCards > 0 ? $", {st.TrialsWithStolenCards.ToString(CultureInfo.InvariantCulture)} stolen" : "";
-            string plural = refGroup.Count == 1 ? "" : "s";
-            comparisonHeadline =
-                $"vs {refGroup.Count.ToString(CultureInfo.InvariantCulture)} {refNoun}{plural}: median {medLoss} HP (range {rangeStr}{defeatPart}{stolenPart}) — beat {beatCount.ToString(CultureInfo.InvariantCulture)}/{refGroup.Count.ToString(CultureInfo.InvariantCulture)}";
-        }
-
-        var allWithReal = new List<SandboxRunSummary>(1 + matching.Count) { realTagged };
+        var allWithReal = new List<SandboxRunSummary>(1 + matching.Count) { real };
         allWithReal.AddRange(matching);
-
-        return new DebriefMetrics(realHeadline, comparisonHeadline, matching, baseline, allWithReal);
+        return new DebriefMetrics(realHeadline, comparison, matching, allWithReal);
     }
-
-    private static string FormatCompactLoss(double hpLost)
-    {
-        if (Math.Abs(hpLost) < 0.05)
-            return "0";
-        double rounded = Math.Round(hpLost, 1);
-        return Math.Abs(rounded - Math.Round(rounded)) < 0.05
-            ? "-" + ((int)Math.Round(rounded)).ToString(CultureInfo.InvariantCulture)
-            : "-" + rounded.ToString("0.0", CultureInfo.InvariantCulture);
-    }
-
-    private static string FormatCompactSignedInt(int v) =>
-        v == 0 ? "0" : v.ToString(CultureInfo.InvariantCulture);
 }
 
 internal sealed record ShopCartItemSpec(
@@ -241,17 +118,21 @@ internal sealed record ShopCartItemSpec(
     string Kind,
     string ShortTitle,
     int Cost,
-    bool IsPotion);
+    bool IsPotion,
+    decimal NextPriceFactor = 1m,
+    int ExtraPotionSlots = 0);
 
 internal sealed record ShopCartEvaluation(
     int TotalCost,
     int RemainingGold,
     int SelectedPotions,
-    bool CanAffordMoreGold,
-    bool HasPotionCapacity,
+    int PotionSlots,
+    bool LegalOrder,
     string CompactLabel,
     string FullDescription,
-    string PackageKey = "");
+    string PackageKey,
+    IReadOnlyList<ShopCartItemSpec> Purchases,
+    decimal PriceFactor);
 
 internal static class ShopPackageLogic
 {
@@ -263,20 +144,14 @@ internal static class ShopPackageLogic
         int removalCostIfActive,
         ShopCartItemSpec candidate)
     {
-        int spent = selected.Sum(s => s.Cost) + removalCostIfActive;
-        int remaining = playerGold - spent;
-        if (remaining < candidate.Cost)
-            return false;
-
-        if (candidate.IsPotion)
-        {
-            int selectedPotions = selected.Count(s => s.IsPotion);
-            if (currentPotions + selectedPotions >= maxPotionSlots)
-                return false;
-        }
-
-        return true;
+        var quote = EvaluateCart(playerGold, currentPotions, maxPotionSlots, selected,
+            removalCostIfActive > 0 ? "Removal" : null, removalCostIfActive);
+        return CanAppend(quote, currentPotions, candidate);
     }
+
+    public static bool CanAppend(ShopCartEvaluation quote, int currentPotions, ShopCartItemSpec item) =>
+        quote.LegalOrder && quote.RemainingGold >= (int)(item.Cost * quote.PriceFactor) &&
+        (!item.IsPotion || currentPotions + quote.SelectedPotions < quote.PotionSlots);
 
     public static ShopCartEvaluation EvaluateCart(
         int playerGold,
@@ -285,87 +160,44 @@ internal static class ShopPackageLogic
         IReadOnlyList<ShopCartItemSpec> selected,
         string? removedCardTitle,
         int removalCost,
-        bool hasShopRefillRelic = false)
+        bool hasShopRefillRelic = false,
+        int? removalIndex = null)
     {
-        // Canonical ordering so selecting the same shop items in any order yields the same package identity.
-        List<ShopCartItemSpec> ordered = selected
-            .OrderBy(s => KindSortOrder(s.Kind))
-            .ThenBy(s => s.ShortTitle, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(s => s.Cost)
-            .ThenBy(s => s.Key, StringComparer.Ordinal)
-            .ToList();
+        // Apply discounts and new slots only to later purchases. The sandbox
+        // validates this quote against vanilla hooks before charging each item.
+        var ordered = selected.ToList();
+        if (!string.IsNullOrEmpty(removedCardTitle))
+            ordered.Insert(removalIndex ?? ordered.Count, new ShopCartItemSpec(
+                "remove", "Remove", removedCardTitle, removalCost, false));
 
-        int totalCost = ordered.Sum(s => s.Cost) + (!string.IsNullOrEmpty(removedCardTitle) ? removalCost : 0);
-        int remainingGold = playerGold - totalCost;
-        int selectedPotions = ordered.Count(s => s.IsPotion);
-        bool hasPotionCap = currentPotions + selectedPotions < maxPotionSlots;
-
-        var tokens = new List<string>(ordered.Count + 1);
-        var keyParts = new List<string>(ordered.Count + 2);
+        var purchases = new List<ShopCartItemSpec>(ordered.Count);
+        int total = 0, potions = 0, slots = maxPotionSlots;
+        decimal factor = 1m;
+        bool legal = true;
         foreach (ShopCartItemSpec item in ordered)
         {
-            string title = item.ShortTitle.Trim();
-            tokens.Add("+" + title);
-            keyParts.Add($"{item.Kind}:{title}:{item.Cost.ToString(CultureInfo.InvariantCulture)}");
-        }
-        if (!string.IsNullOrEmpty(removedCardTitle))
-        {
-            string rem = removedCardTitle.Trim();
-            tokens.Add("-" + rem);
-            keyParts.Add($"Remove:{rem}:{removalCost.ToString(CultureInfo.InvariantCulture)}");
+            int cost = (int)(item.Cost * factor);
+            purchases.Add(item with { Cost = cost });
+            total += cost;
+            if (item.IsPotion) potions++;
+            if (currentPotions + potions > slots || total > playerGold) legal = false;
+            factor *= item.NextPriceFactor;
+            slots += item.ExtraPotionSlots;
         }
 
-        string packageKey = keyParts.Count == 0
-            ? "BUY_NOTHING"
-            : string.Join("|", keyParts);
-
-        // Include every item + total gold cost so distinct multi-item packages never collide
-        // into the same CompactLabel (UI cells handle visual width with TrimEllipsis + P1/P2 badges).
-        string compact = tokens.Count == 0
-            ? "Buy Nothing"
-            : $"{string.Join(", ", tokens)} ({totalCost.ToString(CultureInfo.InvariantCulture)}g)";
-
-        string fullDesc;
-        if (tokens.Count == 0)
-        {
-            fullDesc = $"Buy Nothing (0g / {playerGold.ToString(CultureInfo.InvariantCulture)}g)";
-        }
-        else
-        {
-            var sb = new StringBuilder();
-            for (int i = 0; i < ordered.Count; i++)
-            {
-                if (i > 0) sb.Append(", ");
-                sb.Append('+').Append(ordered[i].ShortTitle.Trim()).Append(" (").Append(ordered[i].Cost).Append("g)");
-            }
-            if (!string.IsNullOrEmpty(removedCardTitle))
-            {
-                if (ordered.Count > 0) sb.Append(", ");
-                sb.Append('-').Append(removedCardTitle.Trim()).Append(" (").Append(removalCost).Append("g)");
-            }
-            fullDesc = $"{sb} — Total {totalCost.ToString(CultureInfo.InvariantCulture)}g (left {remainingGold.ToString(CultureInfo.InvariantCulture)}g)";
-            if (hasShopRefillRelic && remainingGold > 0)
-                fullDesc += " · visible stock only (restocks unpreviewed)";
-        }
-
-        return new ShopCartEvaluation(
-            totalCost,
-            remainingGold,
-            selectedPotions,
-            remainingGold > 0,
-            hasPotionCap,
-            compact,
-            fullDesc,
-            packageKey);
+        static string Token(ShopCartItemSpec item) => (item.Kind == "Remove" ? "-" : "+") + item.ShortTitle;
+        string packageKey = purchases.Count == 0 ? "BUY_NOTHING" : string.Join("|",
+            purchases.Select(item => $"{item.Key}:{item.Kind}:{item.ShortTitle}:{item.Cost}"));
+        string compact = purchases.Count == 0 ? "Buy Nothing" :
+            $"{string.Join(", ", purchases.Select(Token))} ({total}g)";
+        string details = purchases.Count == 0 ? $"Buy Nothing (0g / {playerGold}g)" :
+            string.Join(" → ", purchases.Select(item => $"{Token(item)} ({item.Cost}g)")) +
+            $" · Total {total}g (left {playerGold - total}g)";
+        if (hasShopRefillRelic && total < playerGold)
+            details += " · visible stock only";
+        return new ShopCartEvaluation(total, playerGold - total, potions, slots, legal, compact,
+            details, packageKey, purchases, factor);
     }
-
-    private static int KindSortOrder(string kind) => kind switch
-    {
-        "Card" => 0,
-        "Relic" => 1,
-        "Potion" => 2,
-        _ => 3,
-    };
 }
 
 internal sealed record MonsterPatternChain(
@@ -678,6 +510,8 @@ internal sealed record BehaviorRandomRule(
     int Cooldown,
     float RawWeight);
 
+internal readonly record struct BehaviorHistoryEntry(string Id, bool IsMove = true);
+
 internal sealed record BehaviorLiveRandomResult(
     string StateId,
     double BaseProbability,
@@ -795,23 +629,13 @@ internal static class MonsterBehaviorGraphLogic
 
     public static IReadOnlyDictionary<string, BehaviorLiveRandomResult> ComputeLiveRandomOdds(
         IReadOnlyList<BehaviorRandomRule> rules,
-        IReadOnlyList<string> executedMoveLog,
-        string? currentNextMoveId)
+        IReadOnlyList<BehaviorHistoryEntry> stateLog)
     {
         var result = new Dictionary<string, BehaviorLiveRandomResult>(StringComparer.Ordinal);
         if (rules.Count == 0)
             return result;
 
-        var simLog = new List<string>(executedMoveLog.Count + 1);
-        foreach (string id in executedMoveLog)
-        {
-            if (!string.IsNullOrEmpty(id))
-                simLog.Add(id);
-        }
-        if (!string.IsNullOrEmpty(currentNextMoveId))
-            simLog.Add(currentNextMoveId);
-
-        bool hasHistory = simLog.Count > 0;
+        // Vanilla logs a roll before displaying its intent. Forced changes do not append a roll.
         var liveWeights = new List<(BehaviorRandomRule Rule, float LiveWeight, bool Blocked, string? Reason, string RuleLabel)>(rules.Count);
         float totalLive = 0f;
 
@@ -831,50 +655,33 @@ internal static class MonsterBehaviorGraphLogic
             bool blocked = false;
             string? reason = null;
 
-            if (hasHistory)
+            if (rule.RepeatType == BehaviorRepeatType.UseOnlyOnce)
             {
-                if (rule.RepeatType == BehaviorRepeatType.UseOnlyOnce)
-                {
-                    if (simLog.Contains(rule.StateId, StringComparer.Ordinal))
-                    {
-                        blocked = true;
-                        reason = "used";
-                    }
-                }
-                else if (rule.RepeatType != BehaviorRepeatType.CanRepeatForever)
-                {
-                    int limit = rule.RepeatType == BehaviorRepeatType.CannotRepeat ? 1 : Math.Max(1, rule.MaxTimes);
-                    if (simLog.Count >= limit)
-                    {
-                        bool allMatch = true;
-                        for (int k = 0; k < limit; k++)
-                        {
-                            if (!string.Equals(simLog[simLog.Count - 1 - k], rule.StateId, StringComparison.Ordinal))
-                            {
-                                allMatch = false;
-                                break;
-                            }
-                        }
-                        if (allMatch)
-                        {
-                            blocked = true;
-                            reason = limit == 1 ? "no repeat" : $"max {limit}x";
-                        }
-                    }
-                }
+                blocked = stateLog.Any(entry => entry.Id == rule.StateId);
+                if (blocked)
+                    reason = "used";
+            }
+            else if (rule.RepeatType != BehaviorRepeatType.CanRepeatForever)
+            {
+                int limit = rule.RepeatType == BehaviorRepeatType.CannotRepeat ? 1 : rule.MaxTimes;
+                blocked = stateLog.Count >= limit;
+                for (int i = 1; blocked && i <= limit; i++)
+                    blocked = stateLog[^i].Id == rule.StateId;
+                if (blocked)
+                    reason = limit == 1 ? "no repeat" : $"max {limit}x";
+            }
 
-                if (!blocked && rule.Cooldown > 0)
+            // Only cooldowns filter out non-move states. Repeat limits use the full log.
+            int remaining = rule.Cooldown;
+            for (int i = stateLog.Count - 1; !blocked && remaining > 0 && i >= 0; i--)
+            {
+                if (!stateLog[i].IsMove)
+                    continue;
+                remaining--;
+                if (stateLog[i].Id == rule.StateId)
                 {
-                    int take = Math.Min(rule.Cooldown, simLog.Count);
-                    for (int k = 0; k < take; k++)
-                    {
-                        if (string.Equals(simLog[simLog.Count - 1 - k], rule.StateId, StringComparison.Ordinal))
-                        {
-                            blocked = true;
-                            reason = $"cd {rule.Cooldown}";
-                            break;
-                        }
-                    }
+                    blocked = true;
+                    reason = $"cd {rule.Cooldown}";
                 }
             }
 
@@ -901,7 +708,7 @@ internal static class MonsterBehaviorGraphLogic
     public static BehaviorGraphLayout BuildLayout(
         IReadOnlyList<BehaviorGraphNodeInput> rawNodes,
         IReadOnlyList<BehaviorGraphEdgeInput> rawEdges,
-        IReadOnlyList<string>? executedMoveLog = null)
+        IReadOnlyList<BehaviorHistoryEntry>? stateLog = null)
     {
         if (rawNodes.Count == 0)
             return new BehaviorGraphLayout(Array.Empty<BehaviorGraphNodeLayout>(), Array.Empty<BehaviorGraphEdgeLayout>(), Array.Empty<BehaviorPoolGroupLayout>(), 280f, 120f);
@@ -928,7 +735,7 @@ internal static class MonsterBehaviorGraphLogic
         string? nowNextId = nowNode != null && !string.IsNullOrEmpty(nowNode.NextStateId) && byId.ContainsKey(nowNode.NextStateId)
             ? nowNode.NextStateId
             : null;
-        IReadOnlyList<string> moveLog = executedMoveLog ?? Array.Empty<string>();
+        stateLog ??= Array.Empty<BehaviorHistoryEntry>();
 
         // Collapse self-looping RandomBranch states into clean Random Pool group containers.
         var collapsedPools = new Dictionary<string, List<BehaviorGraphNodeInput>>(StringComparer.Ordinal);
@@ -940,6 +747,25 @@ internal static class MonsterBehaviorGraphLogic
             if (n.Kind != BehaviorNodeKind.RandomBranch)
                 continue;
             List<BehaviorGraphEdgeInput> outEdges = rawAdj[n.Id];
+            if (n.RandomRules is { Count: > 0 })
+            {
+                var liveMap = ComputeLiveRandomOdds(n.RandomRules, stateLog);
+                poolLiveOddsByBranch[n.Id] = liveMap;
+
+                // Options outside a collapsed pool show odds on their connecting edges.
+                if (n.Id == nowNextId)
+                {
+                    for (int i = 0; i < outEdges.Count; i++)
+                    {
+                        var edge = outEdges[i];
+                        if (!liveMap.TryGetValue(edge.ToId, out var option))
+                            continue;
+                        string pct = $"{option.LiveNextTurnProbability * 100.0:0.#}%";
+                        string label = string.IsNullOrEmpty(option.RuleLabel) ? pct : $"{pct} · {option.RuleLabel}";
+                        outEdges[i] = edge with { Label = label };
+                    }
+                }
+            }
             if (outEdges.Count < 2)
                 continue;
 
@@ -963,11 +789,6 @@ internal static class MonsterBehaviorGraphLogic
                 collapsedPools[n.Id] = directLoopMembers;
                 foreach (BehaviorGraphNodeInput m in directLoopMembers)
                     nodeToPoolId[m.Id] = n.Id;
-
-                if (n.RandomRules != null && n.RandomRules.Count > 0)
-                {
-                    poolLiveOddsByBranch[n.Id] = ComputeLiveRandomOdds(n.RandomRules, moveLog, nowNode?.Id);
-                }
             }
         }
 

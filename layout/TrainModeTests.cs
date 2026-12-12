@@ -15,6 +15,11 @@ internal static class TrainModeTests
     {
         Console.WriteLine("=== TrainMode pure math & alt-seed tests ===");
 
+        TrainMapRegression.RunAll(expect);
+        TrainChoicesRegression.RunAll(expect);
+        TrainComparisonRegression.RunAll(expect);
+        TrainGuidesRegression.RunAll(expect);
+
         // 1. Elite grab-bag exact progression: C -> 50% {A,B} -> B -> 100% A -> refill minus A -> 50% {B,C}
         var elitePool = new[] { Enc("A"), Enc("B"), Enc("C") };
 
@@ -86,9 +91,13 @@ internal static class TrainModeTests
         var paths = new[] { new[] { new MapPathStep { NodeKey = "2,2", MapPointType = "Unknown" } } };
         var target = new MapPathStep { NodeKey = "3,2", MapPointType = "Monster" };
         var sim = PublicDistributionMath.SimulateMultiHopDistribution(
-            paths, target, false, weakPool, regularPool, 3, elitePool,
-            new[] { "W1", "W2" }, Array.Empty<string>(), "W2", EmptyTags, null, null,
-            null, 0.10f, -1f, 0.02f, 0.03f, false, 0, null, trials: 1000, seed: 12345UL);
+            paths, target,
+            new PublicEncounterPool(regularPool, new[] { "W1", "W2" }, Array.Empty<string>(), weakPool, 3),
+            new PublicEncounterPool(elitePool, Array.Empty<string>(), Array.Empty<string>()),
+            new PublicRoomState(0.10f, -1f, 0.02f, 0.03f, false, 0, false),
+            new UnknownRollRules(-1f, 0.10f, -1f, 0.02f, 0.03f,
+                (_, _) => new HashSet<string> { "Event", "Monster", "Elite", "Treasure", "Shop" }),
+            trials: 1000, seed: 12345UL);
         double simSum = sim.ExpectedMonsterDistribution.Sum(x => x.Probability);
         expect(Math.Abs(simSum - 1.0) < 1e-4, $"multi-hop monster distribution sums to 1.0 (got {simSum:F4})");
         expect(sim.ExpectedMonsterDistribution.Any(x => x.Id == "W3" && x.Probability > 0.8),
@@ -182,9 +191,9 @@ internal static class TrainModeTests
         var t4 = MkTrial("ALT444", "Baseline", SandboxOutcome.Defeat, 60, 0, 7, potUsed: new[] { "BLOCK_POTION", "STRENGTH_POTION" }); // -60 HP
         histSession.RecordSummary(t4);
         OutcomeRangeStats evenStats = histSession.GetOutcomeRangeStats();
-        expect(evenStats.Trials == 4 && evenStats.Defeats == 1 && evenStats.MinHpLost == 0 && evenStats.MaxHpLost == 60,
-            "even stats with defeat");
-        expect(Math.Abs(evenStats.MedianHpLost - 6.0) < 1e-6, $"even median HP lost expected 6, got {evenStats.MedianHpLost}");
+        expect(evenStats.Trials == 4 && evenStats.Defeats == 1 && evenStats.MinHpLost == 0 && evenStats.MaxHpLost == 12,
+            "defeat counts separately from winning HP losses");
+        expect(Math.Abs(evenStats.MedianHpLost - 0.0) < 1e-6, $"winning median HP lost expected 0, got {evenStats.MedianHpLost}");
         expect(evenStats.TotalPotionsUsed == 3 && evenStats.TrialsUsingPotions == 2, "even potion totals");
 
         List<IndexedTrial> defSort = TrialTableLogic.Sort(histSession.History, TrialSortColumn.TrialNumber, descending: true);
@@ -385,7 +394,7 @@ internal static class TrainModeTests
             expect(merged.Count == 3, $"MergeWithMatches should dedup tr_real_1 -> 3 total, got {merged.Count}");
             expect(merged[0].TrialId == "tr_real_1" && !merged[0].IsCrossRun, "Current session entry stays non-cross-run during dedup");
             expect(TrialTableLogic.FormatSourceBadge(merged[0]) == "Real", "IsReal=true formats as 'Real'");
-            expect(TrialTableLogic.FormatSourceBadge(merged[1]) == "Sim", "IsReal=false formats as 'Sim'");
+            expect(TrialTableLogic.FormatSourceBadge(merged[1]) == "Past Sim", "Saved simulation is visibly distinguished from the current session");
 
             // GroupByTarget splits unrelated encounters cleanly
             List<MatchedTrial> bossRes = reloaded.QueryMatchingTrials(snap1, "THE_QUEEN_BOSS", StateMatchScope.ExactState);
@@ -409,7 +418,8 @@ internal static class TrainModeTests
             new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, true, 1),
             new CardChoiceOptionSpec("SHRUG_IT_OFF", "Shrug It Off", 0, false, 2),
         };
-        var sliceSingle = LastCardChoiceLogic.ExtractLastRewardSlice(ccSingle);
+        var observedReward = new ObservedReward(0, ccSingle.Select(c => (c.CardId, c.UpgradeLevel)).ToArray());
+        var sliceSingle = LastCardChoiceLogic.ExtractLastRewardSlice(ccSingle, observedReward);
         expect(sliceSingle.Count == 3 && sliceSingle[1].WasPicked, "Single picked reward preserves all 3 options");
 
         var ccSkipped = new[]
@@ -418,7 +428,7 @@ internal static class TrainModeTests
             new CardChoiceOptionSpec("POMMEL_STRIKE", "Pommel Strike", 0, false, 1),
             new CardChoiceOptionSpec("SHRUG_IT_OFF", "Shrug It Off", 0, false, 2),
         };
-        var sliceSkipped = LastCardChoiceLogic.ExtractLastRewardSlice(ccSkipped);
+        var sliceSkipped = LastCardChoiceLogic.ExtractLastRewardSlice(ccSkipped, observedReward);
         expect(sliceSkipped.Count == 3 && sliceSkipped.All(x => !x.WasPicked), "Skipped reward preserves all 3 options");
 
         var ccPrayerWheel = new[]
@@ -431,8 +441,7 @@ internal static class TrainModeTests
             new CardChoiceOptionSpec("IRON_WAVE", "Iron Wave", 0, false, 5),
         };
         var slicePw = LastCardChoiceLogic.ExtractLastRewardSlice(ccPrayerWheel);
-        expect(slicePw.Count == 3 && slicePw[0].CardId == "ANGER" && slicePw[1].WasPicked && slicePw[1].CardId == "HEADBUTT",
-            "Prayer Wheel slices strictly to second reward");
+        expect(slicePw.Count == 0, "Multiple rewards lack reliable offer boundaries");
 
         var ccTrailingSkip = ccSingle.Concat(new[]
         {
@@ -441,8 +450,7 @@ internal static class TrainModeTests
             new CardChoiceOptionSpec("FIEND_FIRE", "Fiend Fire", 0, false, 5),
         }).ToList();
         var sliceTailSkip = LastCardChoiceLogic.ExtractLastRewardSlice(ccTrailingSkip);
-        expect(sliceTailSkip.Count == 3 && sliceTailSkip[0].CardId == "BLUDGEON" && sliceTailSkip.All(x => !x.WasPicked),
-            "Picked reward followed by skipped reward slices to trailing skipped reward");
+        expect(sliceTailSkip.Count == 0, "Do not invent a trailing skipped offer from a flat history");
 
         var deckSpecs = new[]
         {
@@ -458,33 +466,32 @@ internal static class TrainModeTests
         expect(missingMatch.MatchedDeckIndex == null, "Removed picked card returns null index");
 
         // PostCombatDebriefLogic
-        var simBase1 = new SandboxRunSummary("S1", "Current State", "Jaw Worm", SandboxOutcome.Victory, 3, 50, 80, 48, 48, 80, 12, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", EncounterId: "JAW_WORM");
+        var simBase1 = new SandboxRunSummary("S1", "Current State", "Jaw Worm", SandboxOutcome.Victory, 3, 50, 80, 48, 48, 80, 12, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", EncounterId: "JAW_WORM", EffectiveStateId: "current");
         var simBase2 = simBase1 with { AltSeed = "S2", EndHpFinal = 40, EndHpBeforePostCombatHeals = 40 }; // -10
         var simBase3 = simBase1 with { AltSeed = "S3", EndHpFinal = 30, EndHpBeforePostCombatHeals = 30 }; // -20
         var simBase4 = simBase1 with { AltSeed = "S4", Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 };
-        var simAlt = simBase1 with { AltSeed = "S5", CandidateLabel = "Instead: +Anger", EndHpFinal = 49, EndHpBeforePostCombatHeals = 49 };
+        var simAlt = simBase1 with { AltSeed = "S5", EffectiveStateId = "changed", CandidateLabel = "Instead: +Anger", EndHpFinal = 49, EndHpBeforePostCombatHeals = 49 };
         var simBossOther = simBase1 with { AltSeed = "S6", TargetName = "The Queen", EncounterId = "THE_QUEEN_BOSS" };
 
         var realWin = simBase1 with { AltSeed = "REAL", CandidateLabel = "Real Play", IsReal = true, EndHpFinal = 42, EndHpBeforePostCombatHeals = 42, TurnsTaken = 4, PotionsUsed = new[] { "FirePotion" } };
-        DebriefMetrics winMetrics = PostCombatDebriefLogic.Build(realWin, new[] { simBase1, simBase2, simBase3, simBase4, simAlt, simBossOther }, "JAW_WORM", "Jaw Worm");
-        expect(winMetrics.MatchingSims.Count == 5 && winMetrics.BaselineSims.Count == 4, "Debrief filters matching encounter cleanly");
+        DebriefMetrics winMetrics = PostCombatDebriefLogic.Build(realWin, new[] { simBase1, simBase2, simBase3, simBase4, simAlt, simBossOther }, "JAW_WORM");
+        expect(winMetrics.MatchingSims.Count == 4, "Debrief filters matching encounter cleanly");
         expect(winMetrics.RealHeadline.Contains("REAL: Victory", StringComparison.Ordinal) &&
                winMetrics.RealHeadline.Contains("-8 HP", StringComparison.Ordinal) &&
                winMetrics.RealHeadline.Contains("-1 Fire", StringComparison.Ordinal),
             $"RealHeadline formatted cleanly: '{winMetrics.RealHeadline}'");
-        expect(winMetrics.ComparisonHeadline.Contains("vs 4 baseline sims", StringComparison.Ordinal) &&
-               winMetrics.ComparisonHeadline.Contains("beat 3/4", StringComparison.Ordinal),
-            $"ComparisonHeadline beat rank accurate: '{winMetrics.ComparisonHeadline}'");
-        expect(winMetrics.AllWithReal.Count == 6 && winMetrics.AllWithReal[0].IsReal && winMetrics.AllWithReal[0].CandidateLabel == "REAL (Actual)",
+        expect(winMetrics.ComparisonHeadline.Contains("3/4 practice wins", StringComparison.Ordinal) &&
+               winMetrics.ComparisonHeadline.Contains("on wins -10", StringComparison.Ordinal),
+            $"Comparison uses only comparable completed attempts: '{winMetrics.ComparisonHeadline}'");
+        expect(winMetrics.AllWithReal.Count == 5 && winMetrics.AllWithReal[0].IsReal && winMetrics.AllWithReal[0].CandidateLabel == "Live fight",
             "AllWithReal prepends highlighted REAL entry");
 
         DebriefMetrics defeatMetrics = PostCombatDebriefLogic.Build(
             realWin with { Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 },
             new[] { simBase1, simBase2, simBase3, simBase4 },
-            "JAW_WORM",
-            "Jaw Worm");
-        expect(defeatMetrics.ComparisonHeadline.Contains("beat 0/4", StringComparison.Ordinal),
-            "Real defeat beats 0/4 sims");
+            "JAW_WORM");
+        expect(defeatMetrics.ComparisonHeadline == winMetrics.ComparisonHeadline,
+            "The live outcome does not change the practice sample");
 
         // ShopPackageLogic
         var itemCard = new ShopCartItemSpec("c0", "Card", "Battle Trance", 60, false);
@@ -509,8 +516,8 @@ internal static class TrainModeTests
                evalMultiA.CompactLabel.Contains("-Strike", StringComparison.Ordinal) &&
                evalMultiA.CompactLabel.EndsWith("(150g)", StringComparison.Ordinal),
             $"Multi-item shop evaluation keeps all items and cost: '{evalMultiA.CompactLabel}'");
-        expect(evalMultiA.CompactLabel == evalMultiAReordered.CompactLabel && evalMultiA.PackageKey == evalMultiAReordered.PackageKey,
-            "Canonical shop cart order yields identical package label and key");
+        expect(evalMultiA.CompactLabel != evalMultiAReordered.CompactLabel && evalMultiA.PackageKey != evalMultiAReordered.PackageKey,
+            "Purchase order distinguishes shop simulations");
         expect(evalMultiA.CompactLabel != evalMultiB.CompactLabel && evalMultiA.PackageKey != evalMultiB.PackageKey &&
                evalMultiA.CompactLabel != evalMultiC.CompactLabel,
             "Distinct 3+ item shop packages sharing first items never collide");
@@ -597,23 +604,22 @@ internal static class TrainModeTests
             "Restored trial returns to session stats with stolen card intact");
 
         // PostCombatDebriefLogic excludes cancelled sims and handles stolen cards
-        var realClean = tClean with { IsReal = true, EndHpFinal = 55, EndHpBeforePostCombatHeals = 55, EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" };
-        var simClean = tClean with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" }; // -4 HP, clean
-        var simStolen = tStolen with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" }; // 0 HP, stolen card
-        var simCanc = tCancelled with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper" };
-        DebriefMetrics hopperDebrief = PostCombatDebriefLogic.Build(realClean, new[] { simClean, simStolen, simCanc }, "THIEVING_HOPPER_WEAK", "Thieving Hopper");
+        var realClean = tClean with { IsReal = true, EndHpFinal = 55, EndHpBeforePostCombatHeals = 55, EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper", EffectiveStateId = "current" };
+        var simClean = tClean with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper", EffectiveStateId = "current" }; // -4 HP, clean
+        var simStolen = tStolen with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper", EffectiveStateId = "current" }; // 0 HP, stolen card
+        var simCanc = tCancelled with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper", EffectiveStateId = "current" };
+        DebriefMetrics hopperDebrief = PostCombatDebriefLogic.Build(realClean, new[] { simClean, simStolen, simCanc }, "THIEVING_HOPPER_WEAK");
         expect(hopperDebrief.MatchingSims.Count == 2, "Debrief excludes cancelled sim");
-        expect(hopperDebrief.ComparisonHeadline.Contains("1 stolen", StringComparison.Ordinal) &&
-               hopperDebrief.ComparisonHeadline.Contains("beat 1/2", StringComparison.Ordinal),
-            $"Clean real win beats stolen-card sim despite 0 HP loss on stolen sim: '{hopperDebrief.ComparisonHeadline}'");
+        expect(hopperDebrief.ComparisonHeadline.Contains("1 with cards stolen", StringComparison.Ordinal),
+            $"Debrief distinguishes a stolen card from HP loss: '{hopperDebrief.ComparisonHeadline}'");
 
         var realStolen = realClean with { EndHpFinal = 60, EndHpBeforePostCombatHeals = 60, CardsStolen = new[] { "Strike" } };
-        DebriefMetrics realStolenDebrief = PostCombatDebriefLogic.Build(realStolen, new[] { simClean }, "THIEVING_HOPPER_WEAK", "Thieving Hopper");
+        DebriefMetrics realStolenDebrief = PostCombatDebriefLogic.Build(realStolen, new[] { simClean }, "THIEVING_HOPPER_WEAK");
         expect(realStolenDebrief.RealHeadline.Contains("Win (Stolen)", StringComparison.Ordinal) &&
                realStolenDebrief.RealHeadline.Contains("Stolen: Strike", StringComparison.Ordinal),
             $"Real debrief headline notes stolen card: '{realStolenDebrief.RealHeadline}'");
-        expect(realStolenDebrief.ComparisonHeadline.Contains("beat 0/1", StringComparison.Ordinal),
-            $"Real stolen-card run does not beat clean sim: '{realStolenDebrief.ComparisonHeadline}'");
+        expect(realStolenDebrief.ComparisonHeadline.Contains("One fresh practice", StringComparison.Ordinal),
+            $"A single practice outcome is described without ranking: '{realStolenDebrief.ComparisonHeadline}'");
 
         // StateTrialStore persists CardsStolen and SetTrialCancelled updates across reload
         string tempCancelDir = Path.Combine(Path.GetTempPath(), $"trainmode_cancel_store_{Guid.NewGuid():N}");
@@ -753,14 +759,14 @@ internal static class TrainModeTests
             new BehaviorRandomRule("M_B", 0.25, BehaviorRepeatType.UseOnlyOnce, 0, 0, 0.5f),
             new BehaviorRandomRule("M_C", 0.25, BehaviorRepeatType.CanRepeatForever, 0, 2, 0.5f),
         };
-        var liveOdds1 = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, new[] { "M_B" }, "M_A");
+        var liveOdds1 = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, new BehaviorHistoryEntry[] { new("M_B"), new("M_A") });
         expect(liveOdds1["M_A"].IsBlockedNextTurn && liveOdds1["M_A"].LiveNextTurnProbability == 0.0 && liveOdds1["M_A"].BlockedReason == "no repeat",
             "ComputeLiveRandomOdds blocks CannotRepeat current move M_A");
         expect(liveOdds1["M_B"].IsBlockedNextTurn && liveOdds1["M_B"].BlockedReason == "used",
             "ComputeLiveRandomOdds blocks UseOnlyOnce move M_B after prior use");
         expect(!liveOdds1["M_C"].IsBlockedNextTurn && Math.Abs(liveOdds1["M_C"].LiveNextTurnProbability - 1.0) < 1e-6,
             "ComputeLiveRandomOdds re-normalizes unblocked M_C to 100%");
-        var liveOddsCd = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, Array.Empty<string>(), "M_C");
+        var liveOddsCd = MonsterBehaviorGraphLogic.ComputeLiveRandomOdds(rules, new BehaviorHistoryEntry[] { new("M_C") });
         expect(liveOddsCd["M_C"].IsBlockedNextTurn && liveOddsCd["M_C"].BlockedReason == "cd 2",
             "ComputeLiveRandomOdds blocks move within cooldown window");
 
@@ -786,7 +792,7 @@ internal static class TrainModeTests
             new BehaviorGraphEdgeInput("POUNCE", "RNG", "", true, false),
             new BehaviorGraphEdgeInput("CURL", "RNG", "", true, false),
         };
-        BehaviorGraphLayout poolLayout = MonsterBehaviorGraphLogic.BuildLayout(poolNodes, poolEdges, new[] { "CURL" });
+        BehaviorGraphLayout poolLayout = MonsterBehaviorGraphLogic.BuildLayout(poolNodes, poolEdges, new BehaviorHistoryEntry[] { new("CURL"), new("WEB") });
         expect(poolLayout.Pools.Count == 1 && poolLayout.Pools[0].IsActiveNext,
             $"Self-looping RandomBranch collapses into 1 active Pool container (got {poolLayout.Pools.Count})");
         expect(poolLayout.Nodes.Count == 3 && poolLayout.Nodes.All(n => n.PoolGroupId == "RNG"),
@@ -904,7 +910,7 @@ internal static class TrainModeTests
         expect(condMap.Count == 2 && condMap["BEETLE_CHARGE"] == "1st <50% HP" && condMap["TONGUE_LASH"] == "Charged / ≥50%",
             "ParsePerTargetBranchConditions maps target state IDs cleanly");
 
-        // InvalidatedRunStore persistence & idempotency tests
+        // Previously replaced results must stay excluded, without enabling new writes.
         string tempInvalidDir = Path.Combine(Path.GetTempPath(), $"trainmode_invalid_store_{Guid.NewGuid():N}");
         try
         {
@@ -914,10 +920,16 @@ internal static class TrainModeTests
             var invRec = new InvalidatedRunRecord(
                 "run_refought_1", "REALSEED9", "IRONCLAD", 10, "2026-12-09T12:00:00Z",
                 14, "HEXAGHOST_BOSS", "Hexaghost", "ALTSEED77", false, 0, 42);
-            invStore.MarkInvalidated(invRec);
-            invStore.MarkInvalidated(invRec); // idempotent
-            expect(invStore.IsInvalidated("run_refought_1") && invStore.Count == 1,
-                "InvalidatedRunStore marks RunId idempotently");
+            Directory.CreateDirectory(tempInvalidDir);
+            string contents = System.Text.Json.JsonSerializer.Serialize(invRec, new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+            });
+            File.WriteAllText(Path.Combine(tempInvalidDir, "invalidated_runs.jsonl"), contents);
+            invStore.ReloadFromDisk();
+            long changed = DateTimeOffset.Parse(invRec.InvalidatedAtUtc).ToUnixTimeSeconds();
+            expect(invStore.Excludes(invRec.RunId, changed) && !invStore.Excludes(invRec.RunId, changed + 1),
+                "A new run on the same seed does not inherit a previous exclusion");
 
             var invReload = new InvalidatedRunStore(tempInvalidDir);
             InvalidatedRunRecord? reloadedRec = invReload.GetRecord("run_refought_1");

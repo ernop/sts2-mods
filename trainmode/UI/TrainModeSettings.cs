@@ -34,11 +34,11 @@ internal static class TrainModeSettings
         public readonly NSettingsPanel Panel;
         public readonly List<Control> Nodes = new();
         public NTickbox? StagingTickbox;
+        public NTickbox? MajorFightsTickbox;
         public NTickbox? WhatIfTickbox;
         public NTickbox? PredictorTickbox;
         public NTickbox? MonsterGraphTickbox;
         public NTickbox? RefightTickbox;
-        public NTickbox? AcceptRefightTickbox;
 
         public InjectedSettings(NSettingsPanel panel) => Panel = panel;
     }
@@ -93,9 +93,22 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeStaging",
             rowLabel: "Training Mode: Room Staging",
             tipTitle: "Training Mode — Combat & Event Staging",
-            tipDescription: "Opens a zero-leak staging screen before entering Combat or regular ? Event rooms (showing DLL-extracted guides, odds, and repeatable alternative-seed practice fights) until you click Enter Real. Shops, Rest Sites, Treasure rooms, Act-start Ancients, and The Architect enter directly.",
+            tipDescription: "Pause before fights and regular events to inspect a guide or practice on fresh seeds. Shops, rest sites, treasure rooms, Ancients and the Architect open directly.",
             getValue: () => TrainModeConfig.RoomStagingEnabled,
             setValue: v => TrainModeConfig.RoomStagingEnabled = v);
+
+        record.MajorFightsTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeMajorFights",
+            rowLabel: "Training Mode: Stage only elites and bosses",
+            tipTitle: "Pause before elites and bosses",
+            tipDescription: "When Room Staging is on, skip the prompt for regular fights and events. You can still refight a completed combat.",
+            getValue: () => TrainModeConfig.MajorFightsOnly,
+            setValue: v => TrainModeConfig.MajorFightsOnly = v);
 
         record.WhatIfTickbox = AddOptionRow(
             content,
@@ -106,7 +119,7 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeWhatIf",
             rowLabel: "Training Mode: What-If Simulator",
             tipTitle: "Training Mode — Decision-Point What-If Simulator",
-            tipDescription: "Adds a Simulate Fight button to Card Rewards, Rewards, Shops, Rest Sites, and Events so you can test hypothetical card/upgrade/shop picks against public-legal fights on alternative seeds.",
+            tipDescription: "Adds a Simulate Fight button to Card Rewards, Rewards, Shops, Rest Sites, and Events so you can test choices against possible opponents on fresh seeds. At events this tests your current deck.",
             getValue: () => TrainModeConfig.WhatIfSimEnabled,
             setValue: v => TrainModeConfig.WhatIfSimEnabled = v);
 
@@ -118,8 +131,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeMapPredictor",
             rowLabel: "Training Mode: Map Hover Predictor",
-            tipTitle: "Training Mode — Map Ex-Seed Distribution Predictor",
-            tipDescription: "Shows exact ex-seed room-type and encounter/event distributions (computed strictly from canonical Act pools and public run history) when hovering over map nodes.",
+            tipTitle: "Training Mode — Map estimates",
+            tipDescription: "Shows estimates for reachable rooms using public pools and run history. Later floors can depend on your route.",
             getValue: () => TrainModeConfig.MapHoverPredictorEnabled,
             setValue: v => TrainModeConfig.MapHoverPredictorEnabled = v);
 
@@ -145,22 +158,9 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeRefight",
             rowLabel: "Training Mode: Post-Fight Refight",
             tipTitle: "Training Mode — Post-Fight Refight Analyzer",
-            tipDescription: "Adds a Refight... button after any real combat (including after defeat when acceptance is enabled) so you can replay the exact pre-combat snapshot on alternative seeds and compare outcomes against the real fight.",
+            tipDescription: "Replay a completed fight with its original seed or a fresh one. The real outcome always stands.",
             getValue: () => TrainModeConfig.PostFightRefightEnabled,
             setValue: v => TrainModeConfig.PostFightRefightEnabled = v);
-
-        record.AcceptRefightTickbox = AddOptionRow(
-            content,
-            ref insertIndex,
-            record.Nodes,
-            templateLabel,
-            tickboxScene,
-            namePrefix: "TrainModeAcceptRefight",
-            rowLabel: "Training Mode: Allow Accepting Refight Result",
-            tipTitle: "Training Mode — Accept Refight Result (Rule Override · Off by Default)",
-            tipDescription: "Opt-in run rule override: intercepts combat defeat before deleting your run save, lets you accept any winning refight to replace the real outcome and continue playing, and permanently marks the run as INVALID (blocking STS2 unlocks, achievements, run history, and telemetry).",
-            getValue: () => TrainModeConfig.AllowAcceptRefightResult,
-            setValue: v => TrainModeConfig.AllowAcceptRefightResult = v);
 
         Live.RemoveAll(r => !GodotObject.IsInstanceValid(r.Panel));
         Live.Add(record);
@@ -306,6 +306,8 @@ internal static class TrainModeSettings
         {
             if (record.StagingTickbox != null && GodotObject.IsInstanceValid(record.StagingTickbox))
                 record.StagingTickbox.IsTicked = TrainModeConfig.RoomStagingEnabled;
+            if (record.MajorFightsTickbox != null && GodotObject.IsInstanceValid(record.MajorFightsTickbox))
+                record.MajorFightsTickbox.IsTicked = TrainModeConfig.MajorFightsOnly;
             if (record.WhatIfTickbox != null && GodotObject.IsInstanceValid(record.WhatIfTickbox))
                 record.WhatIfTickbox.IsTicked = TrainModeConfig.WhatIfSimEnabled;
             if (record.PredictorTickbox != null && GodotObject.IsInstanceValid(record.PredictorTickbox))
@@ -314,8 +316,6 @@ internal static class TrainModeSettings
                 record.MonsterGraphTickbox.IsTicked = TrainModeConfig.MonsterHoverGraphEnabled;
             if (record.RefightTickbox != null && GodotObject.IsInstanceValid(record.RefightTickbox))
                 record.RefightTickbox.IsTicked = TrainModeConfig.PostFightRefightEnabled;
-            if (record.AcceptRefightTickbox != null && GodotObject.IsInstanceValid(record.AcceptRefightTickbox))
-                record.AcceptRefightTickbox.IsTicked = TrainModeConfig.AllowAcceptRefightResult;
         }
     }
 

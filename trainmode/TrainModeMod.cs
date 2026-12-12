@@ -13,11 +13,8 @@ namespace TrainMode;
 //   2. Decision-Point What-If Simulator — from card rewards, rewards screen, shops (multi-item visual
 //      package builder), rest sites, and events, simulate hypothetical choices against the Act Boss or
 //      any public-legal Elite or Hallway using alt seeds and compare results.
-//   3. Map Hover Predictor — mouseover any map node to see the exact ex-seed room-type and
-//      encounter/event distribution derived solely from canonical Act pools and public run history.
-//   4. Post-Fight Refight & Live Combat Monster Graph — hover any live combat enemy for its state-machine
-//      behavior graph; refight any finished fight from its exact pre-combat snapshot (or opt-in to accept
-//      a winning refight on an invalidated run).
+//   3. Public map estimates for reachable nodes.
+//   4. Monster behavior graphs and practice-only replays of completed fights.
 [ModInitializer(nameof(Init))]
 public static class TrainModeMod
 {
@@ -42,7 +39,6 @@ public static class TrainModeMod
                  $"whatif={TrainModeConfig.WhatIfSimEnabled}, " +
                  $"predictor={TrainModeConfig.MapHoverPredictorEnabled}, " +
                  $"graph={TrainModeConfig.MonsterHoverGraphEnabled}, " +
-                 $"refight={TrainModeConfig.PostFightRefightEnabled}, " +
-                 $"acceptRefight={TrainModeConfig.AllowAcceptRefightResult}{versionNote}");
+                 $"refight={TrainModeConfig.PostFightRefightEnabled}{versionNote}");
     }
 }

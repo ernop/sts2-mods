@@ -10,6 +10,7 @@ using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
@@ -88,7 +89,7 @@ internal static class WhatIfHost
         RunManager? rm = RunManager.Instance;
         NRun? nRun = NRun.Instance;
         RunState? state = rm?.DebugOnlyGetState();
-        if (rm == null || nRun == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+        if (rm == null || rm.DailyTime.HasValue || nRun == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
         {
             HideButton();
             return;
@@ -101,11 +102,21 @@ internal static class WhatIfHost
             return;
         }
 
+        if (current is NCardRewardSelectionScreen reward && !ReferenceEquals(current, _currentTarget) &&
+            CardRewardOptionsField.GetValue(reward) is IReadOnlyList<CardCreationResult> offers &&
+            LocalContext.GetMe(state) is { } player)
+            LastCardChoiceResolver.Observe(state, player, offers);
+
         _currentTarget = current;
         EnsureButtonMounted(nRun.GlobalUi);
         if (_button != null && GodotObject.IsInstanceValid(_button))
         {
-            _button.Text = current is NMerchantInventory or NMerchantRoom ? "Sim Shop Package..." : "Simulate Fight...";
+            _button.Text = current switch
+            {
+                NMerchantInventory or NMerchantRoom => "Sim Shop Package...",
+                NEventRoom => "Test Current Deck...",
+                _ => "Simulate Fight...",
+            };
             _button.Visible = true;
             _button.MoveToFront();
             PositionButton(nRun.GlobalUi, _button);
@@ -147,7 +158,7 @@ internal static class WhatIfHost
         {
             Name = ButtonName,
             Text = "Simulate Fight...",
-            FocusMode = Control.FocusModeEnum.None,
+            FocusMode = Control.FocusModeEnum.All,
             ZIndex = 50,
             Visible = false,
         };
@@ -176,7 +187,10 @@ internal static class WhatIfHost
 
     private static void PositionButton(NGlobalUi globalUi, Button btn)
     {
-        if (!GodotObject.IsInstanceValid(globalUi) || !GodotObject.IsInstanceValid(btn))
+        // A deferred resize can arrive after the run has left the scene tree.
+        if (!ReferenceEquals(_mountedGlobalUi, globalUi) || !ReferenceEquals(_button, btn) ||
+            !GodotObject.IsInstanceValid(globalUi) || globalUi.IsQueuedForDeletion() || !globalUi.IsInsideTree() ||
+            !GodotObject.IsInstanceValid(btn) || btn.IsQueuedForDeletion() || !btn.IsInsideTree())
             return;
 
         TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
@@ -198,9 +212,29 @@ internal static class WhatIfHost
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _currentTarget == null)
             return;
 
+        if (RunManager.Instance.DailyTime.HasValue)
+            return;
+        try
+        {
+            OpenSimulator();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] Could not open decision screen: {ex}");
+            if (_button != null && GodotObject.IsInstanceValid(_button))
+            {
+                _button.Text = "Could not load choices · Retry";
+                if (NRun.Instance?.GlobalUi is { } globalUi)
+                    PositionButton(globalUi, _button);
+            }
+        }
+    }
+
+    private static void OpenSimulator()
+    {
         RunState? liveState = RunManager.Instance.DebugOnlyGetState();
         if (liveState == null)
-            return;
+            throw new InvalidOperationException("The run has ended.");
 
         WhatIfDecisionSession? session = _currentTarget switch
         {
@@ -213,8 +247,9 @@ internal static class WhatIfHost
             _ => null,
         };
 
-        if (session != null)
-            NWhatIfPanel.OpenForSession(session, liveState);
+        if (session == null)
+            throw new InvalidOperationException("The decision screen changed. Reopen it to refresh choices.");
+        NWhatIfPanel.OpenForSession(session, liveState);
     }
 
     internal static WhatIfDecisionSession? BuildForCardReward(NCardRewardSelectionScreen screen)
@@ -256,19 +291,15 @@ internal static class WhatIfHost
             new("Current State", Array.Empty<HypotheticalMutation>(), "No extra picks"),
         };
 
+        bool hasCardReward = false;
         foreach (Reward reward in rewardsSet.Rewards)
         {
             if (reward.SuccessfullySelected) continue;
             switch (reward)
             {
-                case CardReward cr:
-                    foreach (CardModel card in cr.Cards)
-                    {
-                        cands.Add(new WhatIfCandidate(
-                            $"+Card: {card.Title}",
-                            new[] { new HypotheticalMutation(HypotheticalMutationKind.AddCard, card.Title, Card: card, Upgraded: card.IsUpgraded) },
-                            "Card reward"));
-                    }
+                case CardReward:
+                    // The reward list hasn't revealed these cards yet.
+                    hasCardReward = true;
                     break;
                 case RelicReward rr when rr.Relic != null:
                     string rTitle = GuideResolver.SafeLocText(rr.Relic.Title, rr.Relic.Id.Entry);
@@ -288,7 +319,8 @@ internal static class WhatIfHost
         }
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
-        return new WhatIfDecisionSession("Rewards Screen", altSeeds, cands, me.Creature.CurrentHp);
+        string title = hasCardReward ? "Rewards · open the card reward to test its cards" : "Rewards";
+        return new WhatIfDecisionSession(title, altSeeds, cands, me.Creature.CurrentHp);
     }
 
     internal static WhatIfDecisionSession? BuildForMerchant(MerchantInventory? inv, object sessionKey)
@@ -302,12 +334,14 @@ internal static class WhatIfHost
         foreach (MerchantCardEntry entry in inv.CharacterCardEntries)
         {
             if (!entry.IsStocked || entry.CreationResult?.Card == null) continue;
-            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: false));
+            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: false)
+                { BaseCost = SandboxSanitizer.MerchantBaseCost(entry) });
         }
         foreach (MerchantCardEntry entry in inv.ColorlessCardEntries)
         {
             if (!entry.IsStocked || entry.CreationResult?.Card == null) continue;
-            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: true));
+            cards.Add(new ShopSimCardItem($"card_{idx++}", entry.CreationResult.Card, entry.Cost, entry.IsOnSale, IsColorless: true)
+                { BaseCost = SandboxSanitizer.MerchantBaseCost(entry) });
         }
 
         var relics = new List<ShopSimRelicItem>();
@@ -315,7 +349,8 @@ internal static class WhatIfHost
         foreach (MerchantRelicEntry entry in inv.RelicEntries)
         {
             if (!entry.IsStocked || entry.Model == null) continue;
-            relics.Add(new ShopSimRelicItem($"relic_{idx++}", entry.Model, entry.Cost));
+            relics.Add(new ShopSimRelicItem($"relic_{idx++}", entry.Model, entry.Cost)
+                { BaseCost = SandboxSanitizer.MerchantBaseCost(entry) });
         }
 
         var potions = new List<ShopSimPotionItem>();
@@ -323,7 +358,8 @@ internal static class WhatIfHost
         foreach (MerchantPotionEntry entry in inv.PotionEntries)
         {
             if (!entry.IsStocked || entry.Model == null) continue;
-            potions.Add(new ShopSimPotionItem($"potion_{idx++}", entry.Model, entry.Cost));
+            potions.Add(new ShopSimPotionItem($"potion_{idx++}", entry.Model, entry.Cost)
+                { BaseCost = SandboxSanitizer.MerchantBaseCost(entry) });
         }
 
         int? removalCost = inv.CardRemovalEntry is { IsStocked: true } rem ? rem.Cost : null;
@@ -337,7 +373,10 @@ internal static class WhatIfHost
             potions,
             removalCost,
             HasShopRefillRelic: refillRelicName != null,
-            ShopRefillRelicName: refillRelicName);
+            ShopRefillRelicName: refillRelicName)
+        {
+            RemovalBaseCost = removalCost.HasValue ? SandboxSanitizer.MerchantBaseCost(inv.CardRemovalEntry!) : null,
+        };
 
         AltSeedSession altSeeds = Sessions.GetValue(sessionKey, _ => new AltSeedSession(state.Rng.StringSeed));
         return new WhatIfDecisionSession(
@@ -360,20 +399,13 @@ internal static class WhatIfHost
         if (sampleEntry == null)
             return null;
 
-        try
+        foreach (AbstractModel listener in state.IterateHookListeners(null))
         {
-            foreach (AbstractModel listener in state.IterateHookListeners(null))
-            {
-                if (!listener.ShouldRefillMerchantEntry(sampleEntry, me))
-                    continue;
-                if (listener is RelicModel relic)
-                    return GuideResolver.SafeLocText(relic.Title, relic.Id.Entry);
-                return listener.Id.Entry;
-            }
-        }
-        catch
-        {
-            // Fall through to null if a hook listener throws unexpectedly.
+            if (!listener.ShouldRefillMerchantEntry(sampleEntry, me))
+                continue;
+            if (listener is RelicModel relic)
+                return GuideResolver.SafeLocText(relic.Title, relic.Id.Entry);
+            return listener.Id.Entry;
         }
 
         return null;
@@ -385,22 +417,26 @@ internal static class WhatIfHost
         Player? me = state != null ? LocalContext.GetMe(state) : null;
         if (state == null || me == null) return null;
 
-        int healAmt = (int)HealRestSiteOption.GetHealAmount(me);
-        var cands = new List<WhatIfCandidate>
+        // Read the options the game already generated. Generating them again can consume RNG.
+        var cands = new List<WhatIfCandidate>();
+        if (screen.Options.Any(option => option is HealRestSiteOption && option.IsEnabled))
         {
-            new($"Rest (+{healAmt} HP)",
-                new[] { new HypotheticalMutation(HypotheticalMutationKind.HealHp, $"Heal +{healAmt}", Amount: healAmt) },
-                $"-> {Math.Min(me.Creature.MaxHp, me.Creature.CurrentHp + healAmt)}/{me.Creature.MaxHp}"),
-        };
+            cands.Add(new WhatIfCandidate("Rest",
+                new[] { new HypotheticalMutation(HypotheticalMutationKind.Rest, "Rest") },
+                "Heal and resolve rest effects before the fight"));
+        }
 
-        for (int i = 0; i < me.Deck.Cards.Count; i++)
+        if (screen.Options.Any(option => option is SmithRestSiteOption && option.IsEnabled))
         {
-            CardModel c = me.Deck.Cards[i];
-            if (!c.IsUpgradable) continue;
-            cands.Add(new WhatIfCandidate(
-                $"Smith {c.Title}",
-                new[] { new HypotheticalMutation(HypotheticalMutationKind.UpgradeDeckCard, c.Title, DeckCardIndex: i) },
-                "Upgrade"));
+            for (int i = 0; i < me.Deck.Cards.Count; i++)
+            {
+                CardModel c = me.Deck.Cards[i];
+                if (!c.IsUpgradable) continue;
+                cands.Add(new WhatIfCandidate(
+                    $"Smith {c.Title} (#{i + 1})",
+                    new[] { new HypotheticalMutation(HypotheticalMutationKind.UpgradeDeckCard, c.Title, Card: c, DeckCardIndex: i) },
+                    "Upgrade this copy and resolve smith effects", PreviewCard: c));
+            }
         }
 
         cands.Add(new WhatIfCandidate("Current State (No Action)", Array.Empty<HypotheticalMutation>(), "Baseline"));
@@ -422,9 +458,9 @@ internal static class WhatIfHost
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
         return new WhatIfDecisionSession(
-            $"Event: {evTitle}",
+            $"Event: {evTitle} · current deck only",
             altSeeds,
-            new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Baseline") },
+            new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Event choices are not applied") },
             me.Creature.CurrentHp);
     }
 }

@@ -6,6 +6,10 @@ using System.Threading.Tasks;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Gold;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Extensions;
@@ -13,7 +17,6 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
-using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -57,21 +60,10 @@ internal sealed record SandboxPreparedState(
 }
 
 /// <summary>
-/// Builds a completely isolated sandbox RunState from an in-memory SerializableRun snapshot,
-/// sanitizes all 6 real-seed sources with the fresh altSeed, and applies any What-If mutations.
-/// Never reads or mutates the real RunState or writes to disk.
+/// Reconstruct the map and bind odds to the correct RNG streams before applying any choices.
 /// </summary>
 internal static class SandboxSanitizer
 {
-    private static readonly FieldInfo RunStateRngField =
-        Reflect.Field(typeof(RunState), "<Rng>k__BackingField");
-
-    private static readonly FieldInfo PlayerRngField =
-        Reflect.Field(typeof(Player), "<PlayerRng>k__BackingField");
-
-    private static readonly FieldInfo PlayerOddsField =
-        Reflect.Field(typeof(Player), "<PlayerOdds>k__BackingField");
-
     private static readonly FieldInfo GrabBagDequesField =
         Reflect.Field(typeof(RelicGrabBag), "_deques");
 
@@ -95,40 +87,36 @@ internal static class SandboxSanitizer
         }
         if (!cloned.Success || cloned.SaveData == null)
             throw new InvalidOperationException($"Failed to deep-clone SerializableRun snapshot: {cloned.Status} ({cloned.ErrorMessage})");
-        RunState sandboxState = RunState.FromSerializable(cloned.SaveData);
-        RunState? realState = RunManager.Instance.DebugOnlyGetState();
-        if (realState?.Map != null && realState.Map is not NullActMap)
-            sandboxState.Map = realState.Map;
+        SerializableRun save = cloned.SaveData;
+        if (save.Players.Count != 1 || !RunManager.Instance.IsSingleplayerOrFakeMultiplayer ||
+            save.DailyTime.HasValue || RunManager.Instance.DailyTime.HasValue)
+            throw new InvalidOperationException("Practice is available only in single-player runs outside the Daily Challenge.");
+
         string altSeed = scenario.AltSeed;
+        if (!scenario.PreserveRealSeed)
+        {
+            // FromSerializable binds each odds object to its RNG. Replacing streams later
+            // would leave the unknown-room roll on the original seed.
+            save.SerializableRng = new RunRngSet(altSeed).ToSerializable();
+            save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
+        }
+
+        RunState sandboxState = RunState.FromSerializable(save);
+        var map = save.Acts[save.CurrentActIndex].SavedMap
+            ?? throw new InvalidOperationException("Cannot practice without a saved map.");
+        sandboxState.Map = sandboxState.GameMode == GameMode.Blitz
+            ? new BlitzActMap(map, sandboxState)
+            : new SavedActMap(map);
 
         if (!scenario.PreserveRealSeed)
         {
-            // 1. Replace RunRngSet (all 12 Xoshiro256** streams + Seed + StringSeed).
-            var newRunRng = new RunRngSet(altSeed);
-            RunStateRngField.SetValue(sandboxState, newRunRng);
-
-            // 2. Replace each Player's PlayerRngSet (all 4 streams) while keeping public odds floats intact.
-            foreach (Player p in sandboxState.Players)
-            {
-                float savedCardOffset = p.PlayerOdds.CardRarity.CurrentValue;
-                float savedPotionOdds = p.PlayerOdds.PotionReward.CurrentValue;
-                int slotIndex = sandboxState.GetPlayerSlotIndex(p);
-                ulong playerSeed = StringHelper.GetDeterministicHashCode(altSeed) + (ulong)slotIndex;
-                var newPlayerRng = new PlayerRngSet(playerSeed);
-                PlayerRngField.SetValue(p, newPlayerRng);
-                var newOdds = new PlayerOddsSet(newPlayerRng);
-                newOdds.CardRarity.OverrideCurrentValue(savedCardOffset);
-                newOdds.PotionReward.OverrideCurrentValue(savedPotionOdds);
-                PlayerOddsField.SetValue(p, newOdds);
-            }
-
-            // 3. Re-shuffle SharedRelicGrabBag and every Player.RelicGrabBag using altSeed UpFront RNG
+            // Re-shuffle SharedRelicGrabBag and every Player.RelicGrabBag using altSeed UpFront RNG
             // after sorting by ModelId so the result is completely independent of real-seed ordering.
             ReshuffleGrabBag(sandboxState.SharedRelicGrabBag, sandboxState.Rng.UpFront);
             foreach (Player p in sandboxState.Players)
                 ReshuffleGrabBag(p.RelicGrabBag, sandboxState.Rng.UpFront);
 
-            // 4. Re-generate every Act's RoomSet queues using altSeed UpFront RNG while preserving
+            // Re-generate every Act's RoomSet queues using altSeed UpFront RNG while preserving
             // public Boss / SecondBoss / Ancient and already-visited counts.
             foreach (ActModel act in sandboxState.Acts)
                 RegenerateActRooms(act, sandboxState);
@@ -139,7 +127,7 @@ internal static class SandboxSanitizer
         // Ensure CurrentMapPointHistoryEntry has a room entry before StartCombat logs MonsterIds.
         EnsureHistoryRoomEntry(sandboxState, scenario);
 
-        // 5. Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
+        // Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
         EncounterModel? preparedEncounter = null;
         if (scenario.RoomKind == SandboxRoomKind.Combat)
         {
@@ -195,26 +183,32 @@ internal static class SandboxSanitizer
         SandboxScenario scenario)
     {
         var notes = new List<string>();
-        foreach (HypotheticalMutation mut in scenario.Mutations)
-        {
-            await ApplyCmdMutationAsync(sandboxState, player, mut, notes);
-        }
-
         if (scenario.OverrideStartHp.HasValue)
         {
             int targetHp = Math.Clamp(scenario.OverrideStartHp.Value, 1, player.Creature.MaxHp);
             player.Creature.SetCurrentHpInternal(targetHp);
-            notes.Add($"HP set to {targetHp}/{player.Creature.MaxHp}");
+            notes.Add($"HP before choice {targetHp}/{player.Creature.MaxHp}");
         }
 
+        // Bind deck choices before a purchase can insert, remove or transform a card.
+        CardModel[] originalDeck = player.Deck.Cards.ToArray();
+        foreach (HypotheticalMutation mut in scenario.Mutations)
+        {
+            if (!SandboxSession.IsCurrent)
+                throw new InvalidOperationException("Practice ended. Reopen the decision screen.");
+            if (mut.MerchantBaseCost.HasValue)
+                await PurchaseAsync(sandboxState, player, originalDeck, mut, notes);
+            else
+                await ApplyCmdMutationAsync(sandboxState, player, originalDeck, mut, notes);
+        }
         return notes;
     }
 
     private static void ReshuffleGrabBag(RelicGrabBag bag, Rng rng)
     {
         if (GrabBagDequesField.GetValue(bag) is not Dictionary<RelicRarity, List<RelicModel>> deques)
-            return;
-        foreach (List<RelicModel> bucket in deques.Values)
+            throw new InvalidOperationException("Cannot separate practice relics from the original seed.");
+        foreach (List<RelicModel> bucket in deques.OrderBy(pair => pair.Key).Select(pair => pair.Value))
         {
             if (bucket.Count <= 1) continue;
             bucket.Sort((a, b) => string.Compare(a.Id.Entry, b.Id.Entry, StringComparison.Ordinal));
@@ -250,43 +244,103 @@ internal static class SandboxSanitizer
         fresh.bossEncountersVisited = bossVisited;
     }
 
+    private static readonly FieldInfo MerchantCostField = Reflect.Field(typeof(MerchantEntry), "_cost");
+    private static readonly MethodInfo SetMerchantCard = Reflect.PropertySetter(typeof(MerchantCardEntry), "CreationResult");
+
+    internal static int MerchantBaseCost(MerchantEntry entry) =>
+        (int)(MerchantCostField.GetValue(entry) ?? throw new InvalidOperationException("Missing shop price."));
+
+    private static CardModel ChosenCard(Player player, CardModel[] originalDeck, HypotheticalMutation mut)
+    {
+        if ((uint)mut.DeckCardIndex >= (uint)originalDeck.Length)
+            throw new InvalidOperationException("The selected card is missing. Refresh the deck.");
+        CardModel card = originalDeck[mut.DeckCardIndex];
+        if (mut.Card == null || card.Id != mut.Card.Id || card.FloorAddedToDeck != mut.Card.FloorAddedToDeck ||
+            !player.Deck.Cards.Any(c => ReferenceEquals(c, card)))
+            throw new InvalidOperationException("The selected copy changed. Select the card again.");
+        return card;
+    }
+
+    private static MerchantCardEntry MakeCardEntry(RunState state, Player player, CardModel offer)
+    {
+        // Populate() would roll new stock. Keep the displayed enchantment, props and upgrade count.
+        CardModel card = state.LoadCard(offer.ToSerializable(), player);
+        var entry = new MerchantCardEntry(player, new[] { card.CanonicalInstance }, card.Type);
+        var creation = new CardCreationResult(card);
+        Hook.ModifyMerchantCardCreationResults(state, player, new List<CardCreationResult> { creation });
+        SetMerchantCard.Invoke(entry, new object[] { creation });
+        return entry;
+    }
+
+    private static async Task PurchaseAsync(
+        RunState state, Player player, CardModel[] originalDeck, HypotheticalMutation mut, List<string> notes)
+    {
+        MerchantEntry entry = mut.Kind switch
+        {
+            HypotheticalMutationKind.AddCard when mut.Card != null => MakeCardEntry(state, player, mut.Card),
+            HypotheticalMutationKind.ObtainRelic when mut.Relic != null =>
+                new MerchantRelicEntry(mut.Relic.CanonicalInstance.ToMutable(), player),
+            HypotheticalMutationKind.ProcurePotion when mut.Potion != null =>
+                new MerchantPotionEntry(mut.Potion.CanonicalInstance.ToMutable(), player),
+            HypotheticalMutationKind.RemoveDeckCard => new MerchantCardRemovalEntry(player),
+            _ => throw new InvalidOperationException("Unsupported shop purchase. Select a different item."),
+        };
+
+        // There is no live shop in the detached run. Vanilla only applies price hooks
+        // inside MerchantRoom, so freeze the current quote on this disposable entry.
+        int price = (int)Hook.ModifyMerchantPrice(state, player, entry, mut.MerchantBaseCost!.Value);
+        if (price != mut.Amount || price < 0 || price > player.Gold)
+            throw new InvalidOperationException($"{mut.Description} costs {price}g in this order. Clear and rebuild the package.");
+        MerchantCostField.SetValue(entry, price);
+        if (entry.Cost != price)
+            throw new InvalidOperationException("The shop price changed. Reopen the shop simulator.");
+
+        if (entry is MerchantCardRemovalEntry removal)
+        {
+            // Vanilla's removal entry prompts for a card. Use the already selected copy.
+            CardModel card = ChosenCard(player, originalDeck, mut);
+            if (!card.IsRemovable)
+                throw new InvalidOperationException("This card cannot be removed. Choose a different card.");
+            await CardPileCmd.RemoveFromDeck(card, showPreview: false);
+            player.ExtraFields.CardShopRemovalsUsed++;
+            await PlayerCmd.LoseGold(price, player, GoldLossType.Spent);
+            removal.SetUsed();
+            await Hook.AfterItemPurchased(state, player, removal, price);
+        }
+        else if (!await entry.OnTryPurchaseUnsynchronized(null))
+        {
+            throw new InvalidOperationException($"Cannot buy {mut.Description}. Check purchase order, available slots and relics.");
+        }
+        notes.Add($"{mut.Description} ({price}g)");
+    }
+
     private static async Task ApplyCmdMutationAsync(
-        RunState sandboxState,
-        Player player,
-        HypotheticalMutation mut,
-        List<string> notes)
+        RunState sandboxState, Player player, CardModel[] originalDeck, HypotheticalMutation mut, List<string> notes)
     {
         switch (mut.Kind)
         {
             case HypotheticalMutationKind.AddCard when mut.Card != null:
             {
-                CardModel card = sandboxState.CreateCard(mut.Card.CanonicalInstance, player);
-                await CardPileCmd.Add(card, PileType.Deck, CardPilePosition.Bottom, null, skipVisuals: true);
-                int targetUpgrades = Math.Max(mut.Upgraded ? 1 : 0, mut.Card.CurrentUpgradeLevel);
-                for (int u = 0; u < targetUpgrades && card.IsUpgradable; u++)
-                    CardCmd.Upgrade(card, CardPreviewStyle.None);
-                if (mut.Card.Enchantment != null)
-                {
-                    EnchantmentModel ench = mut.Card.Enchantment.CanonicalInstance.ToMutable();
-                    if (ench.CanEnchant(card))
-                        CardCmd.Enchant(ench, card, mut.Card.Enchantment.Amount);
-                }
-                notes.Add($"+Card: {card.Title}");
+                CardModel card = sandboxState.LoadCard(mut.Card.ToSerializable(), player);
+                var result = await CardPileCmd.Add(card, PileType.Deck, CardPilePosition.Bottom, null, skipVisuals: true);
+                if (!result.success)
+                    throw new InvalidOperationException($"Could not add {mut.Description}. Check deck restrictions or skip the card.");
+                notes.Add($"+Card: {result.cardAdded.Title}");
                 break;
             }
-            case HypotheticalMutationKind.UpgradeDeckCard when mut.DeckCardIndex >= 0 && mut.DeckCardIndex < player.Deck.Cards.Count:
+            case HypotheticalMutationKind.UpgradeDeckCard:
             {
-                CardModel card = player.Deck.Cards[mut.DeckCardIndex];
-                if (card.IsUpgradable)
-                {
-                    CardCmd.Upgrade(card, CardPreviewStyle.None);
-                    notes.Add($"Upgrade: {card.Title}");
-                }
+                CardModel card = ChosenCard(player, originalDeck, mut);
+                if (!card.IsUpgradable)
+                    throw new InvalidOperationException("This card cannot be upgraded. Select another copy.");
+                CardCmd.Upgrade(card, CardPreviewStyle.None);
+                await Hook.AfterRestSiteSmith(sandboxState, player);
+                notes.Add($"Upgrade: {card.Title}");
                 break;
             }
-            case HypotheticalMutationKind.RemoveDeckCard when mut.DeckCardIndex >= 0 && mut.DeckCardIndex < player.Deck.Cards.Count:
+            case HypotheticalMutationKind.RemoveDeckCard:
             {
-                CardModel card = player.Deck.Cards[mut.DeckCardIndex];
+                CardModel card = ChosenCard(player, originalDeck, mut);
                 string title = card.Title;
                 await CardPileCmd.RemoveFromDeck(card, showPreview: false);
                 notes.Add($"-Card: {title}");
@@ -296,36 +350,27 @@ internal static class SandboxSanitizer
             {
                 RelicModel relic = mut.Relic.CanonicalInstance.ToMutable();
                 await RelicCmd.Obtain(relic, player);
-                notes.Add($"+Relic: {relic.Title}");
+                notes.Add($"+Relic: {mut.Description}");
                 break;
             }
             case HypotheticalMutationKind.ProcurePotion when mut.Potion != null:
             {
                 PotionModel potion = mut.Potion.CanonicalInstance.ToMutable();
-                await PotionCmd.TryToProcure(potion, player);
-                notes.Add($"+Potion: {potion.Title}");
+                var result = await PotionCmd.TryToProcure(potion, player);
+                if (!result.success)
+                    throw new InvalidOperationException($"Cannot take {mut.Description} ({result.failureReason}). Check slots and relics or skip it.");
+                notes.Add($"+Potion: {mut.Description}");
                 break;
             }
-            case HypotheticalMutationKind.SpendGold when mut.Amount > 0:
-            {
-                await PlayerCmd.LoseGold(mut.Amount, player);
-                notes.Add($"-{mut.Amount}g");
-                break;
-            }
-            case HypotheticalMutationKind.HealHp when mut.Amount > 0:
+            case HypotheticalMutationKind.Rest:
             {
                 int before = player.Creature.CurrentHp;
-                await CreatureCmd.Heal(player.Creature, mut.Amount, playAnim: false);
-                notes.Add($"Heal +{player.Creature.CurrentHp - before} -> {player.Creature.CurrentHp}/{player.Creature.MaxHp}");
+                await HealRestSiteOption.ExecuteRestSiteHeal(player, isMimicked: false);
+                notes.Add($"Rest: {before} → {player.Creature.CurrentHp}/{player.Creature.MaxHp}");
                 break;
             }
-            case HypotheticalMutationKind.SetHp:
-            {
-                int newHp = Math.Clamp(mut.Amount, 1, player.Creature.MaxHp);
-                player.Creature.SetCurrentHpInternal(newHp);
-                notes.Add($"HP={newHp}");
-                break;
-            }
+            default:
+                throw new InvalidOperationException("Unsupported choice. Refresh the decision screen.");
         }
     }
 

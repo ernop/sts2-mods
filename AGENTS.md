@@ -5,7 +5,7 @@ Four independent, non-gameplay-altering Slay the Spire 2 mods (Godot 4, C#, Harm
 - **One-Page Map**, id `flatmap`, source `flatmap/`. Public Steam Workshop item (`3776618284`).
 - **DeckView**, id `deckview`, source `deckview/`. Public Steam Workshop item (`3776619975`).
 - **Play Fast**, id `playfast`, source `playfast/`. Public Steam Workshop item (`3848440255`).
-- **Training Mode**, id `trainmode`, source `trainmode/`. Zero-real-seed-leak room staging, detached alt-seed sandbox & What-If simulator, and map hover ex-seed predictor (local / unreleased on Workshop).
+- **Training Mode**, id `trainmode`, source `trainmode/`. Practice-only staging, isolated What-If and refights, and public map estimates (local / unreleased on Workshop).
 - **The Bellbound**, id `bellbound`, source `bellbound/`. Local-only experimental playable character mod (`affects_gameplay: true`) — **never package into `dist/` or upload to GitHub Releases or Steam Workshop**.
 
 Remote: [ernop/sts2-mods](https://github.com/ernop/sts2-mods), public.
@@ -53,6 +53,10 @@ Close Slay the Spire 2 first; the running game has the mod DLLs loaded.
 pwsh ./scripts/build.ps1 -Install      # build & copy into <game>/mods/<id>/
 pwsh ./scripts/build.ps1 -CleanLocal   # remove <game>/mods/<id>/ so Workshop builds load cleanly
 ```
+
+For Training Mode alone on Linux, `./scripts/install-training-mode.sh` checks the installed
+game version, builds the public variant and verifies the copied manifest and DLL. An optional
+game folder selects a specific installation. This command does not publish anything.
 
 ### Playing the Workshop builds
 

@@ -10,6 +10,8 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Modifiers;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Odds;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -25,12 +27,18 @@ internal sealed record EncounterPreviewRow(
     string DisplayName,
     string? SecondaryLabel,
     bool ExcludedByLastTag,
-    IReadOnlyList<MonsterModel> PreviewMonsters);
+    IReadOnlyList<MonsterModel> PreviewMonsters,
+    double Probability);
 
 internal sealed record EncounterPreviewSection(
     string Header,
     IReadOnlyList<EncounterPreviewRow> Rows,
-    int OverflowCount);
+    int OverflowCount,
+    double OverflowMass = 0)
+{
+    internal string MoreLabel =>
+        $"+{OverflowCount} other{(OverflowCount == 1 ? "" : "s")} · {PublicDistributionMath.FormatPercent(OverflowMass)} combined";
+}
 
 internal sealed record MapPredictionResult(
     MapCoord Coord,
@@ -56,7 +64,7 @@ internal sealed record MapPredictionResult(
 /// </summary>
 internal static class MapNodePredictor
 {
-    private const int MaxEnumeratedPaths = 128;
+    private const int TrialBudget = 1000;
 
     internal static MapPredictionResult Predict(RunState state, MapPoint targetPoint)
     {
@@ -65,29 +73,31 @@ internal static class MapNodePredictor
             floorOffset += state.MapPointHistory[i].Count;
         int predictedFloor = floorOffset + targetPoint.coord.row + 1;
 
-        MapPointHistoryEntry? visitedEntry =
-            state.GetHistoryEntryFor(new MapLocation(targetPoint.coord, state.CurrentActIndex));
-        if (visitedEntry != null)
-            return BuildVisitedPrediction(state, targetPoint, predictedFloor, visitedEntry);
+        // GetHistoryEntryFor indexes only by act and row. Require a matching column too.
+        if (state.VisitedMapCoords.Contains(targetPoint.coord))
+        {
+            var entry = state.GetHistoryEntryFor(new MapLocation(targetPoint.coord, state.CurrentActIndex))
+                ?? throw new InvalidOperationException($"Missing history for visited floor {predictedFloor}.");
+            return BuildVisitedPrediction(state, targetPoint, predictedFloor, entry);
+        }
 
-        // Build reachable paths from CurrentMapPoint (excluding origin, excluding targetPoint).
-        bool reachableFromCurrent;
-        List<IReadOnlyList<MapPathStep>> paths = EnumeratePaths(state, targetPoint, out reachableFromCurrent);
-        int minHops = paths.Count > 0 ? paths.Min(p => p.Count + 1) : 1;
-        int maxHops = paths.Count > 0 ? paths.Max(p => p.Count + 1) : 1;
-        bool isImmediateNext = reachableFromCurrent && minHops == 1 && maxHops == 1;
+        MapRouteSample routes = EnumeratePaths(state, targetPoint);
+        if (routes.TotalRoutes == 0)
+        {
+            const string explanation = "No route from your current position.";
+            return new MapPredictionResult(
+                targetPoint.coord, predictedFloor, targetPoint.PointType, false, false, 0, 0,
+                $"Floor {predictedFloor} — {targetPoint.PointType}  [Unreachable]",
+                null, Array.Empty<EncounterProbability>(), Array.Empty<EncounterProbability>(),
+                Array.Empty<string>(), explanation, explanation, Array.Empty<EncounterPreviewSection>());
+        }
+        var paths = routes.Paths;
+        int minHops = paths.Min(p => p.Count + 1);
+        int maxHops = paths.Max(p => p.Count + 1);
+        bool isImmediateNext = maxHops == 1;
 
         var monsterState = PublicPoolReader.GetCurrentMonsterPoolState(state);
         var eliteState = PublicPoolReader.GetCurrentElitePoolState(state);
-        var eligibleEvents = PublicPoolReader.GetEligibleEvents(state);
-        var eventNames = eligibleEvents
-            .Select(ev => GuideResolver.SafeLocText(ev.Title, ev.Id.Entry))
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
-
-        IReadOnlySet<string> hookAllowedUnknown = PublicPoolReader.GetHookAllowedUnknownRoomTypes(state);
-        bool allTargetChildrenShop = targetPoint.Children.Count > 0
-            && targetPoint.Children.All(c => c.PointType == MapPointType.Shop);
 
         bool isFirstRunEver = state.UnlockState.NumberOfRuns == 0;
         int priorUnknownCount = state.MapPointHistory
@@ -99,8 +109,8 @@ internal static class MapNodePredictor
         IReadOnlyList<EncounterProbability> eliteDist = Array.Empty<EncounterProbability>();
         int minHallwaysBefore = monsterState.PoolIndex;
         int maxHallwaysBefore = monsterState.PoolIndex;
-        int minElitesBefore = eliteState.FoughtCount;
-        int maxElitesBefore = eliteState.FoughtCount;
+        int minElitesBefore = eliteState.PoolIndex;
+        int maxElitesBefore = eliteState.PoolIndex;
 
         if (isImmediateNext)
         {
@@ -113,7 +123,8 @@ internal static class MapNodePredictor
                 UnknownMapPointOdds uo = state.Odds.UnknownMapPoint;
                 unknownOdds = PublicDistributionMath.ComputeUnknownRoomTypeOdds(
                     uo.MonsterOdds, uo.EliteOdds, uo.TreasureOdds, uo.ShopOdds,
-                    bl, isFirstRunEver, priorUnknownCount, hookAllowedUnknown);
+                    bl, isFirstRunEver, priorUnknownCount,
+                    PublicPoolReader.GetHookAllowedUnknownRoomTypes(state, bl.Contains("Shop")));
 
                 if (unknownOdds.Monster > 0.0)
                     monsterDist = monsterState.Distribution;
@@ -129,10 +140,10 @@ internal static class MapNodePredictor
                 eliteDist = eliteState.Distribution;
             }
         }
-        else if (targetPoint.PointType is MapPointType.Unknown or MapPointType.Monster or MapPointType.Elite)
+        else if (UsesSimulation(targetPoint.PointType))
         {
             UnknownMapPointOdds uo = state.Odds.UnknownMapPoint;
-            string? prevRoomType = state.CurrentMapPointHistoryEntry?.Rooms.FirstOrDefault()?.RoomType.ToString();
+            bool afterShop = state.CurrentMapPointHistoryEntry?.HasRoomOfType(RoomType.Shop) == true;
             ulong detSeed = unchecked((ulong)(
                 ((uint)(targetPoint.coord.row + 7) * 73856093U)
                 ^ ((uint)(targetPoint.coord.col + 13) * 19349663U)
@@ -140,62 +151,36 @@ internal static class MapNodePredictor
                 ^ ((uint)(state.CurrentActIndex + 3) * 2654435761U)));
 
             MultiHopEstimate est = PublicDistributionMath.SimulateMultiHopDistribution(
-                paths,
-                ToPathStep(targetPoint),
-                allTargetChildrenShop,
-                monsterState.WeakPool,
-                monsterState.RegularPool,
-                monsterState.WeakPoolTotal,
-                eliteState.ElitePool,
-                monsterState.PriorMonsterHistoryIds,
-                eliteState.PriorEliteHistoryIds,
-                monsterState.LastMonsterId,
-                monsterState.LastMonsterTags,
-                eliteState.LastEliteId,
-                eliteState.LastEliteTags,
-                prevRoomType,
-                uo.MonsterOdds,
-                uo.EliteOdds,
-                uo.TreasureOdds,
-                uo.ShopOdds,
-                isFirstRunEver,
-                priorUnknownCount,
-                hookAllowedUnknown,
-                trials: 1000,
-                seed: detSeed);
+                paths, ToPathStep(targetPoint), monsterState, eliteState,
+                new PublicRoomState(uo.MonsterOdds, uo.EliteOdds, uo.TreasureOdds, uo.ShopOdds,
+                    isFirstRunEver, priorUnknownCount, afterShop),
+                PublicPoolReader.GetForecastRules(state), trials: TrialBudget, seed: detSeed);
 
             minHallwaysBefore = est.MinHallwaysBefore;
             maxHallwaysBefore = est.MaxHallwaysBefore;
             minElitesBefore = est.MinElitesBefore;
             maxElitesBefore = est.MaxElitesBefore;
-
             if (targetPoint.PointType == MapPointType.Unknown)
-            {
-                unknownOdds = NormalizeRoomTypeOdds(est.ExpectedRoomTypeOdds);
-                if (unknownOdds.Monster > 0.0)
-                    monsterDist = NormalizeDistribution(est.ExpectedMonsterDistribution);
-                if (unknownOdds.Elite > 0.0)
-                    eliteDist = NormalizeDistribution(est.ExpectedEliteDistribution);
-            }
-            else if (targetPoint.PointType == MapPointType.Monster)
-            {
-                monsterDist = NormalizeDistribution(est.ExpectedMonsterDistribution);
-            }
-            else if (targetPoint.PointType == MapPointType.Elite)
-            {
-                eliteDist = NormalizeDistribution(est.ExpectedEliteDistribution);
-            }
+                unknownOdds = est.ExpectedRoomTypeOdds;
+            monsterDist = est.ExpectedMonsterDistribution;
+            eliteDist = est.ExpectedEliteDistribution;
         }
 
-        string headline = FormatHeadline(targetPoint.PointType, predictedFloor, reachableFromCurrent, minHops, maxHops, isImmediateNext);
+        // Eligibility can change with HP, gold and new cards before reaching a distant event.
+        string[] eventNames = isImmediateNext && unknownOdds?.Event > 0
+            ? PublicPoolReader.GetEligibleEvents(state)
+                .Select(ev => GuideResolver.SafeLocText(ev.Title, ev.Id.Entry))
+                .OrderBy(n => n, StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
+
+        string headline = FormatHeadline(targetPoint.PointType, predictedFloor, minHops, maxHops, isImmediateNext);
         string text = FormatPredictionText(
             state,
             targetPoint,
-            paths,
+            routes,
             isImmediateNext,
             unknownOdds,
             monsterState,
-            eliteState,
             monsterDist,
             eliteDist,
             eventNames,
@@ -211,7 +196,7 @@ internal static class MapNodePredictor
             predictedFloor,
             targetPoint.PointType,
             IsVisited: false,
-            reachableFromCurrent,
+            ReachableFromCurrent: true,
             minHops,
             maxHops,
             headline,
@@ -265,200 +250,74 @@ internal static class MapNodePredictor
             Array.Empty<EncounterPreviewSection>());
     }
 
-    private static List<IReadOnlyList<MapPathStep>> EnumeratePaths(
-        RunState state,
-        MapPoint targetPoint,
-        out bool reachableFromCurrent)
+    private readonly record struct RouteNode(MapPoint Point, int Jumps);
+
+    private static MapRouteSample EnumeratePaths(RunState state, MapPoint target)
     {
         ActMap map = state.Map;
-        var roots = new List<MapPoint>();
-
-        MapPoint? current = state.CurrentMapPoint;
-        bool atActStart = current == null
-            || current == map.StartingMapPoint
-            || (state.CurrentActIndex < state.MapPointHistory.Count && state.MapPointHistory[state.CurrentActIndex].Count == 0);
-
-        if (atActStart)
+        int jumps = 0;
+        if (Hook.ShouldAllowFreeTravel(state))
         {
-            if (map.StartingMapPoint != null && map.StartingMapPoint.Children.Count > 0)
-                roots.AddRange(map.StartingMapPoint.Children);
-            else
-                roots.AddRange(map.startMapPoints);
-            reachableFromCurrent = roots.Contains(targetPoint) || CanReachAny(roots, targetPoint);
-            return EnumerateFromRoots(roots, targetPoint, excludeRoots: false);
+            var listeners = state.IterateHookListeners(null).ToList();
+            jumps = listeners.OfType<Flight>().Any()
+                ? map.GetRowCount()
+                : listeners.OfType<WingedBoots>().Select(b => b.DisplayAmount).DefaultIfEmpty().Max();
         }
 
-        roots.AddRange(current!.Children);
-        reachableFromCurrent = CanReachAny(roots, targetPoint);
-        if (reachableFromCurrent)
-            return EnumerateFromRoots(roots, targetPoint, excludeRoots: false);
+        IEnumerable<RouteNode> Successors(RouteNode node)
+        {
+            MapPoint point = node.Point;
+            if (point.coord.row >= target.coord.row) yield break;
+            if (point == map.BossMapPoint)
+            {
+                if (map.SecondBossMapPoint != null) yield return new RouteNode(map.SecondBossMapPoint, 0);
+                yield break;
+            }
+            if (point.coord.row == map.GetRowCount() - 1)
+            {
+                yield return new RouteNode(map.BossMapPoint, 0);
+                yield break;
+            }
+            var next = node.Jumps > 0 ? map.GetPointsInRow(point.coord.row + 1) : point.Children;
+            foreach (var child in next.OrderBy(n => n.coord.col))
+                yield return new RouteNode(child, node.Jumps - (point.Children.Contains(child) ? 0 : 1));
+        }
 
-        // Target is on another branch unreachable from CurrentMapPoint: compute baseline paths from startMapPoints.
-        var fallbackRoots = map.StartingMapPoint != null && map.StartingMapPoint.Children.Count > 0
-            ? map.StartingMapPoint.Children.ToList()
-            : map.startMapPoints.ToList();
-        return EnumerateFromRoots(fallbackRoots, targetPoint, excludeRoots: false);
+        IEnumerable<RouteNode> roots = state.CurrentMapPoint is MapPoint current
+            ? Successors(new RouteNode(current, jumps))
+            : new[] { new RouteNode(map.StartingMapPoint, jumps) };
+        return PublicDistributionMath.SampleRoutes(roots, n => n.Point.coord == target.coord,
+            Successors, n => ToPathStep(n.Point), TrialBudget);
     }
 
-    private static bool CanReachAny(IEnumerable<MapPoint> roots, MapPoint target)
-    {
-        var seen = new HashSet<MapCoord>();
-        var queue = new Queue<MapPoint>();
-        foreach (MapPoint r in roots)
-        {
-            if (seen.Add(r.coord))
-                queue.Enqueue(r);
-        }
-        while (queue.Count > 0)
-        {
-            MapPoint p = queue.Dequeue();
-            if (p == target || p.coord == target.coord)
-                return true;
-            foreach (MapPoint ch in p.Children)
-            {
-                if (seen.Add(ch.coord))
-                    queue.Enqueue(ch);
-            }
-        }
-        return false;
-    }
-
-    private static List<IReadOnlyList<MapPathStep>> EnumerateFromRoots(
-        IReadOnlyList<MapPoint> roots,
-        MapPoint target,
-        bool excludeRoots)
-    {
-        // Precompute backward reachability set from target so DFS never visits dead subgraphs.
-        var canReach = new Dictionary<MapCoord, bool>();
-        bool CheckReach(MapPoint p)
-        {
-            if (canReach.TryGetValue(p.coord, out bool ok))
-                return ok;
-            if (p == target || p.coord == target.coord)
-                return canReach[p.coord] = true;
-            bool childOk = false;
-            foreach (MapPoint ch in p.Children)
-            {
-                if (CheckReach(ch))
-                    childOk = true;
-            }
-            return canReach[p.coord] = childOk;
-        }
-        foreach (MapPoint r in roots)
-            CheckReach(r);
-
-        var results = new List<IReadOnlyList<MapPathStep>>();
-        var stack = new List<MapPathStep>(16);
-
-        void Dfs(MapPoint node)
-        {
-            if (results.Count >= MaxEnumeratedPaths)
-                return;
-            if (node == target || node.coord == target.coord)
-            {
-                results.Add(stack.ToArray());
-                return;
-            }
-
-            stack.Add(ToPathStep(node));
-            foreach (MapPoint ch in node.Children)
-            {
-                if (results.Count >= MaxEnumeratedPaths)
-                    break;
-                if (canReach.GetValueOrDefault(ch.coord))
-                    Dfs(ch);
-            }
-            stack.RemoveAt(stack.Count - 1);
-        }
-
-        foreach (MapPoint r in roots)
-        {
-            if (results.Count >= MaxEnumeratedPaths)
-                break;
-            if (!canReach.GetValueOrDefault(r.coord))
-                continue;
-            if (r == target || r.coord == target.coord)
-            {
-                results.Add(Array.Empty<MapPathStep>());
-                continue;
-            }
-            if (excludeRoots)
-            {
-                foreach (MapPoint ch in r.Children)
-                {
-                    if (canReach.GetValueOrDefault(ch.coord))
-                        Dfs(ch);
-                }
-            }
-            else
-            {
-                Dfs(r);
-            }
-        }
-
-        return results;
-    }
+    private static bool AllChildrenAreShops(MapPoint pt) =>
+        pt.Children.Count > 0 && pt.Children.All(c => c.PointType == MapPointType.Shop);
 
     private static MapPathStep ToPathStep(MapPoint pt) => new()
     {
         NodeKey = $"{pt.coord.col},{pt.coord.row}",
         MapPointType = pt.PointType.ToString(),
+        AllChildrenAreShop = AllChildrenAreShops(pt),
     };
 
-    private static RoomTypeOdds NormalizeRoomTypeOdds(RoomTypeOdds odds)
-    {
-        double total = odds.Event + odds.Monster + odds.Shop + odds.Treasure + odds.Elite;
-        if (total <= 0.0)
-            return odds with { Event = 1.0 };
-        if (Math.Abs(total - 1.0) < 1e-9)
-            return odds;
-        double inv = 1.0 / total;
-        return new RoomTypeOdds(
-            odds.Event * inv,
-            odds.Monster * inv,
-            odds.Shop * inv,
-            odds.Treasure * inv,
-            odds.Elite * inv,
-            odds.Blacklisted);
-    }
+    private static bool UsesSimulation(MapPointType type) =>
+        type is MapPointType.Unknown or MapPointType.Monster or MapPointType.Elite;
 
-    private static IReadOnlyList<EncounterProbability> NormalizeDistribution(IReadOnlyList<EncounterProbability> dist)
+    private static string FormatHeadline(MapPointType type, int floor, int minHops, int maxHops, bool immediate)
     {
-        if (dist.Count == 0)
-            return dist;
-        double total = dist.Sum(e => e.Probability);
-        if (total <= 0.0 || Math.Abs(total - 1.0) < 1e-6)
-            return dist;
-        double inv = 1.0 / total;
-        return dist
-            .Select(e => e with { Probability = e.Probability * inv })
-            .ToList();
-    }
-
-    private static string FormatHeadline(
-        MapPointType type,
-        int floor,
-        bool reachable,
-        int minHops,
-        int maxHops,
-        bool immediate)
-    {
-        string hopLabel = !reachable
-            ? "Alternate branch (unreachable)"
-            : immediate
-                ? "Next step (Exact)"
-                : (minHops == maxHops ? $"{minHops} hops ahead" : $"{minHops}-{maxHops} hops ahead");
-        return $"Floor {floor} — {type}  [{hopLabel}]";
+        string hops = minHops == maxHops ? $"{minHops}" : $"{minHops}–{maxHops}";
+        string source = immediate ? "Next step" :
+            UsesSimulation(type) ? $"{hops} steps · estimate" : $"{hops} steps";
+        return $"Floor {floor} — {type}  [{source}]";
     }
 
     private static string FormatPredictionText(
         RunState state,
         MapPoint targetPoint,
-        IReadOnlyList<IReadOnlyList<MapPathStep>> paths,
+        MapRouteSample routes,
         bool immediate,
         RoomTypeOdds? unknownOdds,
-        PublicMonsterPoolState monsterState,
-        PublicElitePoolState eliteState,
+        PublicEncounterPool monsterState,
         IReadOnlyList<EncounterProbability> monsterDist,
         IReadOnlyList<EncounterProbability> eliteDist,
         IReadOnlyList<string> eventNames,
@@ -469,71 +328,65 @@ internal static class MapNodePredictor
         out string summaryText,
         out IReadOnlyList<EncounterPreviewSection> encounterSections)
     {
-        var sb = new StringBuilder();
+        var paths = routes.Paths;
         var summarySb = new StringBuilder();
         var sections = new List<EncounterPreviewSection>();
+        if (!immediate && UsesSimulation(targetPoint.PointType))
+        {
+            string sample = routes.TotalRoutes == paths.Count
+                ? (paths.Count == 1 ? "1 route" : $"{paths.Count} routes, equally weighted")
+                : $"{paths.Count} of {routes.TotalRoutes} routes sampled";
+            summarySb.AppendLine($"{TrialBudget:N0} trials · {sample}");
+            summarySb.AppendLine("Assumes no new cards or relics.");
+        }
 
         if (targetPoint.PointType == MapPointType.Unknown && unknownOdds != null)
         {
-            sb.AppendLine("Room Type Distribution (ex-seed):");
-            summarySb.AppendLine("Room Type Distribution (ex-seed):");
-            AppendOddsLine(sb, "Event", unknownOdds.Event);
-            AppendOddsLine(summarySb, "Event", unknownOdds.Event);
-            AppendOddsLine(sb, "Monster (Hallway)", unknownOdds.Monster);
-            AppendOddsLine(summarySb, "Monster (Hallway)", unknownOdds.Monster);
-            AppendOddsLine(sb, "Shop", unknownOdds.Shop);
-            AppendOddsLine(summarySb, "Shop", unknownOdds.Shop);
-            AppendOddsLine(sb, "Treasure", unknownOdds.Treasure);
-            AppendOddsLine(summarySb, "Treasure", unknownOdds.Treasure);
-            AppendOddsLine(sb, "Elite", unknownOdds.Elite);
-            AppendOddsLine(summarySb, "Elite", unknownOdds.Elite);
+            var odds = new List<string>();
+            void AddRoom(string label, double probability)
+            {
+                if (probability > 0) odds.Add($"{label} {DisplayOdds(probability)}");
+            }
+            AddRoom("Event", unknownOdds.Event);
+            AddRoom("Hallway", unknownOdds.Monster);
+            AddRoom("Elite", unknownOdds.Elite);
+            AddRoom("Shop", unknownOdds.Shop);
+            AddRoom("Treasure", unknownOdds.Treasure);
+            summarySb.AppendLine(string.Join(" · ", odds));
 
             if (unknownOdds.Blacklisted.Count > 0)
             {
                 string blLine = $"  Excluded here: {string.Join(", ", unknownOdds.Blacklisted)}";
-                sb.AppendLine(blLine);
                 summarySb.AppendLine(blLine);
             }
 
             if (monsterDist.Count > 0 && unknownOdds.Monster > 0.001)
             {
-                sb.AppendLine();
-                string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore, immediate);
-                string header = $"If Monster ({poolLabel}):";
-                sb.AppendLine(header);
-                AppendTopEncounters(sb, monsterDist, marginalScale: unknownOdds.Monster, maxLines: 6);
+                string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore);
+                string header = $"If hallway · {poolLabel}";
                 sections.Add(BuildEncounterSection(state.Act, header, monsterDist, marginalScale: unknownOdds.Monster, maxLines: 5));
             }
 
             if (eventNames.Count > 0 && unknownOdds.Event > 0.001)
             {
-                sb.AppendLine();
-                summarySb.AppendLine();
-                string evHeader = $"Eligible Events ({eventNames.Count} remaining, ~{PublicDistributionMath.FormatPercent(1.0 / eventNames.Count)} each):";
-                sb.AppendLine(evHeader);
+                string evHeader = $"Currently eligible events ({eventNames.Count})";
                 summarySb.AppendLine(evHeader);
-                int showCount = Math.Min(6, eventNames.Count);
+                int showCount = Math.Min(3, eventNames.Count);
                 string preview = string.Join(", ", eventNames.Take(showCount));
                 if (eventNames.Count > showCount)
                     preview += $", +{eventNames.Count - showCount} more";
-                sb.AppendLine($"  {preview}");
                 summarySb.AppendLine($"  {preview}");
             }
 
             if (eliteDist.Count > 0 && unknownOdds.Elite > 0.001)
             {
-                sb.AppendLine();
-                sb.AppendLine("If Elite:");
-                AppendTopEncounters(sb, eliteDist, marginalScale: unknownOdds.Elite, maxLines: 4);
-                sections.Add(BuildEncounterSection(state.Act, "If Elite:", eliteDist, marginalScale: unknownOdds.Elite, maxLines: 4));
+                sections.Add(BuildEncounterSection(state.Act, "Among elite fights", eliteDist, marginalScale: unknownOdds.Elite, maxLines: 4));
             }
         }
         else if (targetPoint.PointType == MapPointType.Monster)
         {
-            string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore, immediate);
-            string header = $"Hallway Pool ({poolLabel}):";
-            sb.AppendLine(header);
-            AppendTopEncounters(sb, monsterDist, marginalScale: null, maxLines: 10);
+            string poolLabel = BuildHallwayPoolHeader(monsterState, minHallwaysBefore, maxHallwaysBefore);
+            string header = $"Hallway · {poolLabel}";
             sections.Add(BuildEncounterSection(state.Act, header, monsterDist, marginalScale: null, maxLines: 10));
         }
         else if (targetPoint.PointType == MapPointType.Elite)
@@ -541,9 +394,7 @@ internal static class MapNodePredictor
             string eliteProgress = minElitesBefore == maxElitesBefore
                 ? $"Prior Elites: {minElitesBefore}"
                 : $"Prior Elites along paths: {minElitesBefore}-{maxElitesBefore}";
-            string header = $"Elite Pool ({eliteProgress}):";
-            sb.AppendLine(header);
-            AppendTopEncounters(sb, eliteDist, marginalScale: null, maxLines: 6);
+            string header = $"Elite · {eliteProgress}";
             sections.Add(BuildEncounterSection(state.Act, header, eliteDist, marginalScale: null, maxLines: 6));
         }
         else if (targetPoint.PointType == MapPointType.Boss)
@@ -551,13 +402,11 @@ internal static class MapNodePredictor
             bool isSecondBoss = state.Map.SecondBossMapPoint == targetPoint && state.Act.HasSecondBoss && state.Act.SecondBossEncounter != null;
             EncounterModel bossEnc = (isSecondBoss ? state.Act.SecondBossEncounter! : state.Act.BossEncounter).CanonicalInstance;
             string bossTitle = GuideResolver.SafeLocText(bossEnc.Title, bossEnc.Id.Entry);
-            sb.AppendLine($"Act Boss (public map icon): {bossTitle}");
             CombatGuide guide = GuideResolver.BuildCombatGuide(bossEnc, state);
             var hpParts = new List<string>(guide.Monsters.Count);
             foreach (MonsterGuide mg in guide.Monsters)
             {
                 string hpText = mg.MinHp == mg.MaxHp ? $"{mg.MinHp}" : $"{mg.MinHp}-{mg.MaxHp}";
-                sb.AppendLine($"  {mg.Name} ({hpText} HP)");
                 hpParts.Add($"{mg.Name} ({hpText} HP)");
             }
             sections.Add(new EncounterPreviewSection(
@@ -570,7 +419,7 @@ internal static class MapNodePredictor
                         bossTitle,
                         hpParts.Count > 0 ? string.Join(" · ", hpParts) : null,
                         ExcludedByLastTag: false,
-                        GetPreviewMonsters(bossEnc))
+                        GetPreviewMonsters(bossEnc), Probability: 1)
                 },
                 OverflowCount: 0));
             if (!immediate && paths.Count > 0)
@@ -584,8 +433,8 @@ internal static class MapNodePredictor
                 int maxR = paths.Max(p => p.Count(s => s.MapPointType == "RestSite"));
                 int minU = paths.Min(p => p.Count(s => s.MapPointType == "Unknown"));
                 int maxU = paths.Max(p => p.Count(s => s.MapPointType == "Unknown"));
-                string pathLine = $"Path ahead: {Range(minM, maxM)} Fights | {Range(minE, maxE)} Elites | {Range(minR, maxR)} Rests | {Range(minU, maxU)} ?";
-                sb.AppendLine(pathLine);
+                string label = routes.TotalRoutes > paths.Count ? "Sampled routes" : "Routes";
+                string pathLine = $"{label} · {Range(minM, maxM)} fights · {Range(minE, maxE)} elites · {Range(minR, maxR)} rests · {Range(minU, maxU)} ?";
                 summarySb.AppendLine(pathLine);
             }
         }
@@ -594,7 +443,6 @@ internal static class MapNodePredictor
             AncientEventModel ancient = state.Act.Ancient;
             string name = GuideResolver.SafeLocText(ancient.Title, ancient.Id.Entry);
             string line = $"Ancient (public map icon): {name}";
-            sb.AppendLine(line);
             summarySb.AppendLine(line);
         }
         else if (targetPoint.PointType == MapPointType.Shop)
@@ -603,39 +451,45 @@ internal static class MapNodePredictor
             if (me != null)
             {
                 var removal = new MerchantCardRemovalEntry(me);
-                string goldLine = $"Gold: {me.Gold}g | Removal Cost: {removal.Cost}g";
-                sb.AppendLine(goldLine);
-                summarySb.AppendLine(goldLine);
+                summarySb.AppendLine($"Now · {me.Gold}g available · {removal.Cost}g removal");
+                var odds = PublicDistributionMath.CardRollOdds(
+                    CardRarityOdds.ShopRareOdds, CardRarityOdds.shopUncommonOdds, me.PlayerOdds.CardRarity.CurrentValue);
+                summarySb.AppendLine("Class card roll at current odds");
+                summarySb.Append($"Common {PublicDistributionMath.FormatPercent(odds.Common)} · " +
+                    $"Uncommon {PublicDistributionMath.FormatPercent(odds.Uncommon)} · " +
+                    $"Rare {PublicDistributionMath.FormatPercent(odds.Rare)}");
             }
-            string oddsLine = $"Card Odds: Common {PublicDistributionMath.FormatPercent(CardRarityOdds.ShopCommonOdds)} | Uncommon 37% | Rare {PublicDistributionMath.FormatPercent(CardRarityOdds.ShopRareOdds)}";
-            sb.AppendLine(oddsLine);
-            summarySb.AppendLine(oddsLine);
         }
         else if (targetPoint.PointType == MapPointType.RestSite)
         {
             Player? me = LocalContext.GetMe(state);
             if (me != null)
             {
-                int heal = (int)HealRestSiteOption.GetHealAmount(me);
+                int heal = Math.Min(me.Creature.MaxHp - me.Creature.CurrentHp, (int)HealRestSiteOption.GetHealAmount(me));
                 int upgradable = PileType.Deck.GetPile(me).Cards.Count(c => c.IsUpgradable);
-                string hpLine = $"HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp} (Rest +{heal} HP)";
+                string hpLine = $"Current HP: {me.Creature.CurrentHp}/{me.Creature.MaxHp} (Rest +{heal} HP)";
                 string smithLine = $"Smith: {upgradable} upgradable card(s)";
-                sb.AppendLine(hpLine);
-                sb.AppendLine(smithLine);
                 summarySb.AppendLine(hpLine);
                 summarySb.AppendLine(smithLine);
             }
         }
         else if (targetPoint.PointType == MapPointType.Treasure)
         {
-            const string chestLine = "Chest Relic Rarity: Common 50% | Uncommon 33% | Rare 17%";
-            sb.AppendLine(chestLine);
+            const string chestLine = "Base chest relic roll · Common 50% | Uncommon 33% | Rare 17%";
             summarySb.AppendLine(chestLine);
         }
 
         summaryText = summarySb.ToString().TrimEnd();
         encounterSections = sections;
-        return sb.ToString().TrimEnd();
+        var text = new StringBuilder(summaryText);
+        foreach (var section in sections)
+        {
+            text.AppendLine().AppendLine(section.Header);
+            foreach (var row in section.Rows)
+                text.AppendLine($"{row.PercentLabel} {row.DisplayName} {row.SecondaryLabel}");
+            if (section.OverflowCount > 0) text.AppendLine(section.MoreLabel);
+        }
+        return text.ToString().Trim();
     }
 
     private static IReadOnlyList<MonsterModel> GetPreviewMonsters(EncounterModel? encounter)
@@ -667,14 +521,17 @@ internal static class MapNodePredictor
     {
         var rows = new List<EncounterPreviewRow>();
         int overflow = 0;
+        double overflowMass = 0;
         foreach (EncounterProbability ep in dist)
         {
-            if (ep.Probability <= 0.0001 && !ep.ExcludedByLastTag)
-                continue;
-            if (rows.Count >= maxLines)
+            if (rows.Count >= maxLines || (ep.Probability < 0.0005 && !ep.ExcludedByLastTag))
             {
-                overflow = dist.Count(e => e.Probability > 0.0001) - rows.Count;
-                break;
+                if (ep.Probability > 0)
+                {
+                    overflow++;
+                    overflowMass += ep.Probability;
+                }
+                continue;
             }
 
             EncounterModel? enc = PublicPoolReader.FindEncounterById(act, ep.Id);
@@ -690,77 +547,31 @@ internal static class MapNodePredictor
             else if (marginalScale.HasValue)
             {
                 pctLabel = PublicDistributionMath.FormatPercent(ep.Probability);
-                secondary = $"{PublicDistributionMath.FormatPercent(ep.Probability * marginalScale.Value)} overall";
+                secondary = $"{DisplayOdds(ep.Probability * marginalScale.Value)} overall";
             }
             else
             {
                 pctLabel = PublicDistributionMath.FormatPercent(ep.Probability);
             }
 
-            rows.Add(new EncounterPreviewRow(ep.Id, pctLabel, ep.DisplayName, secondary, ep.ExcludedByLastTag, monsters));
+            rows.Add(new EncounterPreviewRow(ep.Id, pctLabel, ep.DisplayName, secondary, ep.ExcludedByLastTag, monsters, ep.Probability));
         }
-        return new EncounterPreviewSection(header, rows, Math.Max(0, overflow));
+        return new EncounterPreviewSection(header, rows, overflow, overflowMass);
     }
 
     private static string BuildHallwayPoolHeader(
-        PublicMonsterPoolState monsterState,
+        PublicEncounterPool monsterState,
         int minHallwaysBefore,
-        int maxHallwaysBefore,
-        bool immediate)
+        int maxHallwaysBefore)
     {
-        if (immediate)
-        {
-            return monsterState.IsWeakPool
-                ? $"Weak Pool #{monsterState.PoolIndex + 1}/{monsterState.WeakPoolTotal}"
-                : $"Hard/Regular Pool (Hallway #{monsterState.PoolIndex + 1})";
-        }
-        if (maxHallwaysBefore < monsterState.WeakPoolTotal)
-            return $"Weak Pool (#{minHallwaysBefore + 1}-{maxHallwaysBefore + 1}/{monsterState.WeakPoolTotal})";
-        if (minHallwaysBefore >= monsterState.WeakPoolTotal)
-            return $"Hard/Regular Pool (#{minHallwaysBefore + 1}-{maxHallwaysBefore + 1})";
-        return $"Weak/Regular transition ({minHallwaysBefore}-{maxHallwaysBefore} hallways before)";
+        int first = minHallwaysBefore + 1;
+        int last = maxHallwaysBefore + 1;
+        string number = first == last ? $"{first}" : $"{first}–{last}";
+        if (last <= monsterState.WeakPoolTotal) return $"Weak #{number}/{monsterState.WeakPoolTotal}";
+        if (first > monsterState.WeakPoolTotal) return $"Regular #{number}";
+        return $"Weak or regular · #{number}";
     }
 
-    private static void AppendOddsLine(StringBuilder sb, string label, double prob)
-    {
-        if (prob <= 0.0001) return;
-        sb.AppendLine($"  {label,-18} {PublicDistributionMath.FormatPercent(prob),6}");
-    }
-
-    private static void AppendTopEncounters(
-        StringBuilder sb,
-        IReadOnlyList<EncounterProbability> dist,
-        double? marginalScale,
-        int maxLines)
-    {
-        int shown = 0;
-        foreach (EncounterProbability ep in dist)
-        {
-            if (ep.Probability <= 0.0001 && !ep.ExcludedByLastTag)
-                continue;
-            if (shown >= maxLines)
-            {
-                int remaining = dist.Count(e => e.Probability > 0.0001) - shown;
-                if (remaining > 0)
-                    sb.AppendLine($"  (+{remaining} more in pool)");
-                break;
-            }
-            if (ep.ExcludedByLastTag)
-            {
-                sb.AppendLine($"     0%  {ep.DisplayName} [no repeat/shared tag]");
-            }
-            else if (marginalScale.HasValue)
-            {
-                string pct = PublicDistributionMath.FormatPercent(ep.Probability);
-                string overall = PublicDistributionMath.FormatPercent(ep.Probability * marginalScale.Value);
-                sb.AppendLine($"  {pct,5}  {ep.DisplayName} ({overall} overall)");
-            }
-            else
-            {
-                string pct = PublicDistributionMath.FormatPercent(ep.Probability);
-                sb.AppendLine($"  {pct,5}  {ep.DisplayName}");
-            }
-            shown++;
-        }
-    }
+    private static string DisplayOdds(double probability) =>
+        probability is > 0 and < 0.0005 ? "<0.1%" : PublicDistributionMath.FormatPercent(probability);
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
@@ -21,8 +23,20 @@ internal sealed record LastCardChoiceContext(
 /// </summary>
 internal static class LastCardChoiceResolver
 {
-    internal static LastCardChoiceContext? TryResolve(RunState state, Player player)
+    private static readonly ConditionalWeakTable<PlayerMapPointHistoryEntry, ObservedReward> Offers = new();
+
+    internal static void Observe(RunState state, Player player, IReadOnlyList<CardCreationResult> options)
     {
+        PlayerMapPointHistoryEntry? entry = SandboxSanitizer.TryGetPlayerHistoryEntry(state, player);
+        if (entry == null || options.Count == 0)
+            return;
+        Offers.AddOrUpdate(entry, new ObservedReward(entry.CardChoices.Count,
+            options.Select(o => (o.Card.Id.Entry, o.Card.CurrentUpgradeLevel)).ToArray()));
+    }
+
+    internal static LastCardChoiceContext? TryResolve(RunState state, Player player, out string? unavailableReason)
+    {
+        unavailableReason = null;
         var flattened = new List<(int Floor, PlayerMapPointHistoryEntry PlayerStats)>();
         int floor = 1;
         foreach (IReadOnlyList<MapPointHistoryEntry> actHist in state.MapPointHistory)
@@ -30,8 +44,7 @@ internal static class LastCardChoiceResolver
             foreach (MapPointHistoryEntry entry in actHist)
             {
                 PlayerMapPointHistoryEntry? ps =
-                    entry.PlayerStats.FirstOrDefault(p => p.PlayerId == player.NetId) ??
-                    entry.PlayerStats.FirstOrDefault();
+                    entry.PlayerStats.FirstOrDefault(p => p.PlayerId == player.NetId);
                 if (ps != null)
                     flattened.Add((floor, ps));
                 floor++;
@@ -43,6 +56,11 @@ internal static class LastCardChoiceResolver
             (int choiceFloor, PlayerMapPointHistoryEntry ps) = flattened[i];
             if (ps.CardChoices.Count == 0)
                 continue;
+            if (!Offers.TryGetValue(ps, out var observed))
+            {
+                unavailableReason = "Last offer was not seen this session. Compare after your next card reward.";
+                return null;
+            }
 
             var allSpecs = new List<CardChoiceOptionSpec>(ps.CardChoices.Count);
             for (int idx = 0; idx < ps.CardChoices.Count; idx++)
@@ -59,13 +77,15 @@ internal static class LastCardChoiceResolver
                     idx));
             }
 
-            IReadOnlyList<CardChoiceOptionSpec> slice = LastCardChoiceLogic.ExtractLastRewardSlice(allSpecs);
+            IReadOnlyList<CardChoiceOptionSpec> slice = LastCardChoiceLogic.ExtractLastRewardSlice(allSpecs, observed);
             if (slice.Count == 0)
-                continue;
+            {
+                unavailableReason = "Last offer could not be matched to one choice. Compare after your next reward.";
+                return null;
+            }
 
             CardChoiceOptionSpec? picked = slice.FirstOrDefault(x => x.WasPicked);
-            int? matchedDeckIdx = null;
-            bool upgradedSince = false;
+            var candidates = new List<WhatIfCandidate>(slice.Count + 2);
             if (picked != null)
             {
                 var deckSpecs = new List<DeckCardSpec>(player.Deck.Cards.Count);
@@ -74,15 +94,18 @@ internal static class LastCardChoiceResolver
                     CardModel dc = player.Deck.Cards[d];
                     deckSpecs.Add(new DeckCardSpec(d, dc.Id.Entry, dc.CurrentUpgradeLevel, dc.FloorAddedToDeck));
                 }
-                (matchedDeckIdx, upgradedSince) = LastCardChoiceLogic.MatchPickedDeckIndex(deckSpecs, picked, choiceFloor);
-            }
-
-            var candidates = new List<WhatIfCandidate>(slice.Count + 2);
-            if (picked != null)
-            {
-                CardModel? pickedModel = TryModelFromSerializable(ps.CardChoices[picked.OptionIndex]);
+                var (matchedDeckIdx, upgradedSince) = LastCardChoiceLogic.MatchPickedDeckIndex(deckSpecs, picked, choiceFloor);
+                if (!matchedDeckIdx.HasValue || flattened.Skip(i).Any(f => f.PlayerStats.CardsRemoved.Any(
+                        c => c.Id?.Entry == picked.CardId && c.FloorAddedToDeck == choiceFloor)))
+                {
+                    unavailableReason = "The picked copy is missing or ambiguous. Compare after your next reward.";
+                    return null;
+                }
+                CardModel pickedModel = player.Deck.Cards[matchedDeckIdx.Value];
+                var remove = new HypotheticalMutation(HypotheticalMutationKind.RemoveDeckCard,
+                    pickedModel.Title, Card: pickedModel, DeckCardIndex: matchedDeckIdx.Value);
                 candidates.Add(new WhatIfCandidate(
-                    $"Current Deck (+{picked.Title} F{choiceFloor})",
+                    $"Current Deck (+{pickedModel.Title} F{choiceFloor})",
                     Array.Empty<HypotheticalMutation>(),
                     "Actual pick",
                     pickedModel));
@@ -95,28 +118,18 @@ internal static class LastCardChoiceResolver
                     if (altModel == null)
                         continue;
 
-                    var muts = new List<HypotheticalMutation>(2);
-                    if (matchedDeckIdx.HasValue)
-                        muts.Add(new HypotheticalMutation(HypotheticalMutationKind.RemoveDeckCard, picked.Title, DeckCardIndex: matchedDeckIdx.Value));
-                    muts.Add(new HypotheticalMutation(HypotheticalMutationKind.AddCard, altModel.Title, Card: altModel, Upgraded: altModel.IsUpgraded));
-
-                    string note = matchedDeckIdx.HasValue
-                        ? (upgradedSince ? $"drop upgraded {picked.Title}" : $"drop {picked.Title}")
-                        : $"{picked.Title} no longer in deck";
                     candidates.Add(new WhatIfCandidate(
-                        $"Instead: +{altModel.Title}",
-                        muts,
-                        note,
+                        $"Swap for {altModel.Title}",
+                        new[] { remove, new HypotheticalMutation(HypotheticalMutationKind.AddCard,
+                            altModel.Title, Card: altModel, Upgraded: altModel.IsUpgraded) },
+                        $"Replace {pickedModel.Title} in today’s deck",
                         altModel));
                 }
 
-                if (matchedDeckIdx.HasValue)
-                {
-                    candidates.Add(new WhatIfCandidate(
-                        $"Instead: Skip (drop {picked.Title})",
-                        new[] { new HypotheticalMutation(HypotheticalMutationKind.RemoveDeckCard, picked.Title, DeckCardIndex: matchedDeckIdx.Value) },
-                        upgradedSince ? $"drop upgraded {picked.Title}" : "Skipped reward"));
-                }
+                candidates.Add(new WhatIfCandidate(
+                    $"Skip (drop {pickedModel.Title})",
+                    new[] { remove },
+                    upgradedSince ? "Also loses the later upgrade" : "Remove this pick from today’s deck"));
             }
             else
             {
@@ -131,21 +144,24 @@ internal static class LastCardChoiceResolver
                     if (altModel == null)
                         continue;
                     candidates.Add(new WhatIfCandidate(
-                        $"Instead: +{altModel.Title}",
+                        $"Add {altModel.Title}",
                         new[] { new HypotheticalMutation(HypotheticalMutationKind.AddCard, altModel.Title, Card: altModel, Upgraded: altModel.IsUpgraded) },
-                        "What if taken",
+                        "Add to today’s deck",
                         altModel));
                 }
             }
 
             if (candidates.Count <= 1)
+            {
+                unavailableReason = "No alternative card was available. Compare after your next reward.";
                 return null;
+            }
 
             string offeredTitles = string.Join(", ", slice.Select(o => o.Title));
             string actionSummary = picked != null ? $"picked {picked.Title}" : "skipped all";
             return new LastCardChoiceContext(
                 choiceFloor,
-                $"Floor {choiceFloor} Card Choice ({actionSummary}; offered: {offeredTitles})",
+                $"Floor {choiceFloor} · {actionSummary} · {offeredTitles}. Swap in today’s deck, keeping later choices.",
                 candidates);
         }
 

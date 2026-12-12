@@ -40,7 +40,7 @@ pwsh ./scripts/package.ps1
 ```
 
 This creates `dist/flatmap-0.6.8-sts2-0.115.0.zip`, `dist/deckview-0.3.8-sts2-0.115.0.zip`,
-`dist/playfast-0.1.2-sts2-0.115.0.zip`, and `dist/trainmode-0.1.1-sts2-0.115.0.zip` with SHA-256
+`dist/playfast-0.1.2-sts2-0.115.0.zip`, and `dist/trainmode-0.1.2-sts2-0.115.0.zip` with SHA-256
 files. Each archive contains `<id>/<id>.dll` + `<id>/<id>.json`.
 
 Upload the files to a GitHub Release named `FlatMap 0.6.8, DeckView 0.3.8 & Play Fast 0.1.2 for STS2 v0.115.0`.

@@ -7,6 +7,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Relics;
 using TrainMode.Core;
 using TrainMode.Guides;
 using TrainMode.Sandbox;
@@ -30,7 +31,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         public Button TileButton { get; }
         public Label SelectedBadge { get; }
         public Label CostLabel { get; }
-        public bool Selected { get; set; }
+        public string OriginalTip { get; }
 
         public SelectableTileState(
             ShopCartItemSpec spec,
@@ -44,6 +45,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             TileButton = tileButton;
             SelectedBadge = selectedBadge;
             CostLabel = costLabel;
+            OriginalTip = tileButton.TooltipText;
         }
     }
 
@@ -57,7 +59,9 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     private Button? _removalToggleBtn;
     private OptionButton? _removalSelect;
     private Label _packageSummaryLabel = null!;
-    private bool _removalEnabled;
+    private readonly List<string> _order = new();
+    private readonly List<CardModel> _removalCards = new();
+    private readonly bool _potionBlocked;
     private bool _controlsDisabled;
 
     internal event Action? PackageChanged;
@@ -65,6 +69,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     internal NShopPackageBuilder(ShopSimCatalog catalog, Player player)
     {
         _catalog = catalog;
+        _potionBlocked = player.Relics.Any(r => r is Sozu);
         Name = "TrainModeShopPackageBuilder";
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
         SizeFlagsVertical = SizeFlags.ExpandFill;
@@ -74,55 +79,38 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         RefreshBudgetAndStates();
     }
 
+    private ShopCartEvaluation Quote()
+    {
+        int removalIdx = _order.IndexOf("remove");
+        var items = _order.Where(key => key != "remove").Select(key => _tiles.Single(t => t.Spec.Key == key).Spec).ToList();
+        return ShopPackageLogic.EvaluateCart(
+            _catalog.PlayerGold, _catalog.CurrentPotionCount, _catalog.MaxPotionSlots,
+            items, removalIdx < 0 ? null : _removalDeckTitles[_removalSelect!.Selected],
+            _catalog.CardRemovalCost ?? 0, _catalog.HasShopRefillRelic, removalIdx);
+    }
+
     internal WhatIfCandidate BuildActiveCandidate()
     {
-        List<ShopCartItemSpec> selectedSpecs = _tiles.Where(t => t.Selected).Select(t => t.Spec).ToList();
-        int removalCost = _catalog.CardRemovalCost ?? 0;
-        int removalDeckIdx = -1;
-        string? removedTitle = null;
-
-        if (_removalEnabled && _catalog.CardRemovalCost.HasValue && _removalSelect != null &&
-            _removalDeckIndices.Count > 0)
+        ShopCartEvaluation quote = Quote();
+        if (!quote.LegalOrder)
+            throw new InvalidOperationException("Clear the package and select purchases in order. Check gold and potion slots.");
+        var mutations = new List<HypotheticalMutation>();
+        foreach (ShopCartItemSpec item in quote.Purchases)
         {
-            int sel = Math.Clamp(_removalSelect.Selected, 0, _removalDeckIndices.Count - 1);
-            removalDeckIdx = _removalDeckIndices[sel];
-            removedTitle = _removalDeckTitles[sel];
+            if (item.Kind == "Remove")
+            {
+                int selected = _removalSelect!.Selected;
+                mutations.Add(new HypotheticalMutation(HypotheticalMutationKind.RemoveDeckCard,
+                    item.ShortTitle, Card: _removalCards[selected], DeckCardIndex: _removalDeckIndices[selected],
+                    Amount: item.Cost) { MerchantBaseCost = _catalog.RemovalBaseCost });
+            }
+            else
+            {
+                var tile = _tiles.Single(t => t.Spec.Key == item.Key);
+                mutations.Add(tile.ItemMutation with { Amount = item.Cost });
+            }
         }
-
-        ShopCartEvaluation eval = ShopPackageLogic.EvaluateCart(
-            _catalog.PlayerGold,
-            _catalog.CurrentPotionCount,
-            _catalog.MaxPotionSlots,
-            selectedSpecs,
-            removedTitle,
-            removalCost,
-            _catalog.HasShopRefillRelic);
-
-        var muts = new List<HypotheticalMutation>(selectedSpecs.Count + 2);
-        // Apply card removal BEFORE adding new cards so deck indices stay valid!
-        if (removalDeckIdx >= 0 && removedTitle != null)
-        {
-            muts.Add(new HypotheticalMutation(
-                HypotheticalMutationKind.RemoveDeckCard,
-                removedTitle,
-                DeckCardIndex: removalDeckIdx));
-        }
-
-        foreach (SelectableTileState t in _tiles)
-        {
-            if (t.Selected)
-                muts.Add(t.ItemMutation);
-        }
-
-        if (eval.TotalCost > 0)
-        {
-            muts.Add(new HypotheticalMutation(
-                HypotheticalMutationKind.SpendGold,
-                $"{eval.TotalCost}g",
-                Amount: eval.TotalCost));
-        }
-
-        return new WhatIfCandidate(eval.CompactLabel, muts, eval.FullDescription);
+        return new WhatIfCandidate(quote.CompactLabel, mutations, quote.FullDescription);
     }
 
     internal void SetControlsDisabled(bool disabled)
@@ -152,7 +140,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             Name = "TrainModeShopClearBtn",
             Text = "Clear",
             CustomMinimumSize = new Vector2(88f, 36f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_clearBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 36f, radius: 6, padH: 12, padV: 4);
         _clearBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(ClearPackage));
@@ -224,7 +212,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                     HypotheticalMutationKind.AddCard,
                     card.Title,
                     Card: card,
-                    Upgraded: card.IsUpgraded);
+                    Upgraded: card.IsUpgraded) { MerchantBaseCost = item.BaseCost };
                 AddTile(
                     cardGrid,
                     name: $"TrainModeShopCard_{i}",
@@ -261,8 +249,11 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 string desc = StripBbCode(GuideResolver.SafeLocText(relic.DynamicDescription, ""));
                 string tip = $"{title} — {item.Cost}g ({relic.Rarity} Relic)\n{desc}".TrimEnd();
 
-                var spec = new ShopCartItemSpec(item.Key, "Relic", title, item.Cost, IsPotion: false);
-                var mut = new HypotheticalMutation(HypotheticalMutationKind.ObtainRelic, title, Relic: relic);
+                var spec = new ShopCartItemSpec(item.Key, "Relic", title, item.Cost, IsPotion: false,
+                    NextPriceFactor: relic is MembershipCard ? relic.DynamicVars["Discount"].BaseValue / 100m : 1m,
+                    ExtraPotionSlots: relic is PotionBelt ? relic.DynamicVars["PotionSlots"].IntValue : 0);
+                var mut = new HypotheticalMutation(HypotheticalMutationKind.ObtainRelic, title, Relic: relic)
+                    { MerchantBaseCost = item.BaseCost };
                 AddTile(
                     relicGrid,
                     name: $"TrainModeShopRelic_{i}",
@@ -281,7 +272,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
 
         if (_catalog.Potions.Count > 0)
         {
-            AddSectionHeader(rugVbox, $"Potions ({_catalog.CurrentPotionCount}/{_catalog.MaxPotionSlots} slots full)");
+            AddSectionHeader(rugVbox, _potionBlocked ? "Potions · Sozu prevents purchases" : "Potions");
             var potionGrid = new GridContainer
             {
                 Columns = 4,
@@ -300,7 +291,8 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 string tip = $"{title} — {item.Cost}g ({potion.Rarity} Potion)\n{desc}".TrimEnd();
 
                 var spec = new ShopCartItemSpec(item.Key, "Potion", title, item.Cost, IsPotion: true);
-                var mut = new HypotheticalMutation(HypotheticalMutationKind.ProcurePotion, title, Potion: potion);
+                var mut = new HypotheticalMutation(HypotheticalMutationKind.ProcurePotion, title, Potion: potion)
+                    { MerchantBaseCost = item.BaseCost };
                 AddTile(
                     potionGrid,
                     name: $"TrainModeShopPotion_{i}",
@@ -324,7 +316,8 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                 CardModel dc = player.Deck.Cards[i];
                 if (!dc.IsRemovable) continue;
                 _removalDeckIndices.Add(i);
-                _removalDeckTitles.Add(dc.IsUpgraded ? $"{dc.Title}+" : dc.Title);
+                _removalCards.Add(dc);
+                _removalDeckTitles.Add($"{dc.Title} (#{i + 1})");
             }
 
             if (_removalDeckIndices.Count > 0)
@@ -339,12 +332,12 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                     Name = "TrainModeShopRemovalToggle",
                     Text = $"Remove Card ({_catalog.CardRemovalCost.Value}g)",
                     ToggleMode = true,
-                    FocusMode = FocusModeEnum.None,
+                    FocusMode = FocusModeEnum.All,
                     CustomMinimumSize = new Vector2(210f, 38f),
                 };
                 _removalToggleBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
                 {
-                    OnRemovalToggled();
+                    TogglePurchase("remove");
                 }));
                 remRow.AddChild(_removalToggleBtn);
 
@@ -353,7 +346,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
                     Name = "TrainModeShopRemovalSelect",
                     SizeFlagsHorizontal = SizeFlags.ExpandFill,
                     CustomMinimumSize = new Vector2(0f, 38f),
-                    FocusMode = FocusModeEnum.None,
+                    FocusMode = FocusModeEnum.All,
                 };
                 foreach (string deckLabel in _removalDeckTitles)
                     _removalSelect.AddItem(deckLabel);
@@ -402,7 +395,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         {
             Name = name,
             ToggleMode = true,
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CustomMinimumSize = size,
             TooltipText = tooltip,
@@ -484,125 +477,59 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         vbox.AddChild(costLbl);
 
         var tileState = new SelectableTileState(spec, mutation, btn, selectedBadge, costLbl);
-        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => OnTilePressed(tileState)));
+        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => TogglePurchase(spec.Key)));
 
         _tiles.Add(tileState);
         grid.AddChild(btn);
     }
 
-    private void OnTilePressed(SelectableTileState tile)
+    private void TogglePurchase(string key)
     {
-        if (_controlsDisabled)
-        {
-            tile.TileButton.ButtonPressed = tile.Selected;
-            return;
-        }
-
-        if (tile.Selected)
-        {
-            tile.Selected = false;
-        }
-        else
-        {
-            List<ShopCartItemSpec> currentSpecs = _tiles.Where(t => t.Selected).Select(t => t.Spec).ToList();
-            int remCost = (_removalEnabled && _catalog.CardRemovalCost.HasValue) ? _catalog.CardRemovalCost.Value : 0;
-            bool allowed = ShopPackageLogic.CanAddItem(
-                _catalog.PlayerGold,
-                _catalog.CurrentPotionCount,
-                _catalog.MaxPotionSlots,
-                currentSpecs,
-                remCost,
-                tile.Spec);
-            if (!allowed)
-            {
-                tile.TileButton.ButtonPressed = false;
-                return;
-            }
-            tile.Selected = true;
-        }
-
-        RefreshBudgetAndStates();
-        PackageChanged?.Invoke();
-    }
-
-    private void OnRemovalToggled()
-    {
-        if (_controlsDisabled || _removalToggleBtn == null || !_catalog.CardRemovalCost.HasValue)
-            return;
-
-        if (_removalEnabled)
-        {
-            _removalEnabled = false;
-        }
-        else
-        {
-            int spentOnItems = _tiles.Where(t => t.Selected).Sum(t => t.Spec.Cost);
-            if (_catalog.PlayerGold - spentOnItems < _catalog.CardRemovalCost.Value)
-            {
-                _removalToggleBtn.ButtonPressed = false;
-                return;
-            }
-            _removalEnabled = true;
-        }
-
+        if (_controlsDisabled) return;
+        if (!_order.Remove(key)) _order.Add(key);
         RefreshBudgetAndStates();
         PackageChanged?.Invoke();
     }
 
     private void ClearPackage()
     {
-        if (_controlsDisabled)
-            return;
-        foreach (SelectableTileState t in _tiles)
-            t.Selected = false;
-        _removalEnabled = false;
+        if (_controlsDisabled) return;
+        _order.Clear();
         RefreshBudgetAndStates();
         PackageChanged?.Invoke();
     }
 
     private void RefreshBudgetAndStates()
     {
-        List<ShopCartItemSpec> selectedSpecs = _tiles.Where(t => t.Selected).Select(t => t.Spec).ToList();
-        int remCost = _catalog.CardRemovalCost ?? 0;
-        string? remTitle = (_removalEnabled && _catalog.CardRemovalCost.HasValue && _removalSelect != null &&
-                            _removalDeckTitles.Count > 0)
-            ? _removalDeckTitles[Math.Clamp(_removalSelect.Selected, 0, _removalDeckTitles.Count - 1)]
-            : null;
-
-        ShopCartEvaluation eval = ShopPackageLogic.EvaluateCart(
-            _catalog.PlayerGold,
-            _catalog.CurrentPotionCount,
-            _catalog.MaxPotionSlots,
-            selectedSpecs,
-            remTitle,
-            remCost,
-            _catalog.HasShopRefillRelic);
-
-        _budgetLabel.Text = $"Gold: {_catalog.PlayerGold}g  |  Cart: {eval.TotalCost}g  |  Left: {eval.RemainingGold}g  |  Potions: {_catalog.CurrentPotionCount + eval.SelectedPotions}/{_catalog.MaxPotionSlots}";
-        _clearBtn.Disabled = _controlsDisabled || (selectedSpecs.Count == 0 && !_removalEnabled);
-        _packageSummaryLabel.Text = $"Package: {eval.FullDescription}";
+        ShopCartEvaluation eval = Quote();
+        _budgetLabel.Text = $"{_catalog.PlayerGold}g · Cart {eval.TotalCost}g · Left {eval.RemainingGold}g · Potions {_catalog.CurrentPotionCount + eval.SelectedPotions}/{eval.PotionSlots}";
+        _clearBtn.Disabled = _controlsDisabled || _order.Count == 0;
+        _packageSummaryLabel.Text = !eval.LegalOrder ? "Over budget or out of slots. Clear and select purchases in order." :
+            _order.Count == 0 ? "Select items in purchase order, or test buying nothing." : eval.FullDescription;
+        _packageSummaryLabel.Modulate = eval.LegalOrder ? Colors.White : TrainModeStyle.WarnAmber;
 
         foreach (SelectableTileState tile in _tiles)
         {
-            bool canAddMore = tile.Selected || ShopPackageLogic.CanAddItem(
-                _catalog.PlayerGold,
-                _catalog.CurrentPotionCount,
-                _catalog.MaxPotionSlots,
-                selectedSpecs,
-                remTitle != null ? remCost : 0,
-                tile.Spec);
+            int index = _order.IndexOf(tile.Spec.Key);
+            bool selected = index >= 0;
+            bool canAddMore = !(_potionBlocked && tile.Spec.IsPotion) &&
+                ShopPackageLogic.CanAppend(eval, _catalog.CurrentPotionCount, tile.Spec);
+            int price = selected ? eval.Purchases[index].Cost : (int)(tile.Spec.Cost * eval.PriceFactor);
 
-            tile.TileButton.ButtonPressed = tile.Selected;
-            tile.TileButton.Disabled = _controlsDisabled || (!tile.Selected && !canAddMore);
-            tile.SelectedBadge.Visible = tile.Selected;
-            tile.TileButton.Modulate = (tile.Selected || canAddMore)
+            tile.TileButton.ButtonPressed = selected;
+            tile.TileButton.Disabled = _controlsDisabled || (!selected && !canAddMore);
+            tile.SelectedBadge.Visible = selected;
+            tile.SelectedBadge.Text = $"#{index + 1}";
+            tile.CostLabel.Text = $"{price}g";
+            tile.TileButton.TooltipText = tile.OriginalTip.Replace($"— {tile.Spec.Cost}g", $"— {price}g", StringComparison.Ordinal);
+            tile.TileButton.Modulate = (selected || canAddMore)
                 ? Colors.White
                 : new Color(0.55f, 0.58f, 0.65f, 0.85f);
 
-            Color bg = tile.Selected ? new Color("152C22") : TrainModeStyle.RowEvenBg;
-            Color hover = tile.Selected ? new Color("1D3B2E") : TrainModeStyle.RowHoverBg;
-            Color border = tile.Selected ? TrainModeStyle.Gold : TrainModeStyle.CardBorder;
-            int bw = tile.Selected ? 2 : 1;
+            Color bg = selected ? new Color("152C22") : TrainModeStyle.RowEvenBg;
+            Color hover = selected ? new Color("1D3B2E") : TrainModeStyle.RowHoverBg;
+            Color border = selected ? TrainModeStyle.Gold : TrainModeStyle.CardBorder;
+            int bw = selected ? 2 : 1;
 
             tile.TileButton.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(bg, border, bw, 5, 0, 0));
             tile.TileButton.AddThemeStyleboxOverride("hover", TrainModeStyle.MakeFlatBox(hover, border, bw, 5, 0, 0));
@@ -610,23 +537,26 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             tile.TileButton.AddThemeStyleboxOverride("disabled", TrainModeStyle.MakeFlatBox(TrainModeStyle.CardBg, TrainModeStyle.CardBorder, 1, 5, 0, 0));
 
             tile.CostLabel.AddThemeColorOverride("font_color",
-                (tile.Selected || eval.RemainingGold >= tile.Spec.Cost)
+                (selected || eval.RemainingGold >= price)
                     ? TrainModeStyle.Gold
                     : TrainModeStyle.LossRed);
         }
 
         if (_removalToggleBtn != null && _catalog.CardRemovalCost.HasValue)
         {
-            int itemsSpent = selectedSpecs.Sum(s => s.Cost);
-            bool canAffordRemoval = _removalEnabled || (_catalog.PlayerGold - itemsSpent >= _catalog.CardRemovalCost.Value);
-            _removalToggleBtn.ButtonPressed = _removalEnabled;
-            _removalToggleBtn.Disabled = _controlsDisabled || (!canAffordRemoval && !_removalEnabled);
-            Color remBg = _removalEnabled ? new Color("2B181E") : TrainModeStyle.RowEvenBg;
-            Color remBorder = _removalEnabled ? TrainModeStyle.LossRed : TrainModeStyle.CardBorder;
-            _removalToggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(remBg, remBorder, _removalEnabled ? 2 : 1, 5, 10, 4));
+            int index = _order.IndexOf("remove");
+            bool selected = index >= 0;
+            int price = selected ? eval.Purchases[index].Cost : (int)(_catalog.CardRemovalCost.Value * eval.PriceFactor);
+            bool canAffordRemoval = eval.LegalOrder && eval.RemainingGold >= price;
+            _removalToggleBtn.Text = selected ? $"#{index + 1} Remove ({price}g)" : $"Remove Card ({price}g)";
+            _removalToggleBtn.ButtonPressed = selected;
+            _removalToggleBtn.Disabled = _controlsDisabled || (!canAffordRemoval && !selected);
+            Color remBg = selected ? new Color("2B181E") : TrainModeStyle.RowEvenBg;
+            Color remBorder = selected ? TrainModeStyle.LossRed : TrainModeStyle.CardBorder;
+            _removalToggleBtn.AddThemeStyleboxOverride("normal", TrainModeStyle.MakeFlatBox(remBg, remBorder, selected ? 2 : 1, 5, 10, 4));
             _removalToggleBtn.AddThemeStyleboxOverride("pressed", TrainModeStyle.MakeFlatBox(remBg, remBorder, 2, 5, 10, 4));
             TrainModeStyle.ApplyButtonTextStyle(_removalToggleBtn, TrainModeStyle.SizeCaption,
-                _removalEnabled ? TrainModeStyle.Cream : TrainModeStyle.LightSlate, TrainModeStyle.Cream);
+                selected ? TrainModeStyle.Cream : TrainModeStyle.LightSlate, TrainModeStyle.Cream);
         }
         if (_removalSelect != null)
             _removalSelect.Disabled = _controlsDisabled;

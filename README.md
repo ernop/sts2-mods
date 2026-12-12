@@ -11,9 +11,8 @@ and none requires any other mods.
 - **Play Fast** — Remove dead-air pauses, slow fades, and unskippable UI locks while keeping enemy
   attacks readable.
   [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3848440255) · [Details](#play-fast)
-- **Training Mode** — Deliberate practice & decision analysis inside live runs without spoilers or
-  save-scumming: combat/event staging, detached alt-seed fights, counterfactual What-If & visual
-  shop-package simulators, post-combat debriefs, and map hover ex-seed odds.
+- **Training Mode** — Practice fights, compare decisions, replay a completed encounter and
+  inspect public map estimates.
   [Details](#training-mode)
 
 ---
@@ -126,86 +125,77 @@ remembered in `user://playfast.cfg`, no other mods required; all on by default):
 
 ## Training Mode
 
-### Vision & product goals
-- **Deliberate practice inside live runs:** High-ascension runs make it hard to separate variance from
-  avoidable mistakes when every fight happens only once. Training Mode lets you practice upcoming
-  combats, test alternative lines, and evaluate close card, shop, or rest decisions directly from
-  your active run — without save-scumming, restarting runs, or altering real outcomes.
-- **Strict zero real-seed leakage:** Never peek at the real seed's upcoming draw order, enemy
-  intents, variable spawns, potion/card rewards, relic grab-bag order, or future `?` room outcomes.
-  Every practice fight and counterfactual simulation runs on freshly randomized alternative seeds,
-  while map tooltips calculate exact odds strictly from canonical Act pools and public run history.
-- **Cross-run empirical feedback:** Record every state snapshot, simulated trial, counterfactual
-  alternative, and real combat result locally outside game saves so you can inspect the full
-  range of HP loss, turn counts, and potion usage across `Session`, `Exact`, and `±5 HP` matches,
-  then debrief how the real fight performed relative to your practice distribution.
-- **Low-friction room flow:** Stage Combats and regular `?` Events before internal RNG runs while
-  letting Shops, Rest Sites (campfires), Treasure rooms, Act-start Ancients, and the post-Act-3
-  Architect enter directly without intermediate prompts.
+Training Mode is a local mod for single-player practice. It keeps the outcome of the real fight.
+You can rehearse before committing, play the encounter first and review afterwards, or limit
+interruptions to elites and bosses. Practice and recording are off in the Daily Challenge.
 
-### What it does
-- **Combat & Event Pre-RNG Staging + Outcome Spread:** Intercepts singleplayer Combats and
-  regular `?` Events *after* floor commit and *before* any real-seed enemy, composition, or event
-  RNG executes.
-  Shows DLL-extracted enemy HP, starting powers, AI move state machines, cooldowns, and public
-  potion/rarity/gold odds alongside an interactive outcome spread dot plot and sortable trial table.
+### Play a fight
 
-  ![Training Mode — Combat Staging & Historical Outcome Spread](docs/images/trainmode-staging.png)
+- **Room Staging** pauses before combat and regular events. Inspect the guide, try a fresh
+  seed, or enter the real room. Shops, rest sites, treasure, Ancients and the Architect
+  open directly. Use **Stage only elites and bosses** to narrow the prompts.
+- **End Test** keeps a stopped attempt in the history. **Cancel** excludes an attempt.
+  Neither counts toward completed practice.
+- **Refight** after combat uses the saved starting position. Choose **Original seed** to
+  try another decision on the same draw or **Fresh seed** to see what changes. Replays never
+  replace the real result. A loss proceeds through the normal game-over flow.
+- **Debrief** compares the real outcome with completed fresh rehearsals of the same opponent
+  and starting loadout, including HP and gold. HP change is signed and reported for wins.
+  Deaths count separately. Repeated seeds, excluded trials and early stops stay out of the
+  fresh sample count. A single win is one observation.
 
-- **Detached Alternative-Seed Practice:** Practice any Combat or Event repeatedly inside an
-  isolated sandbox on fresh alternative seeds with a compact upper-right `Training: alt seed | End Test`
-  pill tucked neatly beside the version/hash info, leaving real HP, potions, gold, deck, relic
-  counters, and `current_run.save` byte-for-byte untouched until you click **Enter Real ...** once.
+### Compare choices
 
-  ![Training Mode — Detached Alt-Seed Practice Combat](docs/images/trainmode-sandbox-combat.png)
+**What-If** tests the cards you can see, shop purchases in the order selected, rest or smith
+options, or your current deck at an event. Set starting HP before the hypothetical choice.
+The shop uses visible stock only. A purchase that changes prices or potion slots affects the
+next item. A failed choice stops the test.
 
-- **Decision-Point What-If & Last Card Choice Simulator:** Adds an upper-right **Simulate Fight...**
-  launcher to Card Rewards, Rewards Screen, Rest Sites, and Events — plus **What If Last Card
-  Choice?** directly inside combat staging — so you can compare hypothetical card adds, swaps,
-  skips, upgrades, or rest vs. smith lines across independent per-target tables for the Act Boss and
-  every public-legal Elite or Hallway encounter.
+**Compare Last Pick** needs an offer seen in the current session. It applies the alternative to
+today’s deck and keeps later decisions. If history alone cannot identify the offer or copy, the
+button stays unavailable until a verifiable choice. Results for a different opponent or changed
+loadout stay in the decision comparison.
 
-  ![Training Mode — What If Last Card Choice Counterfactual](docs/images/trainmode-last-choice.png)
+### Read the map and history
 
-- **Direct Shop Entry & Visual Multi-Item Shop Package Simulator:** Enter Merchant Shops directly
-  with zero intermediate staging screen, then click **Sim Shop Package...** in the upper-right to
-  compose full multi-item purchase packages (combining multiple stocked cards, relics, potions, and
-  card removal with live gold and potion-slot budgets and optional custom starting HP) before
-  simulating against any target enemy.
+Hover a reachable map node for odds based on public pools, history and current rules.
+Distant predictions use 1,000 simulations and a uniform route assumption. They depend on the
+path you eventually take. An unreachable node gets no forecast. Hover enemies and portraits
+to inspect their behavior, including repeat restrictions and cooldowns.
 
-  ![Training Mode — Direct Merchant Shop Entry with Upper-Right Launcher](docs/images/trainmode-shop-room.png)
+History lives outside game saves in `user://trainmode_store/`. Existing records remain on disk.
+New records distinguish actual play, fresh practice, reused practice seeds and original-seed
+refights. The history filter compares recorded loadouts, not the unseen deck order.
 
-  ![Training Mode — Visual Multi-Item Shop Package Simulator](docs/images/trainmode-shop-sim.png)
+Under **Settings → General**, Room Staging, What-If Simulator, Map Hover Predictor, Combat
+Monster Graph and Post-Fight Refight are on by default. Stage only elites and bosses is off
+by default. Preferences are stored in `user://trainmode.cfg`.
 
-- **Post-Real-Fight Debrief:** Finishing the real combat docks a non-blocking **Real Fight Debrief**
-  card on the Rewards screen with a `REAL` marker plotted over your simulated HP-loss distribution,
-  a highlighted `REAL (Actual)` comparison row, and an expandable **Full Table** overlay.
+### Install Training Mode from this checkout
 
-  ![Training Mode — Post-Real-Fight Debrief](docs/images/trainmode-debrief.png)
+Close the game. On Linux, run `./scripts/install-training-mode.sh` to check the game version,
+build Training Mode and verify both installed files. The optional argument is the game folder.
+On Windows, run `pwsh ./scripts/build.ps1 -Only trainmode -Install -Public` from the checkout.
+Enable Training Mode in the game's Mods menu if needed and restart.
 
-- **Map Hover Ex-Seed Predictor:** Hovering any map node on either the Classic Map or One-Page Map
-  displays exact ex-seed room-type odds, weak/regular hallway breakdowns, Elite pool probabilities
-  (respecting non-repeat & shared-tag rules), and remaining eligible events computed strictly from
-  public Act pools, `MapPointHistory`, and `UnknownMapPointOdds`.
+<details>
+<summary>Earlier interface screenshots (labels and layouts have changed)</summary>
 
-  ![Training Mode — Map Hover Ex-Seed Predictor](docs/images/trainmode-map-predictor.png)
+![Training Mode — Combat Staging & Historical Outcome Spread](docs/images/trainmode-staging.png)
 
-### Zero-leak & cross-run store
-- All practice and What-If fights execute inside an isolated `RunState` + detached `NRun` with all
-  12 `RunRngType` streams, all 4 `PlayerRngType` streams, `RelicGrabBag`, and `ActModel._rooms`
-  re-seeded to randomized alternative seeds, and `SaveManager` / `AchievementsHelper` / replay writers
-  blocked. Real HP, potions, gold, deck, relic counters, RNG state, and `current_run.save` are left
-  byte-for-byte untouched.
-- Canonical state snapshots and real/sim/What-If trial records are saved outside game saves under
-  `user://trainmode_store/` (`states.jsonl` and `trials.jsonl`) to power cross-run `Exact` and
-  `±5 HP` comparisons.
+![Training Mode — Detached Alt-Seed Practice Combat](docs/images/trainmode-sandbox-combat.png)
 
-### Options
-Three toggles under **Settings → General** (remembered in `user://trainmode.cfg`; all on by default):
+![Training Mode — What If Last Card Choice Counterfactual](docs/images/trainmode-last-choice.png)
 
-- **Training Mode: Room Staging**
-- **Training Mode: What-If Simulator**
-- **Training Mode: Map Hover Predictor**
+![Training Mode — Direct Merchant Shop Entry with Upper-Right Launcher](docs/images/trainmode-shop-room.png)
+
+![Training Mode — Visual Multi-Item Shop Package Simulator](docs/images/trainmode-shop-sim.png)
+
+![Training Mode — Post-Real-Fight Debrief](docs/images/trainmode-debrief.png)
+
+![Training Mode — Map Hover Ex-Seed Predictor](docs/images/trainmode-map-predictor.png)
+
+</details>
 
 ---
 

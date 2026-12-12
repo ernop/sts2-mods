@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
-using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Map;
@@ -17,12 +16,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Nodes.Vfx.Cards;
 using MegaCrit.Sts2.Core.Runs;
-using MegaCrit.Sts2.Core.Saves;
 
 namespace TrainMode.Sandbox;
 
 /// <summary>
-/// Atomically swaps RunManager.Instance, CombatManager.Instance, ActiveScreenContext.Instance,
+/// Temporarily swaps RunManager.Instance, CombatManager.Instance, ActiveScreenContext.Instance,
 /// LocalContext.NetId, and NGame.Instance.RootSceneContainer between the real run and a
 /// detached sandbox NRun using STS2's own SetUpSavedSingleplayer / CleanUp lifecycle APIs.
 /// </summary>
@@ -54,171 +52,172 @@ internal static class RunContextSwapper
     private static readonly FieldInfo[] CombatManagerInstanceFields =
         typeof(CombatManager).GetFields(InstAll);
 
-    internal sealed class SavedContext
+    private static readonly MethodInfo SetShouldSave =
+        Reflect.PropertySetter(typeof(RunManager), "ShouldSave");
+
+    // Only the non-saving LiveVerify harness can inject a failure into this invocation.
+    internal static Func<string, bool>? VerificationCheckpoint { get; set; }
+
+    internal sealed class VerificationFault : OperationCanceledException
     {
-        public readonly Dictionary<FieldInfo, object?> RunManagerFields = new();
-        public readonly Dictionary<FieldInfo, object?> CombatManagerFields = new();
-        public Delegate? SavedActiveScreenUpdated;
-        public ulong? SavedLocalNetId;
-        public NRun? RealNRun;
-        public Node.ProcessModeEnum RealProcessMode;
-        public bool RealVisible;
-        public NRun? SandboxNRun;
+        internal VerificationFault(string phase) : base("Injected LiveVerify failure: " + phase) { }
     }
 
-    internal static async Task<SavedContext> EnterSandboxAsync(
-        RunState sandboxState,
-        SerializableRun clonedSave,
-        Player sandboxPlayer)
+    internal sealed class SavedContext
     {
-        var saved = new SavedContext();
+        internal readonly NRun RealNRun = NRun.Instance ?? throw new InvalidOperationException("No live run.");
+        internal readonly NSceneContainer Container = NGame.Instance?.RootSceneContainer
+            ?? throw new InvalidOperationException("No scene container.");
+        internal readonly SandboxProfile Profile = new();
+        internal readonly Dictionary<FieldInfo, object?> RunManagerFields = new();
+        internal readonly Dictionary<FieldInfo, object?> CombatManagerFields = new();
+        internal readonly object? SavedActiveScreenUpdated = ActiveScreenUpdatedField.GetValue(ActiveScreenContext.Instance);
+        internal readonly ulong? SavedLocalNetId = LocalContext.NetId;
+        private readonly Func<string, bool>? _inject = RunManager.Instance.ShouldSave ? null : VerificationCheckpoint;
+        internal readonly Node.ProcessModeEnum RealProcessMode;
+        internal readonly bool RealVisible;
+        internal NRun? SandboxNRun;
+        internal bool ManagersTouched;
+        internal bool Restoring;
+        internal bool Restored;
+
+        internal void Checkpoint(string phase)
+        {
+            if (_inject?.Invoke(phase) == true) throw new VerificationFault(phase);
+        }
+
+        internal SavedContext()
+        {
+            if (Container.CurrentScene != RealNRun)
+                throw new InvalidOperationException("Practice requires the active run scene.");
+            RealVisible = RealNRun.Visible;
+            RealProcessMode = RealNRun.ProcessMode;
+            foreach (FieldInfo field in RunManagerInstanceFields)
+                RunManagerFields.Add(field, field.GetValue(RunManager.Instance));
+            foreach (FieldInfo field in CombatManagerInstanceFields)
+                CombatManagerFields.Add(field, field.GetValue(CombatManager.Instance));
+        }
+    }
+
+    internal static async Task EnterSandboxAsync(SavedContext saved, SandboxPreparedState prep)
+    {
         RunManager rm = RunManager.Instance;
         CombatManager cm = CombatManager.Instance;
-        NGame? game = NGame.Instance;
-        if (game == null)
-            throw new InvalidOperationException("NGame.Instance is null.");
-
-        // 1. Snapshot and cleanly reset all RunManager instance fields from a fresh template
-        //    so public SetUpSavedSingleplayer initializes cleanly without touching real state/listeners.
         var rmTemplate = (RunManager)Activator.CreateInstance(typeof(RunManager), nonPublic: true)!;
-        foreach (FieldInfo fi in RunManagerInstanceFields)
-        {
-            saved.RunManagerFields[fi] = fi.GetValue(rm);
-            fi.SetValue(rm, fi.GetValue(rmTemplate));
-        }
-
-        // 2. Snapshot and cleanly reset all CombatManager instance fields from a fresh template,
-        //    rebinding CombatStateTracker to the live singleton cm by type.
         var cmTemplate = (CombatManager)Activator.CreateInstance(typeof(CombatManager), nonPublic: true)!;
-        foreach (FieldInfo fi in CombatManagerInstanceFields)
-        {
-            saved.CombatManagerFields[fi] = fi.GetValue(cm);
-            object? initialVal = fi.FieldType == typeof(CombatStateTracker)
-                ? new CombatStateTracker(cm)
-                : fi.GetValue(cmTemplate);
-            fi.SetValue(cm, initialVal);
-        }
 
-        // 3. Stash ActiveScreenContext listeners and clear them.
-        saved.SavedActiveScreenUpdated = ActiveScreenUpdatedField.GetValue(ActiveScreenContext.Instance) as Delegate;
+        // The caller already owns every field needed for rollback, even if the first write fails.
+        saved.ManagersTouched = true;
+        foreach (FieldInfo field in RunManagerInstanceFields)
+            field.SetValue(rm, field.GetValue(rmTemplate));
+        saved.Checkpoint("run-manager");
+        foreach (FieldInfo field in CombatManagerInstanceFields)
+            field.SetValue(cm, field.FieldType == typeof(CombatStateTracker)
+                ? new CombatStateTracker(cm) : field.GetValue(cmTemplate));
+
         ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance, null);
-
-        // 4. Stash LocalContext.NetId.
-        saved.SavedLocalNetId = LocalContext.NetId;
-
-        // 5. Suspend real NRun in place WITHOUT removing it from the tree (preserves UI/overlay stack).
-        NRun? realNRun = NRun.Instance;
-        saved.RealNRun = realNRun;
-        if (realNRun != null)
-        {
-            saved.RealVisible = realNRun.Visible;
-            saved.RealProcessMode = realNRun.ProcessMode;
-            realNRun.Visible = false;
-            realNRun.ProcessMode = Node.ProcessModeEnum.Disabled;
-        }
-
+        saved.RealNRun.Visible = false;
+        saved.RealNRun.ProcessMode = Node.ProcessModeEnum.Disabled;
         NHoverTipSet.Clear();
+        saved.Checkpoint("suspended");
 
-        // 6. Initialize RunManager natively for sandboxState via STS2's own SetUpSavedSingleplayer
-        //    (SandboxGuards blocks IncrementNumReloads so nothing touches disk or save counts).
-        await rm.SetUpSavedSingleplayer(sandboxState, clonedSave);
+        await rm.SetUpSavedSingleplayer(prep.SandboxState, prep.ClonedSave);
+        if (saved.Restoring || saved.Restored) return;
+        // Vanilla sets this true even when loading a non-saving run.
+        SetShouldSave.Invoke(rm, new object[] { false });
+        if (rm.ShouldSave) throw new InvalidOperationException("Practice saving is still enabled.");
         rm.CombatReplayWriter.IsEnabled = false;
-        LocalContext.NetId = sandboxPlayer.NetId;
+        LocalContext.NetId = prep.SandboxPlayer.NetId;
+        saved.Checkpoint("initialized");
 
-        // 7. Create sandbox NRun and swap RootSceneContainer._currentScene before AddChild so
-        //    NRun.Instance resolves to sandboxNRun during sandboxNRun._Ready().
-        NRun sandboxNRun = NRun.Create(sandboxState);
-        saved.SandboxNRun = sandboxNRun;
-        NSceneContainer container = game.RootSceneContainer;
-        SceneContainerCurrentField.SetValue(container, sandboxNRun);
-        container.AddChildSafely(sandboxNRun);
+        NRun sandbox = NRun.Create(prep.SandboxState);
+        saved.SandboxNRun = sandbox;
+        SceneContainerCurrentField.SetValue(saved.Container, sandbox);
+        saved.Container.AddChildSafely(sandbox);
+        if (saved.Restoring || saved.Restored) return;
+        saved.Checkpoint("mounted");
 
-        // 8. Populate sandbox MapScreen with the current ActMap (read-only, travel disabled) so
-        //    pressing M or clicking the top-bar Map icon inside a sandbox displays the real act map.
-        if (sandboxState.Map != null && sandboxState.Map is not NullActMap && sandboxNRun.GlobalUi?.MapScreen != null)
+        RunState state = prep.SandboxState;
+        if (state.Map != null && state.Map is not NullActMap && sandbox.GlobalUi?.MapScreen != null)
         {
-            sandboxNRun.GlobalUi.MapScreen.SetMap(sandboxState.Map, sandboxState.Rng.Seed, clearDrawings: true);
-            MapCoord? markerCoord = sandboxState.CurrentMapCoord ?? sandboxState.Map.StartingMapPoint?.coord;
+            sandbox.GlobalUi.MapScreen.SetMap(state.Map, state.Rng.Seed, clearDrawings: true);
+            MapCoord? markerCoord = state.CurrentMapCoord ?? state.Map.StartingMapPoint?.coord;
             if (markerCoord.HasValue)
-            {
-                try { sandboxNRun.GlobalUi.MapScreen.InitMarker(markerCoord.Value); }
-                catch { /* marker optional if coord not in map */ }
-            }
-            sandboxNRun.GlobalUi.MapScreen.SetTravelEnabled(enabled: false);
+                sandbox.GlobalUi.MapScreen.InitMarker(markerCoord.Value);
+            sandbox.GlobalUi.MapScreen.SetTravelEnabled(enabled: false);
         }
-
         ActiveScreenContext.Instance.Update();
-
-        return saved;
+        saved.Checkpoint("ready");
     }
 
     internal static void Restore(SavedContext saved)
     {
-        RunManager rm = RunManager.Instance;
-        CombatManager cm = CombatManager.Instance;
-        NGame? game = NGame.Instance;
-
-        // 0. Cancel active sandbox VFX anticipation timers before running CleanUp / pool rescue so
-        //    detached NCard references are never dereferenced after resuming on a later frame.
-        SandboxSession.CancelVfxWaits();
-
-        // 1. Run STS2's own CleanUp(graceful: true) while sandboxNRun is still _currentScene so
-        //    overlays, audio loops, combat, synchronizers, and lobbies tear down natively.
-        try { rm.CleanUp(graceful: true); }
-        catch (Exception ex)
+        if (saved.Restoring || saved.Restored) return;
+        saved.Restoring = true;
+        var errors = new List<Exception>();
+        void RestorePart(Action action)
         {
-            Log.Error($"[TrainingMode] Sandbox CleanUp failed during restore: {ex}");
+            try { action(); }
+            catch (Exception ex) { errors.Add(ex); }
         }
 
-        // 2. Neutralize active card VFX node references and rescue all IPoolable descendants
-        //    (NCard, NGridCardHolder) BEFORE removing or freeing sandboxNRun. Otherwise:
-        //    (a) NCardExhaustVfx / NCardExhaustQuickVfx / NCardFlyPowerVfx hold _cardNode / CardNode
-        //        and call QueueFreeSafely() later or in _ExitTree(), double-freeing or stealing a
-        //        pooled NCard from a later fight; and
-        //    (b) remaining pooled cards/holders under sandboxNRun get disposed while in the pool.
-        if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
+        RestorePart(SandboxSession.CancelVfxWaits);
+        if (saved.ManagersTouched)
         {
-            int rescued = DetachAndRescuePoolables(saved.SandboxNRun);
-            if (rescued > 0)
-                Log.Info($"[TrainingMode] Sandbox teardown rescued {rescued} pooled node(s) before freeing sandbox NRun");
-
-            if (game != null)
-                game.RootSceneContainer.RemoveChildSafely(saved.SandboxNRun);
-            saved.SandboxNRun.QueueFreeSafely();
-        }
-
-        // 3. Restore CombatManager and RunManager fields verbatim.
-        foreach (var (fi, val) in saved.CombatManagerFields)
-            fi.SetValue(cm, val);
-        foreach (var (fi, val) in saved.RunManagerFields)
-            fi.SetValue(rm, val);
-
-        // 4. Restore ActiveScreenContext listeners & LocalContext.NetId only while RealNRun is valid.
-        bool realRunValid = saved.RealNRun != null && GodotObject.IsInstanceValid(saved.RealNRun);
-        ActiveScreenUpdatedField.SetValue(
-            ActiveScreenContext.Instance,
-            realRunValid ? saved.SavedActiveScreenUpdated : null);
-        LocalContext.NetId = saved.SavedLocalNetId;
-
-        // 5. Re-expose real NRun and notify screen context/music.
-        if (game != null && realRunValid && saved.RealNRun != null)
-        {
-            SceneContainerCurrentField.SetValue(game.RootSceneContainer, saved.RealNRun);
-            saved.RealNRun.ProcessMode = saved.RealProcessMode;
-            saved.RealNRun.Visible = saved.RealVisible;
-            try
+            RunManager rm = RunManager.Instance;
+            CombatManager cm = CombatManager.Instance;
+            NRun? sandbox = saved.SandboxNRun;
+            if (sandbox != null && GodotObject.IsInstanceValid(sandbox))
             {
-                saved.RealNRun.RunMusicController?.UpdateMusic();
-                if (rm.DebugOnlyGetState()?.CurrentRoom != null)
-                    saved.RealNRun.RunMusicController?.UpdateTrack();
+                // CleanUp clears the current scene's overlay stack. Never call it against the
+                // original scene on a setup failure before the practice scene was attached.
+                RestorePart(() =>
+                {
+                    if (saved.Container.CurrentScene == sandbox && sandbox.IsInsideTree())
+                        rm.CleanUp(graceful: true);
+                });
+                RestorePart(() => DetachAndRescuePoolables(sandbox));
+                RestorePart(() => sandbox.GetParent()?.RemoveChildSafely(sandbox));
+                // NRunTimer queues DeferredInit in _Ready. If setup failed this same frame,
+                // QueueFree alone lets it bind to the restored map and start a detached timer.
+                RestorePart(() =>
+                {
+                    if (sandbox.GlobalUi?.TopBar?.Timer is { } timer && GodotObject.IsInstanceValid(timer))
+                        timer.Free();
+                });
+                RestorePart(() => sandbox.QueueFreeSafely());
             }
-            catch
-            {
-                // Ignore audio errors on teardown.
-            }
+            foreach (var (field, value) in saved.CombatManagerFields)
+                RestorePart(() => field.SetValue(cm, value));
+            foreach (var (field, value) in saved.RunManagerFields)
+                RestorePart(() => field.SetValue(rm, value));
+
+            bool valid = GodotObject.IsInstanceValid(saved.RealNRun);
+            RestorePart(() => ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance,
+                valid ? saved.SavedActiveScreenUpdated : null));
+            RestorePart(() => LocalContext.NetId = saved.SavedLocalNetId);
+            RestorePart(() => SceneContainerCurrentField.SetValue(saved.Container, saved.RealNRun));
+            RestorePart(() => saved.RealNRun.ProcessMode = saved.RealProcessMode);
+            RestorePart(() => saved.RealNRun.Visible = saved.RealVisible);
+            if (!valid || saved.Container.CurrentScene != saved.RealNRun)
+                errors.Add(new InvalidOperationException("The original run scene was lost."));
         }
 
+        // If any critical restore step fails, keep the private profile and save guards installed.
+        if (errors.Count != 0)
+            throw new AggregateException("Practice rollback failed. Restart before playing.", errors);
+        saved.Profile.Restore();
+        saved.Restored = true;
+        saved.Restoring = false;
+    }
+
+    internal static void RefreshRestoredUi(SavedContext saved)
+    {
+        if (!saved.ManagersTouched) return;
         ActiveScreenContext.Instance.Update();
+        saved.RealNRun.RunMusicController?.UpdateMusic();
+        if (RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null)
+            saved.RealNRun.RunMusicController?.UpdateTrack();
     }
 
     internal static int DetachAndRescuePoolables(Node root)

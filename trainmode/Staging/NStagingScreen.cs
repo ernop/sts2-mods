@@ -30,7 +30,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 {
     public NetScreenType ScreenType => NetScreenType.None;
     public bool UseSharedBackstop => true;
-    public Control? DefaultFocusedControl => _enterRealBtn;
+    public Control? DefaultFocusedControl => _practiceBtn;
 
     public void AfterOverlayOpened() { }
 
@@ -62,13 +62,14 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly EventGuide? _eventGuide;
     private readonly Action _onEnterReal;
     private readonly Func<string, bool, System.Threading.Tasks.Task> _onRunAltSeed;
-    private readonly StateSnapshot _currentStateSnapshot;
     private readonly string? _encounterId;
     private readonly LastCardChoiceContext? _lastCardChoice;
+    private readonly string? _lastChoiceUnavailable;
 
     private NMatchScopeBar _scopeBar = null!;
     private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
     private Label _emptyHintLabel = null!;
+    private Label _errorLabel = null!;
     private NComparisonSummaryTable _comparisonTable = null!;
     private NOutcomeRangeStrip _rangeStrip = null!;
     private NTrialHistoryTable _historyTable = null!;
@@ -94,9 +95,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _onEnterReal = onEnterReal;
         _onRunAltSeed = onRunAltSeed;
         Player me = LocalContext.GetMe(runState)!;
-        _currentStateSnapshot = RunStateRecorder.BuildStateSnapshot(runState, me);
-        _encounterId = (_room as CombatRoom)?.Encounter?.Id.Entry;
-        _lastCardChoice = _room is CombatRoom ? LastCardChoiceResolver.TryResolve(runState, me) : null;
+        _encounterId = _room is CombatRoom combat ? combat.Encounter.CanonicalInstance.Id.Entry :
+            (_room as EventRoom)?.CanonicalEvent.CanonicalInstance.Id.Entry;
+        _lastCardChoice = TrainModeConfig.WhatIfSimEnabled && _room is CombatRoom ? LastCardChoiceResolver.TryResolve(runState, me, out _lastChoiceUnavailable) : null;
 
         Name = "TrainModeStagingScreen";
         AnchorLeft = 0f;
@@ -141,6 +142,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         outerMargin.AddChild(rootVbox);
 
         BuildCondensedTopBar(rootVbox);
+        _errorLabel = TrainModeStyle.CreateErrorNotice("TrainModeStagingError");
+        rootVbox.AddChild(_errorLabel);
 
         if (_eventGuide != null)
             BuildCompactEventCard(rootVbox, _eventGuide);
@@ -204,13 +207,13 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         infoCol.AddThemeConstantOverride("separation", 6);
         topHbox.AddChild(infoCol);
 
-        var headerRow = new HBoxContainer
+        var headerRow = new HFlowContainer
         {
             Name = "TrainModeStagingHeader",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        headerRow.AddThemeConstantOverride("separation", 10);
+        headerRow.AddThemeConstantOverride("h_separation", 10);
         infoCol.AddChild(headerRow);
 
         headerRow.AddChild(TrainModeStyle.MakeBadgePill(
@@ -271,6 +274,12 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                     CombatMonsterHoverHost.ShowOnOverlay(this, chip, capturedMg)));
                 chip.Connect(Control.SignalName.MouseExited, Callable.From(() =>
                     CombatMonsterHoverHost.HideOverlayFor(chip)));
+                if (TrainModeConfig.MonsterHoverGraphEnabled)
+                {
+                    chip.FocusMode = FocusModeEnum.All;
+                    chip.FocusEntered += () => CombatMonsterHoverHost.ShowOnOverlay(this, chip, capturedMg);
+                    chip.FocusExited += () => CombatMonsterHoverHost.HideOverlayFor(chip);
+                }
                 headerRow.AddChild(chip);
             }
         }
@@ -287,8 +296,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         // Compact single-line odds / context row under the room title
         if (activeCombat != null)
         {
-            var oddsRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            oddsRow.AddThemeConstantOverride("separation", 18);
+            var oddsRow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            oddsRow.AddThemeConstantOverride("h_separation", 18);
             infoCol.AddChild(oddsRow);
 
             oddsRow.AddChild(MakeOddsChip("Gold", activeCombat.GoldRangeText, TrainModeStyle.Gold,
@@ -306,7 +315,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                     $"R {PublicDistributionMath.FormatPercent(activeCombat.RarePercent.Value)} · " +
                     $"U {PublicDistributionMath.FormatPercent(activeCombat.UncommonPercent.Value)} · " +
                     $"C {PublicDistributionMath.FormatPercent(activeCombat.CommonPercent.Value)}";
-                oddsRow.AddChild(MakeOddsChip("Cards", raritySummary, TrainModeStyle.LightSlate,
+                oddsRow.AddChild(MakeOddsChip("Next card", raritySummary, TrainModeStyle.LightSlate,
                     tooltip: activeCombat.CardRarityOddsText));
             }
 
@@ -334,10 +343,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _practiceBtn = new Button
         {
             Name = "TrainModeStagingPracticeBtn",
-            Text = isCombat ? "Practice Fight (Alt Seed)" : "Preview Event (Alt Seed)",
+            Text = isCombat ? "Practice Fight" : "Practice Event",
             TooltipText = "Run an isolated practice attempt using a fresh randomized seed. Real run state stays untouched.",
             CustomMinimumSize = new Vector2(246f, 52f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_practiceBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
         _practiceBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnPracticePressed));
@@ -346,10 +355,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _enterRealBtn = new Button
         {
             Name = "TrainModeStagingEnterRealBtn",
-            Text = isCombat ? "Do the Real Fight" : "Enter Real Event",
+            Text = isCombat ? "Fight for Real" : "Enter Live Event",
             TooltipText = "Commit and enter the real room once on your actual run seed.",
             CustomMinimumSize = new Vector2(218f, 52f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_enterRealBtn, ActionButtonRole.RealCommit, TrainModeStyle.SizeActionButton, minHeight: 52f);
         _enterRealBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnEnterRealPressed));
@@ -423,7 +432,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         {
             var dyn = new Label
             {
-                Text = "Procedural options — use Preview Event (Alt Seed) to inspect choices without committing.",
+                Text = "Procedural options — use Practice Event to inspect choices without committing.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
             };
             TrainModeStyle.ApplyLabelStyle(dyn, TrainModeStyle.SizeCaption, TrainModeStyle.MutedGray);
@@ -456,7 +465,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
         var summaryTitle = new Label
         {
-            Text = isCombat ? "Past Results & Practice Trials" : "Event Preview Trials",
+            Text = isCombat ? "This fight · current loadout" : "Event practice",
             VerticalAlignment = VerticalAlignment.Center,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -468,10 +477,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             _lastChoiceBtn = new Button
             {
                 Name = "TrainModeStagingLastChoiceBtn",
-                Text = $"What If Last Card? (F{_lastCardChoice.Floor.ToString(CultureInfo.InvariantCulture)})",
+                Text = $"Compare Last Pick (F{_lastCardChoice.Floor.ToString(CultureInfo.InvariantCulture)})",
                 TooltipText = _lastCardChoice.SummaryTooltip,
                 CustomMinimumSize = new Vector2(215f, 38f),
-                FocusMode = FocusModeEnum.None,
+                FocusMode = FocusModeEnum.All,
             };
             TrainModeStyle.StyleActionButton(_lastChoiceBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 12, padV: 4);
             _lastChoiceBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnLastCardChoicePressed));
@@ -489,8 +498,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _emptyHintLabel = new Label
         {
             Text = isCombat
-                ? "No practice runs yet. Click Practice Fight (Alt Seed) above to test this encounter, or hover the monster portrait to inspect its full behavior state graph."
-                : "No preview runs yet. Click Preview Event (Alt Seed) above to try this event without risking your real run.",
+                ? "Predict how much HP you can keep, then try a fresh fight. Only completed first attempts count."
+                : "Play through the event on fresh randomness. Your live choices stay open.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -517,7 +526,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
         var noteLbl = new Label
         {
-            Text = "Hover enemy portrait for move behavior graph · Practice uses fresh alt seeds; real run RNG and save stay untouched.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            Text = "Practice leaves the live run unchanged." +
+                (_lastCardChoice == null ? (_lastChoiceUnavailable == null ? "" : " " + _lastChoiceUnavailable)
+                                         : " Other decks and opponents stay in Compare Last Pick."),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
@@ -535,11 +547,14 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
     internal void RefreshSummary()
     {
-        IReadOnlyList<SandboxRunSummary> sessionHistory = _altSeeds.History;
+        // The top bar remains usable (e.g. discarding a potion) during staging.
+        StateSnapshot currentState = RunStateRecorder.BuildStateSnapshot(_runState, LocalContext.GetMe(_runState)!);
+        IReadOnlyList<SandboxRunSummary> sessionHistory =
+            TrialComparison.ForState(_altSeeds.History, _encounterId ?? "", currentState);
         var exactMatches = new List<SandboxRunSummary>();
         if (!string.IsNullOrEmpty(_encounterId))
         {
-            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(_currentStateSnapshot, _encounterId, StateMatchScope.ExactState))
+            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(currentState, _encounterId, StateMatchScope.ExactState))
                 exactMatches.Add(StateTrialStore.ToSandboxRunSummary(m));
         }
 
@@ -551,10 +566,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             : sessionHistory;
 
         SandboxRunSummary? latestTrial = _altSeeds.LastSummary;
-        bool hasMultiCandidates = displayed.Select(s => s.CandidateLabel).Distinct(StringComparer.Ordinal).Count() > 1;
+        bool hasMultiCandidates = displayed.Select(TrialComparison.Key).Distinct().Take(2).Count() > 1;
         _comparisonTable.UpdateGroups(hasMultiCandidates ? displayed : Array.Empty<SandboxRunSummary>(), highlightedTrial: latestTrial);
         _historyTable.SetShowCandidateColumn(hasMultiCandidates);
-        _historyTable.SetShowSourceColumn(_activeScope != StateMatchScope.CurrentSession);
+        _historyTable.SetShowSourceColumn(_activeScope != StateMatchScope.CurrentSession || displayed.Any(s => s.IsReplay));
         _emptyHintLabel.Visible = displayed.Count == 0;
         _rangeStrip.UpdateHistory(displayed, AltSeedSession.ComputeOutcomeRangeStats(displayed), highlightedTrial: latestTrial);
         _historyTable.SetHistory(displayed, highlightedTrial: latestTrial);
@@ -581,7 +596,16 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             pinnedPrimaryTarget: pinned,
             onClosedCallback: RefreshSummary);
 
-        NWhatIfPanel.OpenForSession(session, _runState);
+        try
+        {
+            _errorLabel.Visible = false;
+            NWhatIfPanel.OpenForSession(session, _runState);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] Could not compare last choice: {ex}");
+            TrainModeStyle.ShowFailure(_errorLabel, "Could not compare the last pick", ex);
+        }
     }
 
     private async void OnPracticePressed()
@@ -595,6 +619,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         SetBusy(true);
         try
         {
+            _errorLabel.Visible = false;
             string seed = _altSeeds.NextFreshSeed();
             await _onRunAltSeed(seed, false);
             if (!GodotObject.IsInstanceValid(this))
@@ -604,11 +629,15 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         catch (Exception ex)
         {
             Log.Error($"[TrainingMode] Staging practice run failed: {ex}");
+            TrainModeStyle.ShowFailure(_errorLabel, "Practice failed", ex);
         }
         finally
         {
             if (GodotObject.IsInstanceValid(this))
+            {
                 SetBusy(false);
+                if (IsVisibleInTree() && !_practiceBtn.Disabled) _practiceBtn.GrabFocus();
+            }
         }
     }
 

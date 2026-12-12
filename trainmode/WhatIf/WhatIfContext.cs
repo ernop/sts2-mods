@@ -23,17 +23,26 @@ internal sealed record ShopSimCardItem(
     CardModel Card,
     int Cost,
     bool IsOnSale,
-    bool IsColorless);
+    bool IsColorless)
+{
+    public int BaseCost { get; init; } = Cost;
+}
 
 internal sealed record ShopSimRelicItem(
     string Key,
     RelicModel Relic,
-    int Cost);
+    int Cost)
+{
+    public int BaseCost { get; init; } = Cost;
+}
 
 internal sealed record ShopSimPotionItem(
     string Key,
     PotionModel Potion,
-    int Cost);
+    int Cost)
+{
+    public int BaseCost { get; init; } = Cost;
+}
 
 internal sealed record ShopSimCatalog(
     int PlayerGold,
@@ -44,7 +53,10 @@ internal sealed record ShopSimCatalog(
     IReadOnlyList<ShopSimPotionItem> Potions,
     int? CardRemovalCost,
     bool HasShopRefillRelic = false,
-    string? ShopRefillRelicName = null);
+    string? ShopRefillRelicName = null)
+{
+    public int? RemovalBaseCost { get; init; } = CardRemovalCost;
+}
 
 internal sealed class WhatIfDecisionSession
 {

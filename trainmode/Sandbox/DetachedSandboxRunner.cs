@@ -6,27 +6,19 @@ using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
-using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
-using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
-using MegaCrit.Sts2.Core.Saves;
 using TrainMode.Core;
 using TrainMode.UI;
 
 namespace TrainMode.Sandbox;
 
-internal sealed record SandboxRunResult(SandboxRunSummary Summary, string? PostCombatSaveJson);
-
-/// <summary>
-/// Runs an interactive practice combat, event, shop, treasure, or rest-site scenario inside a
-/// detached NRun + sanitized RunState, mounts a compact upper-right Training pill inside
-/// GlobalUi, and restores the real run identically when finished.
-/// </summary>
+/// <summary>Owns one practice session from before the first write through rollback.</summary>
 internal static class DetachedSandboxRunner
 {
     private const string SandboxBannerName = "TrainModeSandboxBanner";
@@ -34,159 +26,163 @@ internal static class DetachedSandboxRunner
 
     private sealed class ActiveSandbox
     {
-        public RunContextSwapper.SavedContext? Saved;
-        public PanelContainer? Banner;
-        public bool CombatWonSubscribed;
-        public bool Restored;
+        public readonly RunContextSwapper.SavedContext Saved = new();
         public bool AbortedToMainMenu;
+        public bool Stopped => AbortedToMainMenu || !ModRuntime.Enabled || !ReferenceEquals(this, _active);
+
+        public void OnCombatWon(CombatRoom room)
+        {
+            if (!Stopped) SandboxSession.NotifyCombatVictory(room);
+        }
     }
 
     private static ActiveSandbox? _active;
 
-    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario) =>
-        (await RunDetailedAsync(scenario)).Summary;
-
-    internal static async Task<SandboxRunResult> RunDetailedAsync(SandboxScenario scenario)
+    internal static void ConfirmPracticeExit()
     {
-        if (SandboxSession.IsInSandbox)
-            throw new InvalidOperationException("Cannot nest a sandbox session inside another sandbox session.");
+        ActiveSandbox? active = _active;
+        if (active?.Saved.SandboxNRun is not { } owner || active.Saved.Restoring) return;
+        var dialog = new ConfirmationDialog
+        {
+            Name = "TrainModeExitPracticeDialog",
+            Title = "Cancel practice?",
+            DialogText = "Leave this trial and return to your run? Your run will stay unchanged.",
+            OkButtonText = "Leave practice",
+            CancelButtonText = "Keep playing",
+        };
+        dialog.Confirmed += () =>
+        {
+            if (ReferenceEquals(active, _active)) SandboxSession.NotifyCancelled();
+            dialog.QueueFree();
+        };
+        dialog.Canceled += dialog.QueueFree;
+        owner.AddChild(dialog);
+        dialog.PopupCentered();
+    }
 
-        RunManager? realRm = RunManager.Instance;
-        bool realShouldSave = realRm?.ShouldSave ?? false;
-        RunState? realState = realRm?.DebugOnlyGetState();
-        Player? realPlayer = realState != null ? LocalContext.GetMe(realState) : null;
+    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario)
+    {
+        if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || _active != null)
+            throw new InvalidOperationException("Practice is disabled or already running.");
 
         string targetId = scenario.CanonicalEncounter?.Id.Entry
             ?? scenario.CanonicalEvent?.Id.Entry
             ?? scenario.TargetName;
         var sw = Stopwatch.StartNew();
-        Log.Info($"[TrainingMode] Sandbox enter: {scenario.RoomKind} {targetId} (seed={scenario.AltSeed}, whatIf={scenario.IsWhatIf}, refight={scenario.IsPostFightRefight}, candidate='{scenario.CandidateLabel}', floor={scenario.OriginFloor})");
-
-        SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
-        var active = new ActiveSandbox();
-        _active = active;
-
-        SandboxSession.Begin();
+        ActiveSandbox? active = null;
         try
         {
-            RunContextSwapper.SavedContext saved = await RunContextSwapper.EnterSandboxAsync(prep.SandboxState, prep.ClonedSave, prep.SandboxPlayer);
-            active.Saved = saved;
-            if (active.AbortedToMainMenu)
+            RunManager rm = RunManager.Instance;
+            bool realShouldSave = rm.ShouldSave;
+            RunState? realState = rm.DebugOnlyGetState();
+            Player? realPlayer = realState != null ? LocalContext.GetMe(realState) : null;
+            if (!rm.IsSingleplayerOrFakeMultiplayer || realState?.Players.Count != 1 || realPlayer == null)
+                throw new InvalidOperationException("Practice requires an active single-player run.");
+
+            active = new ActiveSandbox();
+            RunContextSwapper.SavedContext saved = active.Saved;
+            SandboxSession.Begin();
+            _active = active;
+            try
             {
-                if (!active.Restored)
-                {
-                    active.Restored = true;
-                    RunContextSwapper.Restore(saved);
-                }
-                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
-            }
+                saved.Profile.Mount();
+                saved.Checkpoint("profile");
+                SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
+                SandboxRunSummary Cancelled() => BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
 
-            // Safety-net subscription directly on sandbox CombatManager in case NCombatUi didn't fire OnCombatWon.
-            CombatManager.Instance.CombatWon += OnSandboxCombatWon;
-            active.CombatWonSubscribed = true;
+                await RunContextSwapper.EnterSandboxAsync(saved, prep);
+                if (active.Stopped) return Cancelled();
+                CombatManager.Instance.CombatWon += active.OnCombatWon;
+                MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario, active);
 
-            active.Banner = MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario);
+                rm.ActionExecutor.Unpause();
+                IReadOnlyList<string> notes = await SandboxSanitizer.ApplyMutationsAsync(
+                    prep.SandboxState, prep.SandboxPlayer, scenario);
+                if (active.Stopped) return Cancelled();
+                prep = prep.WithPostMutationBaseline(notes);
+                StateSnapshot effectiveState = RunStateRecorder.BuildStateSnapshot(prep.SandboxState, prep.SandboxPlayer);
 
-            // Execute hypothetical What-If mutations via STS2 Cmd pipelines inside the isolated sandbox.
-            RunManager.Instance.ActionExecutor.Unpause();
-            IReadOnlyList<string> appliedNotes = await SandboxSanitizer.ApplyMutationsAsync(
-                prep.SandboxState, prep.SandboxPlayer, scenario);
-            if (active.AbortedToMainMenu)
-                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
-            prep = prep.WithPostMutationBaseline(appliedNotes);
-
-            StateSnapshot effectiveState = RunStateRecorder.BuildStateSnapshot(prep.SandboxState, prep.SandboxPlayer);
-
-            AbstractRoom room = CreateSandboxRoom(prep, scenario);
-            await RunManager.Instance.EnterRoom(room);
-            if (active.AbortedToMainMenu)
-                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room), null);
-
-            // Guarantee CombatWon -> NotifyCombatVictory even if CombatRoom finished without rewards.
-            SandboxOutcome outcome = await SandboxSession.WaitForCompletionAsync();
-            if (active.AbortedToMainMenu)
-            {
-                Log.Info($"[TrainingMode] Sandbox aborted to Main Menu: {targetId} ({sw.ElapsedMilliseconds}ms)");
-                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room), null);
-            }
-
-            // Let Godot frame settle cleanly before capturing diff & tearing down sandbox.
-            if (saved.SandboxNRun != null && GodotObject.IsInstanceValid(saved.SandboxNRun))
+                AbstractRoom room = CreateSandboxRoom(prep, scenario);
+                await rm.EnterRoom(room);
+                if (active.Stopped) return Cancelled();
+                SandboxOutcome outcome = await SandboxSession.WaitForCompletionAsync();
+                if (active.Stopped) return Cancelled();
+                // Finish combat-end hooks before measuring the result.
                 await saved.SandboxNRun.ToSignal(saved.SandboxNRun.GetTree(), SceneTree.SignalName.ProcessFrame);
+                if (active.Stopped) return Cancelled();
 
-            string? postCombatSaveJson = null;
-            if (scenario.CapturePostCombatSave && outcome == SandboxOutcome.Victory && room is CombatRoom wonRoom)
-            {
-                if (!wonRoom.IsPreFinished)
-                    wonRoom.MarkPreFinished();
-                postCombatSaveJson = SaveManager.ToJson(RunManager.Instance.ToSave(wonRoom));
+                SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
+                Log.Info($"[TrainingMode] Practice {targetId} {summary.Outcome} in {sw.ElapsedMilliseconds}ms");
+                return RunStateRecorder.RecordSandboxTrial(
+                    realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
             }
-
-            SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
-            string stolenSuffix = summary.HasStolenCards ? $" stolen=[{string.Join(", ", summary.StolenCards)}]" : "";
-            Log.Info($"[TrainingMode] Sandbox exit: {targetId} outcome={summary.Outcome} turns={summary.TurnsTaken} hp={summary.StartHp}->{summary.EndHpFinal}/{summary.EndMaxHp}{stolenSuffix} ({sw.ElapsedMilliseconds}ms)");
-            SandboxRunSummary recorded = RunStateRecorder.RecordSandboxTrial(
-                realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
-            return new SandboxRunResult(recorded, postCombatSaveJson);
+            finally
+            {
+                TeardownActiveSandbox(active);
+            }
+        }
+        catch (RunContextSwapper.VerificationFault)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            if (active.AbortedToMainMenu)
-            {
-                Log.Info($"[TrainingMode] Sandbox interrupted by Main Menu exit ({ex.GetType().Name})");
-                return new SandboxRunResult(BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
-            }
-            Log.Error($"[TrainingMode] Sandbox error ({targetId}, seed={scenario.AltSeed}, {sw.ElapsedMilliseconds}ms): {ex}");
+            bool blocked = SandboxSession.IsInSandbox;
+            Log.Error($"[TrainingMode] Practice failed (target={targetId}, blocked={blocked}, ms={sw.ElapsedMilliseconds}): {ex}");
+            if (active?.AbortedToMainMenu != true || blocked)
+                ShowFailure(blocked);
             throw;
         }
-        finally
-        {
-            TeardownActiveSandbox(active, endSession: true);
-        }
     }
 
-    internal static void AbortForMainMenu()
+    internal static bool AbortForMainMenu()
     {
+        // A late transition from a disposed trial may never clean up a newer run.
+        if (SandboxProfile.IsDetachedCall) return false;
         ActiveSandbox? active = _active;
-        Log.Info("[TrainingMode] Aborting active sandbox before returning to Main Menu");
-        if (active != null)
+        if (active == null) return true;
+        if (active.Saved.Restoring) return false;
+        active.AbortedToMainMenu = true;
+        try
         {
-            active.AbortedToMainMenu = true;
-            TeardownActiveSandbox(active, endSession: false);
+            TeardownActiveSandbox(active);
+            return true;
         }
+        catch (Exception ex)
+        {
+            Log.Error($"[TrainingMode] Practice menu exit failed: {ex}");
+            ShowFailure(SandboxSession.IsInSandbox);
+            return false;
+        }
+    }
+
+    private static void TeardownActiveSandbox(ActiveSandbox active)
+    {
+        RunContextSwapper.SavedContext saved = active.Saved;
+        // A menu exit can complete this session from another callback before an await resumes.
+        if (!ReferenceEquals(_active, active) || saved.Restoring || saved.Restored) return;
+        if (saved.SandboxNRun != null)
+            CombatManager.Instance.CombatWon -= active.OnCombatWon;
+        RunContextSwapper.Restore(saved);
         SandboxSession.CompleteAndEnd(SandboxOutcome.Cancelled);
+        _active = null;
+        RunContextSwapper.RefreshRestoredUi(saved);
     }
 
-    private static void TeardownActiveSandbox(ActiveSandbox active, bool endSession)
+    private static void ShowFailure(bool blocked)
     {
-        if (!active.Restored)
+        if (NGame.Instance is not { } game || !GodotObject.IsInstanceValid(game)) return;
+        var dialog = new AcceptDialog
         {
-            active.Restored = true;
-            if (active.CombatWonSubscribed)
-            {
-                CombatManager.Instance.CombatWon -= OnSandboxCombatWon;
-                active.CombatWonSubscribed = false;
-            }
-            if (active.Banner != null && GodotObject.IsInstanceValid(active.Banner))
-            {
-                active.Banner.GetParent()?.RemoveChild(active.Banner);
-                active.Banner.QueueFree();
-            }
-            active.Banner = null;
-            // Restore must run while SandboxSession.IsInSandbox is still true so rm.CleanUp(graceful: true)
-            // stays guarded against writing real saves or replays.
-            if (active.Saved != null)
-                RunContextSwapper.Restore(active.Saved);
-        }
-        if (_active == active)
-            _active = null;
-        if (endSession)
-            SandboxSession.End();
-    }
-
-    private static void OnSandboxCombatWon(CombatRoom _)
-    {
-        SandboxSession.NotifyCombatVictory();
+            Title = "Training Mode",
+            DialogText = blocked
+                ? "Practice could not restore the run. Saving is blocked. Quit and reopen the game before continuing."
+                : "Practice could not finish. Your run is unchanged. Close this message to return to play.",
+        };
+        dialog.Confirmed += dialog.QueueFree;
+        dialog.Canceled += dialog.QueueFree;
+        game.AddChild(dialog);
+        dialog.PopupCentered();
     }
 
     private static AbstractRoom CreateSandboxRoom(SandboxPreparedState prep, SandboxScenario scenario)
@@ -205,7 +201,7 @@ internal static class DetachedSandboxRunner
         };
     }
 
-    private static PanelContainer MountSandboxBanner(NGlobalUi globalUi, SandboxScenario scenario)
+    private static void MountSandboxBanner(NGlobalUi globalUi, SandboxScenario scenario, ActiveSandbox active)
     {
         var banner = new PanelContainer
         {
@@ -238,24 +234,27 @@ internal static class DetachedSandboxRunner
         {
             Name = "TrainModeEndSandboxButton",
             Text = "End Test",
-            TooltipText = "Stop this practice run early and keep its partial result in stats.",
+            TooltipText = "Keep a partial result in history. It will not count toward completed results.",
             CustomMinimumSize = new Vector2(88f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
-        TrainModeStyle.StyleActionButton(endBtn, ActionButtonRole.RealCommit, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
-        endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => SandboxSession.NotifyEndedEarly()));
+        TrainModeStyle.StyleActionButton(endBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
+        endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!active.Stopped) SandboxSession.NotifyEndedEarly(); }));
         hbox.AddChild(endBtn);
 
         var cancelBtn = new Button
         {
             Name = "TrainModeCancelSandboxButton",
             Text = "Cancel",
-            TooltipText = "Cancel this sample run (misplay — marks it Cancelled and excludes it from stats).",
+            TooltipText = "Mark this trial cancelled and exclude it from results.",
             CustomMinimumSize = new Vector2(74f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
         TrainModeStyle.StyleActionButton(cancelBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
-        cancelBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => SandboxSession.NotifyCancelled()));
+        cancelBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+        {
+            if (ReferenceEquals(_active, active)) SandboxSession.NotifyCancelled();
+        }));
         hbox.AddChild(cancelBtn);
 
         banner.AddChild(hbox);
@@ -272,7 +271,6 @@ internal static class DetachedSandboxRunner
 
         updatePos();
         Callable.From(updatePos).CallDeferred();
-        return banner;
     }
 
     private static void PositionBanner(

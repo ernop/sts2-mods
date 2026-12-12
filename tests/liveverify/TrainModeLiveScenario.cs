@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
@@ -110,7 +111,7 @@ internal static class TrainModeLiveScenario
                     ?? throw new MissingMemberException("WhatIfHost.BuildForEventRoom");
                 object? eventSession = buildForEvent.Invoke(null, new object?[] { eventRoom });
                 string? evTitle = eventSession?.GetType().GetProperty("ScreenTitle", AllInst)?.GetValue(eventSession) as string;
-                ctx.Assert(eventSession != null && !string.IsNullOrEmpty(evTitle) && evTitle.StartsWith("Event:", StringComparison.Ordinal),
+                ctx.Assert(eventSession != null && !string.IsNullOrEmpty(evTitle) && evTitle.EndsWith("current deck only", StringComparison.Ordinal),
                     $"WhatIfHost.BuildForEventRoom returned invalid session title '{evTitle ?? "null"}'");
             }
 
@@ -121,6 +122,8 @@ internal static class TrainModeLiveScenario
             await VerifyWhatIfUiAndRelicCmdAsync(
                 ctx, rm, state, me, mapScreen, trainModeAsm,
                 IsSandbox, baselineDeckCount, baselineMaxHp, baselineJson);
+
+            await TrainChoiceParityChecks.RunAsync(ctx, rm, state, trainModeAsm, IsSandbox);
 
             // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
             await VerifyStagingUiFlowAsync(
@@ -202,23 +205,40 @@ internal static class TrainModeLiveScenario
         var pointDictField = AccessTools.Field(typeof(NMapScreen), "_mapPointDictionary")!;
         var dict = (Dictionary<MapCoord, NMapPoint>)pointDictField.GetValue(mapScreen)!;
 
-        NMapPoint? monsterPt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Monster && p.Point.coord.row >= 0);
-        NMapPoint? elitePt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Elite);
-        NMapPoint? unknownPt = dict.Values.FirstOrDefault(p => GodotObject.IsInstanceValid(p) && p.Point.PointType == MapPointType.Unknown);
-
+        Type predictorType = trainModeAsm.GetType("TrainMode.MapPredictor.MapNodePredictor")!;
+        MethodInfo predictMethod = predictorType.GetMethod("Predict", AllStatic)!;
+        var targets = new Dictionary<MapPointType, NMapPoint>();
+        foreach (NMapPoint point in dict.Values.Where(GodotObject.IsInstanceValid))
+        {
+            if (point.Point.PointType is not (MapPointType.Monster or MapPointType.Elite or MapPointType.Unknown))
+                continue;
+            object prediction = predictMethod.Invoke(null, new object[] { state, point.Point })!;
+            object? Get(string key) => prediction.GetType().GetProperty(key, AllInst)!.GetValue(prediction);
+            bool visited = state.VisitedMapCoords.Contains(point.Point.coord);
+            ctx.Assert(Equals(Get("Coord"), point.Point.coord) && (bool)Get("IsVisited")! == visited,
+                "Predictor treated a different column on this floor as visited");
+            if (visited) continue;
+            if (!(bool)Get("ReachableFromCurrent")!)
+            {
+                ctx.Assert(Get("UnknownRoomOdds") == null &&
+                    !((IEnumerable)Get("MonsterDistribution")!).Cast<object>().Any() &&
+                    !((IEnumerable)Get("EliteDistribution")!).Cast<object>().Any(),
+                    "An unreachable room received encounter predictions");
+                continue;
+            }
+            targets.TryAdd(point.Point.PointType, point);
+        }
+        ctx.Assert(targets.Count != 0, "Map test found no eligible rooms");
         Control? panel = mapScreen.GetNodeOrNull<Control>("TrainModeMapPredictorPanel");
         if (ctx.Assert(panel != null, "TrainModeMapPredictorPanel missing on NMapScreen"))
         {
             ctx.Assert(panel!.MouseFilter == Control.MouseFilterEnum.Ignore,
                 $"Predictor panel MouseFilter expected Ignore, got {panel.MouseFilter}");
 
-            Type predictorType = trainModeAsm.GetType("TrainMode.MapPredictor.MapNodePredictor")!;
-            MethodInfo predictMethod = predictorType.GetMethod("Predict", AllStatic)!;
             Vector2 vpSize = mapScreen.GetViewportRect().Size;
 
-            foreach (NMapPoint? pt in new[] { monsterPt, elitePt, unknownPt })
+            foreach (NMapPoint pt in targets.Values)
             {
-                if (pt == null) continue;
                 pt.EmitSignal(Control.SignalName.MouseEntered);
                 await LiveVerifyContext.AwaitFrames(mapScreen, 3);
 
@@ -233,7 +253,7 @@ internal static class TrainModeLiveScenario
                         ctx.Assert(visualCount > 0,
                             $"Predictor panel rendered {visualCount} NCreatureVisuals for {pt.Point.PointType} (expected >= 1)");
                     }
-                    if (pt == monsterPt)
+                    if (pt.Point.PointType == MapPointType.Monster)
                         ctx.SaveDebugScreenshot(mapScreen, "map_predictor");
                 }
 
@@ -341,6 +361,9 @@ internal static class TrainModeLiveScenario
             return;
 
         await LiveVerifyContext.AwaitFrames(rewardScreen!, 3);
+        // Vanilla marks the offered card as seen when its NCard appears.
+        // Include that discovery in the baseline before opening the simulator.
+        baselineJson = LiveVerifyContext.SnapshotGameStateJson(rm);
         NRun? realNRun = NRun.Instance;
         Button? whatIfBtn = LiveVerifyContext.FindVisibleButtonByName(realNRun?.GlobalUi, "TrainModeWhatIfButton");
         if (ctx.Assert(whatIfBtn != null, "WhatIfHost did not display TrainModeWhatIfButton on NCardRewardSelectionScreen"))
@@ -516,8 +539,8 @@ internal static class TrainModeLiveScenario
                             List<string> labels = CollectVisibleLabelTexts(compTable);
                             labels.AddRange(CollectVisibleLabelTexts(rangeStrip));
                             labels.AddRange(CollectVisibleLabelTexts(trialTable));
-                            ctx.Assert(labels.Any(t => string.Equals(t, "1x", StringComparison.Ordinal)),
-                                $"Section {secIdx} comparison table missing '1x' trial count (saw: {string.Join(" | ", labels)})");
+                            ctx.Assert(labels.Contains("0x") && labels.Any(t => t.Contains("1 stopped", StringComparison.Ordinal)),
+                                $"Section {secIdx} counted a stopped fight as a completed sample ({string.Join(" | ", labels)})");
                             foreach (string? forbidden in new[] { whatIfAltSeed, whatIfAltSeed2 })
                             {
                                 if (!string.IsNullOrEmpty(forbidden))
@@ -583,6 +606,7 @@ internal static class TrainModeLiveScenario
         scenarioType.GetProperty("TargetName")!.SetValue(scenario, "Relic Cmd Test");
         scenarioType.GetProperty("Mutations")!.SetValue(scenario, mutArray);
 
+        await TrainModeIsolationChecks.VerifyAsync(ctx, trainModeAsm, scenario);
         var runTask = (Task)runSandboxAsync.Invoke(null, new[] { scenario })!;
         bool enteredRelicCombat = await ctx.WaitUntilAsync(
             () => isSandbox() && CombatManager.Instance.IsInProgress,
@@ -600,6 +624,14 @@ internal static class TrainModeLiveScenario
             {
                 RunState? sbState = rm.DebugOnlyGetState();
                 Player? sbMe = sbState != null ? LocalContext.GetMe(sbState) : null;
+                ctx.Assert(sbState != null && !ReferenceEquals(sbState.Map, state.Map) &&
+                    !ReferenceEquals(sbState.Map.StartingMapPoint, state.Map.StartingMapPoint),
+                    "Practice retained a reference to the live map");
+                var oddsRng = AccessTools.Field(typeof(MegaCrit.Sts2.Core.Odds.AbstractOdds), "_rng");
+                ctx.Assert(sbState?.Rng.StringSeed == "LIVERELIC1" && sbMe != null &&
+                    ReferenceEquals(oddsRng.GetValue(sbState.Odds.UnknownMapPoint), sbState.Rng.UnknownMapPoint) &&
+                    ReferenceEquals(oddsRng.GetValue(sbMe.PlayerOdds.PotionReward), sbMe.PlayerRng.Rewards),
+                    "Practice odds did not bind to the practice RNG streams");
                 ctx.Assert(sbMe != null && sbMe.Creature.MaxHp == baselineMaxHp + 7,
                     $"Strawberry RelicCmd.Obtain expected sandbox MaxHp={baselineMaxHp + 7}, got {sbMe?.Creature.MaxHp}");
 
@@ -866,12 +898,22 @@ internal static class TrainModeLiveScenario
                 ?? state.MapPointHistory[0][^1].PlayerStats.FirstOrDefault();
             if (floor1Stats != null && floor1Stats.CardChoices.Count == 0)
             {
-                foreach (CardModel c in ModelDb.AllCards.Where(x => x.CanonicalInstance.Portrait != null).Take(3))
-                {
-                    CardModel mc = c.CanonicalInstance.ToMutable();
-                    mc.Owner = me;
-                    floor1Stats.CardChoices.Add(new CardChoiceHistoryEntry(mc, wasPicked: false));
-                }
+                // The earlier What-If test displayed a different single-card offer on this floor.
+                // Present the new offer before recording its skip so that its boundary is witnessed.
+                CardCreationResult[] choices = ModelDb.AllCards
+                    .Where(x => x.Rarity == CardRarity.Common && x.CanonicalInstance.Portrait != null)
+                    .Take(3).Select(c =>
+                    {
+                        CardModel card = c.CanonicalInstance.ToMutable();
+                        card.Owner = me;
+                        return new CardCreationResult(card);
+                    }).ToArray();
+                var screen = NCardRewardSelectionScreen.ShowScreen(choices, Array.Empty<CardRewardAlternative>());
+                await LiveVerifyContext.AwaitFrames(screen!, 3);
+                foreach (var choice in choices)
+                    floor1Stats.CardChoices.Add(new CardChoiceHistoryEntry(choice.Card, wasPicked: false));
+                NOverlayStack.Instance!.Remove(screen!);
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
             }
         }
         string stagingBaselineJson = LiveVerifyContext.SnapshotGameStateJson(rm);
@@ -984,9 +1026,8 @@ internal static class TrainModeLiveScenario
             if (rangeStrip != null)
             {
                 List<string> stripLabels = CollectVisibleLabelTexts(rangeStrip);
-                ctx.Assert(stripLabels.Any(t => t.StartsWith("Turns:", StringComparison.Ordinal)) &&
-                           stripLabels.Any(t => t.StartsWith("Pot:", StringComparison.Ordinal)),
-                    $"TrainModeOutcomeRangeStrip KPI labels missing/clipped (saw: {string.Join(" | ", stripLabels)})");
+                ctx.Assert(stripLabels.Any(t => t.Contains("1 stopped", StringComparison.Ordinal)),
+                    $"Range strip missing stop count ({string.Join(" | ", stripLabels)})");
             }
 
             if (trialTable != null)
@@ -1036,7 +1077,7 @@ internal static class TrainModeLiveScenario
             }
             ctx.SaveDebugScreenshot(stagingScreen, "staging_after_trial");
 
-            // Feature A live test: "What If Last Card Choice?" -> run counterfactual sim against THIS staged fight -> verify Staging compares both
+            // Feature A live test: "What If Last Card Choice?" -> run counterfactual sim against THIS staged fight -> verify a different deck stays in Compare Last Pick
             Button? lcBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingLastChoiceBtn");
             ctx.ClickButton(lcBtn, "TrainModeStagingLastChoiceBtn");
             Control? lcPanel = null;
@@ -1092,11 +1133,11 @@ internal static class TrainModeLiveScenario
                 ctx.AssertGameStateUnchanged(rm, stagingBaselineJson, "Staging returned after Last Card Choice What-If");
 
                 Control? stComp = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeWhatIfComparisonTable");
-                ctx.Assert(stComp != null && stComp.Visible, "NStagingScreen should display comparison table across baseline vs Last Card Choice sims");
+                ctx.Assert(stComp == null || !stComp.Visible, "A changed deck leaked into staging comparisons");
                 Control? stTbl = LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeTrialHistoryTable");
                 Node? stRows = LiveVerifyContext.FindControlByName(stTbl, "TrialRows");
-                ctx.Assert(stRows != null && stRows.GetChildCount() == 2,
-                    $"NStagingScreen TrialRows expected 2 rows (baseline + counterfactual), got {stRows?.GetChildCount() ?? -1}");
+                ctx.Assert(stRows != null && stRows.GetChildCount() == 1,
+                    $"NStagingScreen TrialRows expected 1 unchanged-deck row, got {stRows?.GetChildCount() ?? -1}");
             }
 
             Button? enterRealBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
@@ -1125,6 +1166,11 @@ internal static class TrainModeLiveScenario
             if (combatActive)
             {
                 await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                string[] OpeningCards() => PileType.Hand.GetPile(LocalContext.GetMe(rm.DebugOnlyGetState()!)!)
+                    .Cards.Select(card => card.Id.Entry).ToArray();
+                await ctx.WaitUntilAsync(() => OpeningCards().Length > 0 && rm.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase,
+                    6000, "real opening hand");
+                string[] realOpening = OpeningCards();
                 List<Creature> enemiesToKill = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Where(e => e.IsAlive).ToList();
 
                 // Verify live-combat enemy hover monster behavior graph + auto-hide on card targeting & unfocus
@@ -1151,7 +1197,7 @@ internal static class TrainModeLiveScenario
                             "TrainModeGraphNode_0 missing or hidden in TrainModeMonsterBehaviorGraph");
 
                         Rect2 graphRect = combatGraph.GetGlobalRect();
-                        if (enemyNode.Hitbox != null && GodotObject.IsInstanceValid(enemyNode.Hitbox) && enemyNode.Hitbox.IsVisibleInTree())
+                        if (enemyNode!.Hitbox != null && GodotObject.IsInstanceValid(enemyNode.Hitbox) && enemyNode.Hitbox.IsVisibleInTree())
                         {
                             Rect2 enemyRect = enemyNode.Hitbox.GetGlobalRect();
                             ctx.Assert(!graphRect.Intersects(enemyRect),
@@ -1223,8 +1269,8 @@ internal static class TrainModeLiveScenario
                         Control? dbComp = LiveVerifyContext.FindControlByName(debriefCard, "TrainModeWhatIfComparisonTable");
                         ctx.Assert(realLbl != null && realLbl.Text.StartsWith("REAL:", StringComparison.Ordinal),
                             $"Debrief real headline missing 'REAL:': '{realLbl?.Text}'");
-                        ctx.Assert(dbStrip != null && dbStrip.Visible, "Debrief card missing TrainModeOutcomeRangeStrip");
-                        ctx.Assert(dbComp != null && dbComp.Visible, "Debrief card missing TrainModeWhatIfComparisonTable");
+                        ctx.Assert(dbStrip == null || !dbStrip.Visible, "Only stopped trials exist, so the strip should be hidden");
+                        ctx.Assert(dbComp == null || !dbComp.Visible, "Debrief card exposed an empty comparison table");
 
                         ctx.SaveDebugScreenshot(NRun.Instance!, "post_combat_debrief");
 
@@ -1242,12 +1288,12 @@ internal static class TrainModeLiveScenario
                             await LiveVerifyContext.AwaitFrames(debriefOverlay, 2);
                             Control? ovTable = LiveVerifyContext.FindControlByName(debriefOverlay, "TrainModeTrialHistoryTable");
                             Node? ovRows = LiveVerifyContext.FindControlByName(ovTable, "TrialRows");
-                            ctx.Assert(ovRows != null && ovRows.GetChildCount() == 3,
-                                $"PostCombatDebriefOverlay TrialRows expected 3 rows (1 Real + 2 Sims), got {ovRows?.GetChildCount() ?? -1}");
+                            ctx.Assert(ovRows != null && ovRows.GetChildCount() == 1,
+                                $"PostCombatDebriefOverlay TrialRows expected 1 completed real fight, got {ovRows?.GetChildCount() ?? -1}");
                             List<string> ovTexts = CollectVisibleHeaderAndLabelTexts(ovTable);
                             ctx.Assert(ovTexts.Any(t => string.Equals(t, "Real", StringComparison.Ordinal)) &&
-                                       ovTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
-                                $"PostCombatDebriefOverlay expected both 'Real' and 'Sim' rows (saw: {string.Join(" | ", ovTexts)})");
+                                       !ovTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
+                                $"PostCombatDebriefOverlay expected only a 'Real' row (saw: {string.Join(" | ", ovTexts)})");
                             ctx.SaveDebugScreenshot(debriefOverlay, "post_combat_debrief_overlay");
 
                             Button? ovClose = LiveVerifyContext.FindVisibleButtonByName(debriefOverlay, "TrainModeDebriefOverlayCloseBtn");
@@ -1286,14 +1332,15 @@ internal static class TrainModeLiveScenario
                         {
                             await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
                             Control? acceptBestBar = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightAcceptBestBar");
-                            ctx.Assert(acceptBestBar == null || !acceptBestBar.Visible,
-                                "TrainModeRefightAcceptBestBar should be hidden while AllowAcceptRefightResult defaults to false");
+                            ctx.Assert(acceptBestBar == null,
+                                "Practice must not create a button to replace the real result");
 
                             Button? rfAltBtn = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightAltSeedBtn");
                             ctx.Assert(rfAltBtn != null && rfAltBtn.GetThemeFontSize("font_size") >= 18,
                                 $"TrainModeRefightAltSeedBtn missing or small font_size={rfAltBtn?.GetThemeFontSize("font_size") ?? -1}");
                             ctx.SaveDebugScreenshot(refightOverlay, "refight_overlay");
 
+                            string beforeRefight = LiveVerifyContext.SnapshotGameStateJson(rm);
                             ctx.ClickButton(rfAltBtn, "TrainModeRefightAltSeedBtn");
                             bool rfSandboxStarted = await ctx.WaitUntilAsync(
                                 () => isSandbox() && CombatManager.Instance.IsInProgress,
@@ -1323,8 +1370,23 @@ internal static class TrainModeLiveScenario
                                 await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
                                 Control? rfTbl = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeTrialHistoryTable");
                                 Node? rfRows = LiveVerifyContext.FindControlByName(rfTbl, "TrialRows");
-                                ctx.Assert(rfRows != null && rfRows.GetChildCount() >= 4,
-                                    $"NRefightOverlay TrialRows expected >=4 rows after refight, got {rfRows?.GetChildCount() ?? -1}");
+                                ctx.Assert(rfRows != null && rfRows.GetChildCount() == 3,
+                                    $"NRefightOverlay TrialRows expected 3 rows (real, stopped staging and stopped refight), got {rfRows?.GetChildCount() ?? -1}");
+
+                                ctx.AssertGameStateUnchanged(rm, beforeRefight, "Fresh refight");
+                                var same = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightSameSeedBtn");
+                                ctx.ClickButton(same, "TrainModeRefightSameSeedBtn");
+                                if (await ctx.WaitUntilAsync(() => isSandbox() && CombatManager.Instance.IsInProgress &&
+                                    rm.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase && OpeningCards().Length > 0, 12000, "original seed opening hand"))
+                                {
+                                    ctx.Assert(rm.DebugOnlyGetState()?.Rng.StringSeed == state.Rng.StringSeed &&
+                                        realOpening.Length != 0 && realOpening.SequenceEqual(OpeningCards()),
+                                        $"Opening hand differed after replay (original {realOpening.Length}, replay {OpeningCards().Length})");
+                                    ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
+                                        "End original seed replay");
+                                    await ctx.WaitUntilAsync(() => !isSandbox() && refightOverlay.Visible, 10000, "return from original seed");
+                                    ctx.AssertGameStateUnchanged(rm, beforeRefight, "Original seed refight");
+                                }
 
                                 Button? rfClose = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightCloseBtn");
                                 ctx.ClickButton(rfClose, "TrainModeRefightCloseBtn");
@@ -1374,6 +1436,28 @@ internal static class TrainModeLiveScenario
             "ShouldStage returned false for CombatRoom (expected true)");
         ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(sampleEv), false })!,
             "ShouldStage returned false for regular EventRoom (expected true)");
+
+        // Change the test process only. Calling the public setter would write real preferences.
+        var majorFights = trainModeAsm.GetType("TrainMode.TrainModeConfig", true)!
+            .GetField("_majorFightsOnly", AllStatic)!;
+        object? originalFilter = majorFights.GetValue(null);
+        try
+        {
+            majorFights.SetValue(null, true);
+            bool Stages(AbstractRoom room) =>
+                (bool)shouldStageMethod.Invoke(null, new object?[] { rm, room, false })!;
+            ctx.Assert(!Stages(new CombatRoom(sampleEnc, state)) && !Stages(new EventRoom(sampleEv)),
+                "Elite and boss filter interrupted ordinary room entry");
+            foreach (RoomType kind in new[] { RoomType.Elite, RoomType.Boss })
+            {
+                var encounter = ModelDb.AllEncounters.First(e => e.RoomType == kind).CanonicalInstance.ToMutable();
+                ctx.Assert(Stages(new CombatRoom(encounter, state)), $"Elite and boss filter skipped {kind}");
+            }
+        }
+        finally
+        {
+            majorFights.SetValue(null, originalFilter);
+        }
 
         // 2. Direct live entry into MerchantRoom -> OpenInventory -> Shop Package button at UR -> open builder
         NOverlayStack.Instance?.Clear();
@@ -1542,6 +1626,11 @@ internal static class TrainModeLiveScenario
             ctx.Assert(trans.MouseFilter == Control.MouseFilterEnum.Ignore,
                 $"Continue shader transition (un-staged Ancient EventRoom): Transition.MouseFilter={trans.MouseFilter} after FadeIn (expected Ignore)");
             ctx.AssertNotOccludedAt(vpCenter, NRun.Instance!, "Continue shader transition (un-staged Ancient EventRoom)");
+            // Let Neow's delayed HP tween acquire its label before disposing the run.
+            if (LiveVerifyContext.FindControlByName(NRun.Instance!.GlobalUi.TopBar, "HpLabel") is Label hp &&
+                LocalContext.GetMe(state)?.Creature.CurrentHp > 0)
+                await ctx.WaitUntilAsync(() => !hp.Text.StartsWith("0/", StringComparison.Ordinal),
+                    3000, "Ancient HP animation to start");
         }
         finally
         {

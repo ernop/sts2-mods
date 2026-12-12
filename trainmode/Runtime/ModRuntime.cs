@@ -9,7 +9,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Achievements;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
-using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Logging;
@@ -166,9 +166,11 @@ internal static class HookCatalog
             Field(condBranchType, "id", missing);
 
         // SandboxSanitizer & RunContextSwapper reflection targets
-        Field(typeof(RunState), "<Rng>k__BackingField", missing);
-        Field(typeof(Player), "<PlayerRng>k__BackingField", missing);
-        Field(typeof(Player), "<PlayerOdds>k__BackingField", missing);
+        Field(typeof(MerchantEntry), "_cost", missing);
+        PropertySetter(typeof(MerchantCardEntry), "CreationResult", missing);
+        Field(typeof(SaveManager), "_mockInstance", missing);
+        PropertyGetter(typeof(SaveManager), "Instance", missing);
+        Field(typeof(RunManager), "_startTime", missing);
         Field(typeof(RelicGrabBag), "_deques", missing);
         Field(typeof(ActModel), "_rooms", missing);
         Field(typeof(NSceneContainer), "_currentScene", missing);
@@ -194,6 +196,8 @@ internal static class HookCatalog
         Method(typeof(StatsManager), "IncrementArchitectDamage", missing);
         Method(typeof(RunManager), "WriteReplay", missing);
         Method(typeof(RunManager), "OnEnded", missing);
+        Method(typeof(RunManager), "Abandon", missing, Type.EmptyTypes);
+        Method(typeof(NModalContainer), "Add", missing);
         PropertySetter(typeof(RunManager), "ShouldSave", missing);
         Method(typeof(RunManager), "Proceed", missing);
         Method(typeof(RunManager), "ProceedFromTerminalRewardsScreen", missing);

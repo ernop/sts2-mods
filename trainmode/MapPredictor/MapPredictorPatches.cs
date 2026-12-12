@@ -64,7 +64,7 @@ internal static class MapPredictorHost
             return;
         if (_panel == null || !GodotObject.IsInstanceValid(_panel))
             return;
-        if (NMapScreen.Instance == null || !NMapScreen.Instance.IsOpen)
+        if (NMapScreen.Instance == null || !NMapScreen.Instance.IsOpen || NMapScreen.Instance.IsTraveling)
             return;
 
         try
@@ -80,6 +80,8 @@ internal static class MapPredictorHost
                 return;
             }
 
+            // Focus and MouseEntered can both fire on the same hover.
+            if (_panel.IsShowing(point.Point.coord)) return;
             MapPredictionResult result = MapNodePredictor.Predict(state, point.Point);
             _panel.ShowPrediction(point, result);
         }

@@ -483,7 +483,7 @@ internal static class RunStateRecorder
             sp.MaxPotionSlotCount,
             deck,
             relics,
-            potions);
+            potions) with { Gold = sp.Gold };
     }
 
     internal static SandboxRunSummary RecordSandboxTrial(
@@ -499,21 +499,20 @@ internal static class RunStateRecorder
         string encounterId = summary.EncounterId ?? scenario.CanonicalEncounter?.Id.Entry ?? scenario.CanonicalEvent?.Id.Entry ?? "";
         int floor = scenario.OriginFloor > 0 ? scenario.OriginFloor : prep.SandboxState.TotalFloor;
         string trialId = CreateTrialId();
+        StateSnapshot? originState = scenario.IsPostFightRefight ? effectiveState :
+            (realState != null && realPlayer != null ? BuildStateSnapshot(realState, realPlayer) : null);
+        int? beforeChoiceHp = scenario.OverrideStartHp ?? originState?.CurrentHp;
+        TrialSourceKind sourceKind = scenario.IsPostFightRefight
+            ? (scenario.PreserveRealSeed ? TrialSourceKind.PostFightSameSeed : TrialSourceKind.PostFightRefight)
+            : (scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice);
 
         try
         {
             if (ShouldPersist(null, realShouldSave))
             {
-                StateSnapshot? originState = (realState != null && realPlayer != null)
-                    ? BuildStateSnapshot(realState, realPlayer)
-                    : null;
                 RunState idState = realState ?? prep.SandboxState;
                 Player idPlayer = realPlayer ?? prep.SandboxPlayer;
                 string actId = idState.Act.CanonicalInstance.Id.Entry;
-
-                TrialSourceKind sourceKind = scenario.IsPostFightRefight
-                    ? (scenario.PreserveRealSeed ? TrialSourceKind.PostFightSameSeed : TrialSourceKind.PostFightRefight)
-                    : (scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice);
 
                 var record = new TrialRecord(
                     StateSnapshotHasher.CurrentSchemaVersion,
@@ -551,7 +550,11 @@ internal static class RunStateRecorder
                     RelicCounterChanges: summary.RelicCounterChanges.ToList(),
                     RemainingEnemiesSummary: summary.RemainingEnemiesSummary,
                     CardsStolen: summary.StolenCards.ToList(),
-                    IsCancelled: summary.IsCancelledEffective);
+                    IsCancelled: summary.IsCancelledEffective,
+                    ReusePracticeSeed: scenario.ReusePracticeSeed,
+                    BeforeChoiceHp: beforeChoiceHp,
+                    OriginGold: originState?.Gold,
+                    ParentTrialId: scenario.ParentTrialId);
 
                 Store.RecordTrial(effectiveState, record, originState);
             }
@@ -568,6 +571,15 @@ internal static class RunStateRecorder
             RecordedAtUtc = timestamp,
             EncounterId = encounterId,
             TrialId = trialId,
+            SourceKind = sourceKind,
+            EffectiveStateId = effectiveState.StateId,
+            StartGold = prep.PreStartGold,
+            IsSameSeedReplay = scenario.PreserveRealSeed,
+            ReusePracticeSeed = scenario.ReusePracticeSeed,
+            BeforeChoiceHp = beforeChoiceHp,
+            OriginStateId = originState?.StateId,
+            OriginGold = originState?.Gold,
+            ParentTrialId = scenario.ParentTrialId,
         };
     }
 
@@ -594,7 +606,8 @@ internal static class RunStateRecorder
         {
             RunManager? rm = RunManager.Instance;
             RunState? state = rm?.DebugOnlyGetState();
-            if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+            if (rm == null || state == null ||
+                !TrialRecordingPolicy.AllowsRun(rm.IsSingleplayerOrFakeMultiplayer, state.Players.Count, rm.DailyTime.HasValue))
                 return;
 
             AbstractRoom? room = state.CurrentRoom;
@@ -672,13 +685,14 @@ internal static class RunStateRecorder
 
         try
         {
-            Staging.PostCombatDebriefHost.OnRealCombatStarting();
-
+            _pendingCombat = null;
             RunManager? rm = RunManager.Instance;
             RunState? state = rm?.DebugOnlyGetState();
-            if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+            if (rm == null || state == null ||
+                !TrialRecordingPolicy.AllowsRun(rm.IsSingleplayerOrFakeMultiplayer, state.Players.Count, rm.DailyTime.HasValue))
                 return;
 
+            Staging.PostCombatDebriefHost.OnRealCombatStarting();
             Player? me = LocalContext.GetMe(state);
             EncounterModel? enc = combatState.Encounter ?? (state.CurrentRoom as CombatRoom)?.Encounter;
             if (me == null || enc == null)
@@ -738,7 +752,8 @@ internal static class RunStateRecorder
         {
             RunManager? rm = RunManager.Instance;
             RunState? state = rm?.DebugOnlyGetState();
-            if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+            if (rm == null || state == null ||
+                !TrialRecordingPolicy.AllowsRun(rm.IsSingleplayerOrFakeMultiplayer, state.Players.Count, rm.DailyTime.HasValue))
                 return;
 
             Player? me = LocalContext.GetMe(state);
@@ -768,14 +783,21 @@ internal static class RunStateRecorder
                 combatRoom: room,
                 runState: state,
                 preStartRemovedCardsCount: pending.PreStartRemovedCardsCount,
-                preStartStolenLoot: pending.PreStartStolenLoot);
+                preStartStolenLoot: pending.PreStartStolenLoot) with
+            {
+                SourceKind = TrialSourceKind.RealCombat,
+                EffectiveStateId = pending.StartState.StateId,
+                StartGold = pending.Gold,
+                TrialId = CreateTrialId(),
+                RecordedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+            };
 
             if (ShouldPersist(rm))
             {
                 var record = new TrialRecord(
                     StateSnapshotHasher.CurrentSchemaVersion,
-                    CreateTrialId(),
-                    DateTimeOffset.UtcNow.ToString("O"),
+                    summary.TrialId!,
+                    summary.RecordedAtUtc!,
                     IsReal: true,
                     SourceKind: TrialSourceKind.RealCombat,
                     StateId: pending.StartState.StateId,
@@ -847,14 +869,23 @@ internal static class RunStateRecorder
         return list;
     }
 
-    internal static string ComputeRunId(RunState state, Player player)
+    private static readonly System.Reflection.FieldInfo StartTimeField =
+        Reflect.Field(typeof(RunManager), "_startTime");
+
+    // STS2 preserves this timestamp on reload and when loading a detached practice run.
+    internal static long RunStartSeconds => (long)StartTimeField.GetValue(RunManager.Instance)!;
+
+    internal static string ComputeRunId(RunState state, Player player) =>
+        $"{SeedGroupId(state, player)}_{RunStartSeconds.ToString(CultureInfo.InvariantCulture)}";
+
+    internal static string SeedGroupId(RunState state, Player player)
     {
         string raw = $"{state.Rng.StringSeed}|{player.Character.Id.Entry}|{state.AscensionLevel}|{state.GameMode}";
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
         return $"run_{Convert.ToHexString(hash)[..12].ToLowerInvariant()}";
     }
 
-    internal static string ComputeRunId(MegaCrit.Sts2.Core.Saves.SerializableRun save)
+    internal static string SeedGroupId(MegaCrit.Sts2.Core.Saves.SerializableRun save)
     {
         string seed = save.SerializableRng?.Seed ?? "";
         string charId = save.Players.Count > 0 ? (save.Players[0].CharacterId?.Entry ?? "") : "";

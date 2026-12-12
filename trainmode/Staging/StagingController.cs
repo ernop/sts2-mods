@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
@@ -50,11 +49,13 @@ internal static class StagingController
             return false;
         if (SandboxSession.IsInSandbox || isRestoringRoomStackBase || room.IsPreFinished)
             return false;
+        if (TrainModeConfig.MajorFightsOnly && room is not CombatRoom { RoomType: RoomType.Boss or RoomType.Elite })
+            return false;
         if (room is not (CombatRoom or EventRoom))
             return false;
         if (room is EventRoom er && er.CanonicalEvent is AncientEventModel or TheArchitect)
             return false;
-        if (!rm.IsSingleplayerOrFakeMultiplayer)
+        if (!rm.IsSingleplayerOrFakeMultiplayer || rm.DailyTime.HasValue)
             return false;
         RunState? state = rm.DebugOnlyGetState();
         if (state == null || state.Players.Count != 1)
@@ -147,19 +148,7 @@ internal static class StagingController
         rm.ActionExecutor.Pause();
         if (room is CombatRoom cr)
         {
-            Refight.RefightController.CapturePreCombatSnapshot(rm, cr, altSeeds.History);
-            if (altSeeds.History.Any(s => !s.IsCancelledEffective))
-            {
-                PostCombatDebriefHost.ArmForRealCombat(
-                    state.TotalFloor,
-                    cr.Encounter.CanonicalInstance.Id.Entry,
-                    GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
-                    altSeeds.History);
-            }
-            else
-            {
-                PostCombatDebriefHost.OnRealRoomStarting();
-            }
+            PrepareRealCombat(rm, cr, altSeeds.History);
         }
         else
         {
@@ -169,11 +158,32 @@ internal static class StagingController
         await ApproveAndEnter(rm, room, isRestoringRoomStackBase);
     }
 
-    private static Task ApproveAndEnter(RunManager rm, AbstractRoom room, bool isRestoringRoomStackBase)
+    internal static void PrepareRealCombat(RunManager rm, CombatRoom room, IReadOnlyList<SandboxRunSummary>? staged)
+    {
+        if (SandboxSession.IsInSandbox)
+            return;
+        PostCombatDebriefHost.OnRealRoomStarting();
+        Refight.RefightController.CapturePreCombatSnapshot(rm, room, staged);
+        var snapshot = Refight.RefightController.ActiveSnapshot;
+        if (snapshot != null)
+            PostCombatDebriefHost.ArmForRealCombat(snapshot.Floor, snapshot.EncounterId,
+                snapshot.EncounterName, snapshot.AltSeeds.History);
+    }
+
+    private static async Task ApproveAndEnter(RunManager rm, AbstractRoom room, bool isRestoringRoomStackBase)
     {
         lock (ApprovedRooms)
             ApprovedRooms.Add(room);
-        return (Task)EnterRoomInternalMethod.Invoke(rm, new object[] { room, isRestoringRoomStackBase })!;
+        try
+        {
+            await (Task)EnterRoomInternalMethod.Invoke(rm, new object[] { room, isRestoringRoomStackBase })!;
+        }
+        finally
+        {
+            // A different patch can reject entry before our prefix consumes the approval.
+            lock (ApprovedRooms)
+                ApprovedRooms.Remove(room);
+        }
     }
 
     private static void PrimeTopBarIconsIfUnentered(RunState state, AbstractRoom room)

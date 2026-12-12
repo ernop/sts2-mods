@@ -73,7 +73,7 @@ internal static class PostCombatDebriefHost
     {
         _active = null;
         FreeCard();
-        if (stagedSims.Count == 0 || string.IsNullOrEmpty(encounterId))
+        if (string.IsNullOrEmpty(encounterId))
         {
             _armed = null;
             return;
@@ -85,6 +85,14 @@ internal static class PostCombatDebriefHost
     {
         _active = null;
         FreeCard();
+    }
+
+    internal static void OnRunExiting()
+    {
+        // The tree is already releasing its children. Removing siblings here is unsafe.
+        _armed = null;
+        _active = null;
+        _card = null;
     }
 
     internal static void OnRealRoomStarting()
@@ -113,10 +121,7 @@ internal static class PostCombatDebriefHost
         DebriefMetrics metrics = PostCombatDebriefLogic.Build(
             realSummary,
             armed.StagedSims,
-            armed.EncounterId,
-            armed.EncounterName);
-        if (metrics.MatchingSims.Count == 0)
-            return;
+            armed.EncounterId);
 
         SandboxRunSummary realTagged = metrics.AllWithReal[0];
         _active = new ActiveDebrief(armed.Floor, armed.EncounterId, armed.EncounterName, realTagged, metrics);
@@ -202,7 +207,7 @@ internal static class PostCombatDebriefHost
 
         var title = new Label
         {
-            Text = $"Real Fight Debrief — {data.EncounterName}",
+            Text = $"Review · {data.EncounterName}",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             ClipText = true,
@@ -217,7 +222,7 @@ internal static class PostCombatDebriefHost
                 Name = "TrainModeDebriefRefightBtn",
                 Text = "Refight...",
                 CustomMinimumSize = new Vector2(96f, 32f),
-                FocusMode = Control.FocusModeEnum.None,
+                FocusMode = Control.FocusModeEnum.All,
             };
             TrainModeStyle.StyleActionButton(refightBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeMicro, minHeight: 32f, radius: 5, padH: 10, padV: 2);
             refightBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => Refight.RefightController.OpenOverlay()));
@@ -227,9 +232,9 @@ internal static class PostCombatDebriefHost
         var expandBtn = new Button
         {
             Name = "TrainModeDebriefExpandBtn",
-            Text = "Full Table",
+            Text = "Details",
             CustomMinimumSize = new Vector2(96f, 32f),
-            FocusMode = Control.FocusModeEnum.None,
+            FocusMode = Control.FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(expandBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 32f, radius: 5, padH: 10, padV: 2);
         expandBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OpenFullOverlay));
@@ -240,7 +245,7 @@ internal static class PostCombatDebriefHost
             Name = "TrainModeDebriefCloseBtn",
             Text = "×",
             CustomMinimumSize = new Vector2(32f, 32f),
-            FocusMode = Control.FocusModeEnum.None,
+            FocusMode = Control.FocusModeEnum.All,
             TooltipText = "Dismiss debrief",
         };
         TrainModeStyle.StyleActionButton(closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 32f, radius: 5, padH: 6, padV: 2);
@@ -282,12 +287,8 @@ internal static class PostCombatDebriefHost
             data.Metrics.MatchingSims,
             AltSeedSession.ComputeOutcomeRangeStats(data.Metrics.MatchingSims),
             realOverlay: data.RealSummary);
+        strip.Visible = data.Metrics.MatchingSims.Count > 1;
         vbox.AddChild(strip);
-
-        // Compact grouped comparison table (REAL + Baseline + Counterfactual choices)
-        var compTable = new NComparisonSummaryTable(compact: true);
-        compTable.UpdateGroups(data.Metrics.AllWithReal);
-        vbox.AddChild(compTable);
 
         globalUi.AddChild(panel);
         _card = panel;
@@ -413,7 +414,7 @@ internal static class PostCombatDebriefHost
                     Name = "TrainModeDebriefOverlayRefightBtn",
                     Text = "Refight...",
                     CustomMinimumSize = new Vector2(142f, 42f),
-                    FocusMode = FocusModeEnum.None,
+                    FocusMode = FocusModeEnum.All,
                 };
                 TrainModeStyle.StyleActionButton(refightBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeCaption, minHeight: 42f, radius: 6, padH: 14, padV: 4);
                 refightBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
@@ -429,17 +430,17 @@ internal static class PostCombatDebriefHost
                 Name = "TrainModeDebriefOverlayCloseBtn",
                 Text = "Close & Return",
                 CustomMinimumSize = new Vector2(168f, 42f),
-                FocusMode = FocusModeEnum.None,
+                FocusMode = FocusModeEnum.All,
             };
             TrainModeStyle.StyleActionButton(_closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 42f, radius: 6, padH: 14, padV: 4);
             _closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(CloseSelf));
             top.AddChild(_closeBtn);
 
-            var realLbl = new Label { Text = metrics.RealHeadline };
+            var realLbl = new Label { Text = metrics.RealHeadline, AutowrapMode = TextServer.AutowrapMode.WordSmart };
             TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeBody, TrainModeStyle.Cream, bold: true);
             root.AddChild(realLbl);
 
-            var cmpLbl = new Label { Text = metrics.ComparisonHeadline };
+            var cmpLbl = new Label { Text = metrics.ComparisonHeadline, AutowrapMode = TextServer.AutowrapMode.WordSmart };
             TrainModeStyle.ApplyLabelStyle(cmpLbl, TrainModeStyle.SizeCaption, TrainModeStyle.Gold);
             root.AddChild(cmpLbl);
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
@@ -26,7 +27,6 @@ internal sealed partial class NMapNodePredictorPanel : Panel
     private readonly VBoxContainer _sectionsBox;
     private readonly StyleBoxFlat _portraitStyle;
     private MapCoord? _activeCoord;
-    private string? _lastRenderKey;
 
     public NMapNodePredictorPanel()
     {
@@ -97,7 +97,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         _titleLabel = new Label
         {
             MouseFilter = MouseFilterEnum.Ignore,
-            Text = "Training Mode — Ex-Seed Odds",
+            Text = "Room odds",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(PanelWidth - 32f, 0f),
@@ -131,55 +131,60 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         vbox.AddChild(_sectionsBox);
     }
 
+    internal bool IsShowing(MapCoord coord) => Visible && _activeCoord == coord;
+
     internal void ShowPrediction(Control anchorControl, MapPredictionResult result)
     {
-        string renderKey = $"{result.Coord.col},{result.Coord.row}|{result.Headline}|{result.FormattedText}";
-        bool sameRender = Visible && string.Equals(_lastRenderKey, renderKey, StringComparison.Ordinal);
         _activeCoord = result.Coord;
-        _lastRenderKey = renderKey;
         _titleLabel.Text = result.Headline;
 
         bool hasSummary = !string.IsNullOrEmpty(result.SummaryText);
         _summaryLabel.Visible = hasSummary;
         _summaryLabel.Text = hasSummary ? result.SummaryText : string.Empty;
 
-        int totalRows = 0;
-        foreach (EncounterPreviewSection sec in result.EncounterSections)
-            totalRows += sec.Rows.Count;
-
-        bool compact = totalRows > 5 || (hasSummary && totalRows > 3);
-        float thumbW = compact ? 76f : 88f;
-        float thumbH = compact ? 42f : 50f;
-
-        if (!sameRender)
-            RebuildEncounterSections(result.EncounterSections, thumbW, thumbH);
-
         Visible = true;
         MoveToFront();
-
-        Vector2 vpSize = GetViewportRect().Size;
-        float maxHeight = vpSize.Y > 0f
-            ? Math.Min(MaxPanelHeight, Math.Max(MinPanelHeight, vpSize.Y - TopSafeMargin - BottomSafeMargin))
-            : MaxPanelHeight;
-
+        float maxHeight = Math.Clamp(GetViewportRect().Size.Y - TopSafeMargin - BottomSafeMargin, MinPanelHeight, MaxPanelHeight);
         float innerWidth = PanelWidth - 32f;
         float height = 38f + EstimateWrappedHeight(result.Headline, innerWidth, TrainModeStyle.SizeSectionHeader);
         if (hasSummary)
             height += 8f + EstimateWrappedHeight(result.SummaryText, innerWidth, TrainModeStyle.SizeCaption);
-        if (result.EncounterSections.Count > 0)
-        {
-            float rowStep = Math.Max(thumbH, 44f) + 6f;
-            foreach (EncounterPreviewSection sec in result.EncounterSections)
-            {
-                height += 28f; // section header + spacing
-                height += sec.Rows.Count * rowStep;
-                if (sec.OverflowCount > 0)
-                    height += 24f;
-            }
-            height += 8f;
-        }
-        height = Math.Clamp(height, MinPanelHeight, maxHeight);
 
+        var sections = result.EncounterSections;
+        int totalRows = sections.Sum(s => s.Rows.Count);
+        bool compact = totalRows > 5 || (hasSummary && totalRows > 3);
+        float thumbW = compact ? 76f : 88f;
+        float thumbH = compact ? 42f : 50f;
+        float rowStep = Math.Max(thumbH, 44f) + 6f;
+        // This hover cannot scroll. Preserve at least one example from each
+        // category and account for all other probability mass in an explicit row.
+        if (sections.Count > 0)
+        {
+            height += 8f + 28f * sections.Count;
+            int allowed = Math.Max(sections.Count,
+                (int)((maxHeight - height - 24f * sections.Count) / rowStep));
+            if (totalRows > allowed)
+            {
+                int remaining = allowed;
+                var visible = new List<EncounterPreviewSection>();
+                foreach (var section in sections)
+                {
+                    int take = Math.Min(section.Rows.Count, remaining - (sections.Count - visible.Count - 1));
+                    remaining -= take;
+                    var skipped = section.Rows.Skip(take).Where(r => r.Probability > 0).ToList();
+                    visible.Add(section with
+                    {
+                        Rows = section.Rows.Take(take).ToArray(),
+                        OverflowCount = section.OverflowCount + skipped.Count,
+                        OverflowMass = section.OverflowMass + skipped.Sum(r => r.Probability),
+                    });
+                }
+                sections = visible;
+            }
+            height += sections.Sum(s => s.Rows.Count * rowStep + (s.OverflowCount > 0 ? 24f : 0));
+        }
+        RebuildEncounterSections(sections, thumbW, thumbH);
+        height = Math.Clamp(height, MinPanelHeight, maxHeight);
         CustomMinimumSize = new Vector2(PanelWidth, height);
         Size = new Vector2(PanelWidth, height);
 
@@ -218,7 +223,7 @@ internal sealed partial class NMapNodePredictorPanel : Panel
                 var more = new Label
                 {
                     MouseFilter = MouseFilterEnum.Ignore,
-                    Text = $"  (+{section.OverflowCount} more in pool)",
+                    Text = section.MoreLabel,
                 };
                 TrainModeStyle.ApplyLabelStyle(more, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
                 _sectionsBox.AddChild(more);
@@ -331,7 +336,6 @@ internal sealed partial class NMapNodePredictorPanel : Panel
         if (_activeCoord.HasValue && _activeCoord.Value == coord)
         {
             _activeCoord = null;
-            _lastRenderKey = null;
             Visible = false;
             ClearEncounterSections();
         }
@@ -340,7 +344,6 @@ internal sealed partial class NMapNodePredictorPanel : Panel
     internal void HideAll()
     {
         _activeCoord = null;
-        _lastRenderKey = null;
         Visible = false;
         ClearEncounterSections();
     }

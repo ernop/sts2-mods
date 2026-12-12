@@ -53,6 +53,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private NMatchScopeBar _scopeBar = null!;
     private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
     private Label _emptyHintLabel = null!;
+    private Label _errorLabel = null!;
     private ScrollContainer _targetSectionsScroll = null!;
     private VBoxContainer _targetSectionsBox = null!;
     private NShopPackageBuilder? _shopBuilder;
@@ -94,7 +95,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             return;
 
         NOverlayStack? stack = NOverlayStack.Instance;
-        if (stack == null) return;
+        if (stack == null) throw new InvalidOperationException("The game is changing screens.");
 
         NWhatIfPanel? panel = null;
         panel = new NWhatIfPanel(session, runState, () =>
@@ -161,7 +162,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             }
         }
 
-        PublicElitePoolState elitePool = PublicPoolReader.GetCurrentElitePoolState(state);
+        var elitePool = PublicPoolReader.GetCurrentElitePoolState(state);
         if (elitePool.Distribution.Count > 0)
         {
             var activeElites = elitePool.Distribution.Where(x => x.Probability > 0.0).ToList();
@@ -183,7 +184,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             }
         }
 
-        PublicMonsterPoolState monsterPool = PublicPoolReader.GetCurrentMonsterPoolState(state);
+        var monsterPool = PublicPoolReader.GetCurrentMonsterPoolState(state);
         if (monsterPool.Distribution.Count > 0)
         {
             var activeMonsters = monsterPool.Distribution.Where(x => x.Probability > 0.0).ToList();
@@ -247,7 +248,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         var titleLbl = new Label
         {
-            Text = $"What-If Combat Simulator — {_session.ScreenTitle}",
+            Text = $"Compare choices · {_session.ScreenTitle}",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
             ClipText = true,
@@ -261,7 +262,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             Name = "TrainModeWhatIfClose",
             Text = "Close & Return",
             CustomMinimumSize = new Vector2(168f, 40f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 40f, radius: 6, padH: 14, padV: 4);
         _closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!_busy) _onClosed(); }));
@@ -305,7 +306,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     Icon = portrait,
                     ExpandIcon = portrait != null,
                     ToggleMode = true,
-                    FocusMode = FocusModeEnum.None,
+                    FocusMode = FocusModeEnum.All,
                     CustomMinimumSize = new Vector2(180f, 40f),
                 };
                 btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
@@ -353,7 +354,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             Name = "TrainModeWhatIfTargetSelect",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(280f, 46f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         for (int i = 0; i < _targets.Count; i++)
             _targetSelect.AddItem(_targets[i].Label, i);
@@ -374,9 +375,9 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         _hpOverrideCheck = new CheckBox
         {
-            Text = "HP",
+            Text = "HP before choice",
             ButtonPressed = _session.UseHpOverride,
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.ApplyButtonTextStyle(_hpOverrideCheck, TrainModeStyle.SizeCaption, TrainModeStyle.LightSlate, TrainModeStyle.Cream);
         _hpOverrideCheck.Connect(BaseButton.SignalName.Toggled, Callable.From<bool>(v =>
@@ -387,7 +388,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         }));
         hpBox.AddChild(_hpOverrideCheck);
 
-        _hpMinusBtn = new Button { Text = "-5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.None };
+        _hpMinusBtn = new Button { Text = "-5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.All };
         TrainModeStyle.StyleActionButton(_hpMinusBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 5, padH: 8, padV: 2);
         _hpMinusBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => AdjustHp(-5)));
         hpBox.AddChild(_hpMinusBtn);
@@ -402,16 +403,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(_hpLabel, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         hpBox.AddChild(_hpLabel);
 
-        _hpPlusBtn = new Button { Text = "+5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.None };
+        _hpPlusBtn = new Button { Text = "+5", CustomMinimumSize = new Vector2(44f, 38f), FocusMode = FocusModeEnum.All };
         TrainModeStyle.StyleActionButton(_hpPlusBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 5, padH: 8, padV: 2);
         _hpPlusBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => AdjustHp(5)));
         hpBox.AddChild(_hpPlusBtn);
 
         _simReplayBtn = new Button
         {
-            Text = "Replay Last",
+            Text = "Reuse last seed",
             CustomMinimumSize = new Vector2(126f, 46f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
             Visible = false,
         };
         TrainModeStyle.StyleActionButton(_simReplayBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 46f, radius: 6, padH: 12, padV: 4);
@@ -422,13 +423,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simFreshBtn = new Button
         {
             Name = "TrainModeWhatIfSimFresh",
-            Text = "Simulate (Alt Seed)",
+            Text = "Play fresh fight",
             CustomMinimumSize = new Vector2(226f, 46f),
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_simFreshBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 46f);
         _simFreshBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunSimulationAsync(replayLast: false)));
         actionBar.AddChild(_simFreshBtn);
+
+        _errorLabel = TrainModeStyle.CreateErrorNotice("TrainModeWhatIfError");
+        controlVbox.AddChild(_errorLabel);
 
         // 100% Full-Width Per-Target Results Area below
         var resultsPanel = new PanelContainer
@@ -470,7 +474,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         _emptyHintLabel = new Label
         {
-            Text = "No simulations run yet. Pick an option and target above, then click Simulate (Alt Seed). Each target renders in its own full-width table below.",
+            Text = "Choose a loadout and opponent, then play a fresh fight. Reusing the last seed tests the current selection and does not count as fresh practice.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -512,9 +516,10 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             return;
 
         WhatIfTarget tgt = _targets[_session.SelectedTargetIndex];
-        string? encId = !tgt.IsRandomWeighted
-            ? tgt.FixedEncounterId
-            : tgt.WeightedPool?.FirstOrDefault()?.Id;
+        _targetPortraitFrame.Visible = !tgt.IsRandomWeighted;
+        if (tgt.IsRandomWeighted)
+            return;
+        string? encId = tgt.FixedEncounterId;
         if (string.IsNullOrEmpty(encId))
             return;
 
@@ -580,7 +585,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         bool hasSeed = !string.IsNullOrEmpty(_session.AltSeeds.LastAltSeed);
         _simReplayBtn.Visible = hasSeed;
         if (hasSeed)
-            _simReplayBtn.TooltipText = $"Alt Seed: {_session.AltSeeds.LastAltSeed}";
+            _simReplayBtn.TooltipText = "Play the current choice and target using the previous practice seed. This replay does not count as a fresh attempt.";
 
         foreach (Node ch in _targetSectionsBox.GetChildren())
         {
@@ -588,57 +593,24 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             ch.QueueFree();
         }
 
-        IReadOnlyList<SandboxRunSummary> sessionHistory = _session.AltSeeds.History;
-        var candidateEncounterIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (SandboxRunSummary s in sessionHistory)
+        int beforeChoiceHp = _session.UseHpOverride ? _session.HpOverride : _originStateSnapshot.CurrentHp;
+        List<SandboxRunSummary> sessionHistory = TrialComparison.ForDecision(
+            _session.AltSeeds.History, _originStateSnapshot, beforeChoiceHp);
+        var matches = new List<SandboxRunSummary>();
+        // Query the states the engine actually produced for each choice. Guessing
+        // them from the original deck loses relic effects, healing and purchases.
+        foreach (ComparisonKey key in sessionHistory.Select(TrialComparison.Key).Distinct())
         {
-            if (!string.IsNullOrEmpty(s.EncounterId))
-                candidateEncounterIds.Add(s.EncounterId);
+            if (!RunStateRecorder.Store.TryGetState(key.StateId, out StateSnapshot? state) || state == null)
+                continue;
+            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(
+                         state with { Gold = key.Gold }, key.EncounterId, StateMatchScope.ExactState))
+                matches.Add(StateTrialStore.ToSandboxRunSummary(m));
         }
-
-        if (_session.SelectedTargetIndex >= 0 && _session.SelectedTargetIndex < _targets.Count)
-        {
-            WhatIfTarget selectedTarget = _targets[_session.SelectedTargetIndex];
-            if (!selectedTarget.IsRandomWeighted && !string.IsNullOrEmpty(selectedTarget.FixedEncounterId))
-            {
-                string encId = PublicPoolReader.FindEncounterById(_runState.Act, selectedTarget.FixedEncounterId)?.Id.Entry
-                    ?? selectedTarget.FixedEncounterId;
-                candidateEncounterIds.Add(encId);
-            }
-            else if (selectedTarget.WeightedPool != null)
-            {
-                foreach (EncounterProbability ep in selectedTarget.WeightedPool)
-                {
-                    if (!string.IsNullOrEmpty(ep.Id))
-                        candidateEncounterIds.Add(ep.Id);
-                }
-            }
-        }
-
-        StateSnapshot querySnapshot = _session.UseHpOverride
-            ? StateSnapshotHasher.PreviewMutatedState(_originStateSnapshot, overrideHp: _session.HpOverride)
-            : _originStateSnapshot;
-
-        var exactMatches = new List<SandboxRunSummary>();
-        var nearHpMatches = new List<SandboxRunSummary>();
-        foreach (string encId in candidateEncounterIds)
-        {
-            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(querySnapshot, encId, StateMatchScope.ExactState))
-                exactMatches.Add(StateTrialStore.ToSandboxRunSummary(m));
-            foreach (MatchedTrial m in RunStateRecorder.Store.QueryMatchingTrials(querySnapshot, encId, StateMatchScope.SameLoadoutWithinHp, maxHpDiff: 5))
-                nearHpMatches.Add(StateTrialStore.ToSandboxRunSummary(m));
-        }
-
-        List<SandboxRunSummary> exactMerged = TrialTableLogic.MergeWithMatches(sessionHistory, exactMatches);
-        List<SandboxRunSummary> nearMerged = TrialTableLogic.MergeWithMatches(sessionHistory, nearHpMatches);
-        _scopeBar.UpdateCounts(sessionHistory.Count, exactMerged.Count, nearMerged.Count);
-
-        IReadOnlyList<SandboxRunSummary> displayed = _activeScope switch
-        {
-            StateMatchScope.ExactState => exactMerged,
-            StateMatchScope.SameLoadoutWithinHp => nearMerged,
-            _ => sessionHistory,
-        };
+        List<SandboxRunSummary> merged = TrialTableLogic.MergeWithMatches(sessionHistory, matches);
+        _scopeBar.UpdateCounts(sessionHistory.Count, merged.Count);
+        IReadOnlyList<SandboxRunSummary> displayed =
+            _activeScope == StateMatchScope.ExactState ? merged : sessionHistory;
 
         bool hasDisplayed = displayed.Count > 0;
         _emptyHintLabel.Visible = !hasDisplayed;
@@ -646,7 +618,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         if (!hasDisplayed)
             return;
 
-        bool showSourceCol = _activeScope != StateMatchScope.CurrentSession;
+        bool showSourceCol = _activeScope != StateMatchScope.CurrentSession || displayed.Any(s => s.IsReplay);
         SandboxRunSummary? latestTrial = _session.AltSeeds.LastSummary;
         List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> groups =
             TrialTableLogic.GroupByTarget(displayed);
@@ -679,7 +651,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             {
                 Name = $"TrainModeTargetToggle_{idx}",
                 Text = isCollapsed ? "▸" : "▾",
-                FocusMode = FocusModeEnum.None,
+                FocusMode = FocusModeEnum.All,
                 CustomMinimumSize = new Vector2(32f, 32f),
                 SizeFlagsVertical = SizeFlags.ShrinkCenter,
                 TooltipText = isCollapsed ? $"Expand {targetName} results" : $"Collapse {targetName} results",
@@ -725,9 +697,9 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
             headerRow.AddChild(titleLbl);
 
-            string collapsedBriefText = groupStats.Trials > 0
-                ? $"{groupStats.Wins}W/{groupStats.Defeats}L · med -{TrainModeStyle.FormatCompactNumber(groupStats.MedianHpLost)} HP"
-                : "all cancelled";
+            int choices = groupTrials.Select(TrialComparison.Key).Distinct().Count();
+            string collapsedBriefText = choices > 1 ? $"{choices} groups · expand to compare" :
+                groupStats.Trials > 0 ? $"{groupStats.Wins}/{groupStats.Trials} wins" : "No fresh results";
             var collapsedBriefLbl = new Label
             {
                 Name = $"TrainModeTargetCollapsedSummary_{idx}",
@@ -742,7 +714,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             var countLbl = new Label
             {
                 Name = "TrainModeTargetSectionCount",
-                Text = $"{groupTrials.Count}x",
+                Text = $"{groupTrials.Count} logged",
                 VerticalAlignment = VerticalAlignment.Center,
             };
             TrainModeStyle.ApplyLabelStyle(countLbl, TrainModeStyle.SizeTableCell, TrainModeStyle.LightSlate, bold: true);
@@ -800,27 +772,28 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
     private async void RunSimulationAsync(bool replayLast)
     {
-        if (_busy || (_shopBuilder == null && _session.Candidates.Count == 0) || _targets.Count == 0)
-            return;
+        if (_busy) return;
 
         _busy = true;
         SetControlsDisabled(true);
         try
         {
+            _errorLabel.Visible = false;
+            if ((_shopBuilder == null && _session.Candidates.Count == 0) || _targets.Count == 0)
+                throw new InvalidOperationException("No eligible choice or opponent. Close this panel and reopen it.");
             WhatIfCandidate cand = _shopBuilder != null
                 ? _shopBuilder.BuildActiveCandidate()
                 : _session.Candidates[_session.SelectedCandidateIndex];
             WhatIfTarget target = _targets[_session.SelectedTargetIndex];
-            string seed = replayLast && !string.IsNullOrEmpty(_session.AltSeeds.LastAltSeed)
-                ? _session.AltSeeds.LastAltSeed!
+            string seed = replayLast
+                ? _session.AltSeeds.LastAltSeed ?? throw new InvalidOperationException("Play a fresh fight first.")
                 : _session.AltSeeds.NextFreshSeed();
 
             EncounterModel? encounter = ResolveTargetEncounter(target, seed);
             if (encounter == null)
-                return;
+                throw new InvalidOperationException("That opponent is unavailable. Select another target.");
 
-            string? contextTag = (target.Label.StartsWith("Act Boss", StringComparison.Ordinal)
-                               || target.Label.StartsWith("2nd Boss", StringComparison.Ordinal))
+            string? contextTag = encounter.RoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Boss
                 ? "Boss"
                 : null;
 
@@ -829,6 +802,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 RoomKind = SandboxRoomKind.Combat,
                 CanonicalEncounter = encounter,
                 AltSeed = seed,
+                ReusePracticeSeed = replayLast,
+                ParentTrialId = replayLast ? _session.AltSeeds.History.Last(s => s.AltSeed == seed).TrialId : null,
                 CandidateLabel = cand.Label,
                 TargetName = GuideResolver.SafeLocText(encounter.Title, encounter.Id.Entry),
                 IsWhatIf = true,
@@ -848,6 +823,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         catch (Exception ex)
         {
             Log.Error($"[TrainingMode] What-If simulation failed: {ex}");
+            TrainModeStyle.ShowFailure(_errorLabel, replayLast ? "Replay failed" : "Choice test failed", ex);
         }
         finally
         {
@@ -856,6 +832,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             {
                 SetControlsDisabled(false);
                 SyncSelections();
+                if (IsVisibleInTree()) _simFreshBtn.GrabFocus();
             }
         }
     }
@@ -868,8 +845,9 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         if (target.WeightedPool == null || target.WeightedPool.Count == 0)
             return null;
 
-        // Deterministic per (altSeed, targetLabel) weighted sample from public distribution.
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed + "|" + target.Label));
+        // Stable across localization and other display-label changes.
+        string poolId = string.Join("|", target.WeightedPool.Select(ep => ep.Id));
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed + "|" + poolId));
         ulong u64 = BitConverter.ToUInt64(hash, 0);
         double u = (u64 >> 11) * (1.0 / (1UL << 53));
         double total = target.WeightedPool.Sum(x => x.Probability);
@@ -894,6 +872,9 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simReplayBtn.Disabled = disabled;
         _closeBtn.Disabled = disabled;
         _targetSelect.Disabled = disabled;
+        _hpOverrideCheck.Disabled = disabled;
+        _hpMinusBtn.Disabled = disabled;
+        _hpPlusBtn.Disabled = disabled;
         _shopBuilder?.SetControlsDisabled(disabled);
         foreach (Button b in _candidateButtons) b.Disabled = disabled;
     }

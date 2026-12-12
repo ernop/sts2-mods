@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 
 namespace TrainMode.Core;
 
@@ -17,6 +18,69 @@ internal sealed record EncounterProbability(
     double Probability,
     bool ExcludedByLastTag,
     bool IsWeak);
+
+// A pool lives for one prediction. The next draw depends on the current bag
+// and last encounter, not the order of every earlier draw in each trajectory.
+internal sealed class PublicEncounterPool
+{
+    private readonly IReadOnlyList<EncounterSpec> _weak;
+    private readonly IReadOnlyList<EncounterSpec> _regular;
+    private readonly IReadOnlyList<string> _scriptedOrder;
+    private readonly Dictionary<string, BigInteger> _bits;
+    private readonly Dictionary<(int Count, BigInteger Seen, string? Last), IReadOnlyList<EncounterProbability>> _cache = new();
+    public IReadOnlyDictionary<string, EncounterSpec> ById { get; }
+    public IReadOnlyList<string> History { get; }
+    public int WeakPoolTotal { get; }
+    public int PoolIndex => History.Count;
+    public bool IsWeakPool => PoolIndex < WeakPoolTotal;
+    public IReadOnlyList<EncounterProbability> Distribution => Next(History);
+
+    public PublicEncounterPool(IReadOnlyList<EncounterSpec> regular, IReadOnlyList<string> history,
+        IReadOnlyList<string> scriptedOrder, IReadOnlyList<EncounterSpec>? weak = null, int weakPoolTotal = 0)
+    {
+        _regular = regular;
+        _weak = weak ?? Array.Empty<EncounterSpec>();
+        WeakPoolTotal = weakPoolTotal;
+        _scriptedOrder = scriptedOrder;
+        History = history;
+        ById = _weak.Concat(_regular).ToDictionary(e => e.Id, StringComparer.Ordinal);
+        _bits = ById.Keys.Select((id, index) => (id, bit: BigInteger.One << index))
+            .ToDictionary(x => x.id, x => x.bit, StringComparer.Ordinal);
+    }
+
+    public IReadOnlyList<EncounterProbability> Next(IReadOnlyList<string> history)
+    {
+        bool weak = history.Count < WeakPoolTotal;
+        var pool = weak ? _weak : _regular;
+        if (pool.Count == 0) return Array.Empty<EncounterProbability>();
+        int drawn = (history.Count - (weak ? 0 : WeakPoolTotal)) % pool.Count;
+        string? last = history.Count > 0 ? history[^1] : null;
+        BigInteger seen = 0;
+        for (int i = history.Count - drawn; i < history.Count; i++)
+            seen |= _bits.GetValueOrDefault(history[i]);
+        var key = (history.Count, seen, last);
+        if (_cache.TryGetValue(key, out var known)) return known;
+
+        IReadOnlyList<EncounterProbability> result;
+        if (history.Count < _scriptedOrder.Count)
+        {
+            var forced = ById[_scriptedOrder[history.Count]];
+            result = new[] { new EncounterProbability(forced.Id, forced.DisplayName, 1, false, forced.IsWeak) };
+        }
+        else
+        {
+            var lastTags = last == null ? null : ById.GetValueOrDefault(last)?.Tags;
+            var inBag = history.Skip(history.Count - drawn).ToArray();
+            result = PublicDistributionMath.ComputeGrabBagNextDistribution(pool, inBag, last, lastTags);
+        }
+        _cache.Add(key, result);
+        return result;
+    }
+}
+
+internal readonly record struct PublicRoomState(
+    float Monster, float Elite, float Treasure, float Shop,
+    bool IsFirstRun, int PriorUnknownCount, bool AfterShop);
 
 internal sealed record RoomTypeOdds(
     double Event,
@@ -40,9 +104,22 @@ internal sealed record MultiHopEstimate(
 
 internal sealed class MapPathStep
 {
+    public bool AllChildrenAreShop { get; init; }
     public string NodeKey { get; init; } = "";
     public string MapPointType { get; init; } = ""; // Monster, Elite, Unknown, Shop, Treasure, RestSite, Boss, Ancient
 }
+
+internal sealed record UnknownRollRules(
+    float BaseElite,
+    float MonsterIncrease,
+    float EliteIncrease,
+    float TreasureIncrease,
+    float ShopIncrease,
+    Func<int, bool, IReadOnlySet<string>> AllowedAt);
+
+internal sealed record MapRouteSample(
+    long TotalRoutes,
+    IReadOnlyList<IReadOnlyList<MapPathStep>> Paths);
 
 /// <summary>
 /// Pure ex-seed probability & grab-bag math matching STS2 ActModel.GenerateRooms,
@@ -67,6 +144,67 @@ internal static class PublicDistributionMath
         if (Math.Abs(rounded1 - Math.Round(rounded1)) < 0.05)
             return Math.Round(rounded1).ToString("0", CultureInfo.InvariantCulture) + "%";
         return rounded1.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+    }
+
+    // The game adds the offset to both thresholds before clipping either one.
+    public static (double Rare, double Uncommon, double Common) CardRollOdds(
+        float baseRare, float baseUncommon, float offset)
+    {
+        float threshold = baseRare + offset;
+        double rare = Math.Clamp(threshold, 0f, 1f);
+        double upToUncommon = Math.Clamp(threshold + baseUncommon, 0f, 1f);
+        return (rare, upToUncommon - rare, 1.0 - upToUncommon);
+    }
+
+    // Count paths before sampling. A fixed stride can repeatedly choose the
+    // same side of a fork, so use Floyd's uniform sample without replacement.
+    public static MapRouteSample SampleRoutes<T>(
+        IEnumerable<T> roots, Func<T, bool> isTarget, Func<T, IEnumerable<T>> children,
+        Func<T, MapPathStep> describe, int budget) where T : notnull
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
+        var nodes = new Dictionary<T, (long Count, T[] Next, MapPathStep Step)>();
+        long Count(T node)
+        {
+            if (nodes.TryGetValue(node, out var known)) return known.Count;
+            bool reached = isTarget(node);
+            T[] next = reached ? Array.Empty<T>() : children(node).Where(n => Count(n) > 0).ToArray();
+            long count = reached ? 1 : next.Sum(n => nodes[n].Count);
+            nodes.Add(node, (count, next, describe(node)));
+            return count;
+        }
+
+        T[] starts = roots.Where(n => Count(n) > 0).ToArray();
+        long total = starts.Sum(n => nodes[n].Count);
+        int samples = (int)Math.Min(total, budget);
+        var paths = new List<IReadOnlyList<MapPathStep>>(samples);
+        var selected = new HashSet<long>();
+        var localRandom = new Random(0x53545332);
+        for (long i = total - samples; i < total; i++)
+        {
+            long rank = samples == total ? i : localRandom.NextInt64(i + 1);
+            if (!selected.Add(rank))
+            {
+                rank = i;
+                selected.Add(i);
+            }
+            T[] choices = starts;
+            var path = new List<MapPathStep>();
+            while (choices.Length > 0)
+            {
+                int idx = 0;
+                while (rank >= nodes[choices[idx]].Count)
+                {
+                    rank -= nodes[choices[idx]].Count;
+                    idx++;
+                }
+                var chosen = nodes[choices[idx]];
+                choices = chosen.Next;
+                if (choices.Length != 0) path.Add(chosen.Step);
+            }
+            paths.Add(path);
+        }
+        return new MapRouteSample(total, paths);
     }
 
     public static IReadOnlyList<EncounterProbability> ComputeGrabBagNextDistribution(
@@ -177,8 +315,8 @@ internal static class PublicDistributionMath
             }
             else
             {
-                // Matches roomTypes.Order().First() fallback (RoomType enum order: Monster, Elite, Event, Shop, Treasure)
-                string[] fallbackOrder = { "Monster", "Elite", "Event", "Shop", "Treasure" };
+                // When Event is unavailable, the game assigns the remainder in RoomType enum order.
+                string[] fallbackOrder = { "Monster", "Elite", "Treasure", "Shop" };
                 foreach (string fb in fallbackOrder)
                 {
                     if (!IsAllowed(fb)) continue;
@@ -200,37 +338,18 @@ internal static class PublicDistributionMath
     public static MultiHopEstimate SimulateMultiHopDistribution(
         IReadOnlyList<IReadOnlyList<MapPathStep>> pathsToTargetExcludingTarget,
         MapPathStep targetNode,
-        bool allTargetChildrenAreShop,
-        IReadOnlyList<EncounterSpec> weakPool,
-        IReadOnlyList<EncounterSpec> regularPool,
-        int weakCountTarget,
-        IReadOnlyList<EncounterSpec> elitePool,
-        IReadOnlyList<string> priorMonsterHistoryIds,
-        IReadOnlyList<string> priorEliteHistoryIds,
-        string? initialLastMonsterId,
-        IReadOnlySet<string>? initialLastMonsterTags,
-        string? initialLastEliteId,
-        IReadOnlySet<string>? initialLastEliteTags,
-        string? previousVisitedRoomType,
-        float startMonsterOdds,
-        float startEliteOdds,
-        float startTreasureOdds,
-        float startShopOdds,
-        bool isFirstRunEver,
-        int priorUnknownCountInRun,
-        IReadOnlySet<string>? allowedHookRoomTypes = null,
-        int trials = 1200,
-        ulong seed = 0x9E3779B97F4A7C15UL)
+        PublicEncounterPool monsters,
+        PublicEncounterPool elites,
+        PublicRoomState start,
+        UnknownRollRules rules,
+        int trials,
+        ulong seed)
     {
-        if (pathsToTargetExcludingTarget.Count == 0)
-            pathsToTargetExcludingTarget = new[] { Array.Empty<MapPathStep>() };
-
-        var monsterById = weakPool.Concat(regularPool)
-            .GroupBy(e => e.Id, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var eliteById = elitePool
-            .GroupBy(e => e.Id, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        int routeCount = pathsToTargetExcludingTarget.Count;
+        if (routeCount == 0)
+            throw new ArgumentException("No reachable route to the target.", nameof(pathsToTargetExcludingTarget));
+        if (trials < routeCount)
+            throw new ArgumentOutOfRangeException(nameof(trials), "Each sampled route needs at least one trial.");
 
         double sumEvent = 0, sumMonster = 0, sumShop = 0, sumTreasure = 0, sumElite = 0;
         var monsterAccum = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -239,7 +358,11 @@ internal static class PublicDistributionMath
         int minHallwaysBefore = int.MaxValue, maxHallwaysBefore = 0;
         int minElitesBefore = int.MaxValue, maxElitesBefore = 0;
 
-        ulong rng = seed == 0 ? 1UL : seed;
+        var noBlacklist = new HashSet<string>(StringComparer.Ordinal);
+        var noShop = new HashSet<string>(StringComparer.Ordinal) { "Shop" };
+        var monsterHist = new List<string>();
+        var eliteHist = new List<string>();
+        ulong rng = seed;
         double NextUnit()
         {
             // SplitMix64
@@ -253,24 +376,26 @@ internal static class PublicDistributionMath
 
         for (int t = 0; t < trials; t++)
         {
-            IReadOnlyList<MapPathStep> path = pathsToTargetExcludingTarget[t % pathsToTargetExcludingTarget.Count];
+            int route = t % routeCount;
+            IReadOnlyList<MapPathStep> path = pathsToTargetExcludingTarget[route];
+            // Equal weight per route even when the trial count is not divisible by the route count.
+            int routeTrials = trials / routeCount + (route < trials % routeCount ? 1 : 0);
+            double weight = 1.0 / routeCount / routeTrials;
             int hops = path.Count + 1;
-            if (hops < minHops) minHops = hops;
-            if (hops > maxHops) maxHops = hops;
+            minHops = Math.Min(minHops, hops);
+            maxHops = Math.Max(maxHops, hops);
 
-            var monsterHist = new List<string>(priorMonsterHistoryIds);
-            var eliteHist = new List<string>(priorEliteHistoryIds);
-            string? lastMonsterId = initialLastMonsterId;
-            IReadOnlySet<string>? lastMonsterTags = initialLastMonsterTags;
-            string? lastEliteId = initialLastEliteId;
-            IReadOnlySet<string>? lastEliteTags = initialLastEliteTags;
-            string? prevRoomType = previousVisitedRoomType;
+            monsterHist.Clear();
+            monsterHist.AddRange(monsters.History);
+            eliteHist.Clear();
+            eliteHist.AddRange(elites.History);
+            bool afterShop = start.AfterShop;
 
-            float mOdds = startMonsterOdds;
-            float eOdds = startEliteOdds;
-            float tOdds = startTreasureOdds;
-            float sOdds = startShopOdds;
-            int unknownCount = priorUnknownCountInRun;
+            float mOdds = start.Monster;
+            float eOdds = start.Elite;
+            float tOdds = start.Treasure;
+            float sOdds = start.Shop;
+            int priorUnknownsOnPath = 0;
 
             for (int stepIdx = 0; stepIdx < path.Count; stepIdx++)
             {
@@ -279,13 +404,11 @@ internal static class PublicDistributionMath
 
                 if (step.MapPointType == "Unknown")
                 {
-                    bool nextAllShop = stepIdx + 1 < path.Count && path[stepIdx + 1].MapPointType == "Shop";
-                    var bl = new HashSet<string>(StringComparer.Ordinal);
-                    if (prevRoomType == "Shop" || nextAllShop)
-                        bl.Add("Shop");
-
+                    bool blockShop = afterShop || step.AllChildrenAreShop;
+                    var bl = blockShop ? noShop : noBlacklist;
+                    var allowed = rules.AllowedAt(priorUnknownsOnPath, blockShop);
                     RoomTypeOdds rto = ComputeUnknownRoomTypeOdds(
-                        mOdds, eOdds, tOdds, sOdds, bl, isFirstRunEver, unknownCount, allowedHookRoomTypes);
+                        mOdds, eOdds, tOdds, sOdds, bl, start.IsFirstRun, start.PriorUnknownCount + priorUnknownsOnPath, allowed);
 
                     double u = NextUnit();
                     if (u < rto.Monster) resolvedRoom = "Monster";
@@ -294,51 +417,31 @@ internal static class PublicDistributionMath
                     else if ((u -= rto.Treasure) < rto.Shop) resolvedRoom = "Shop";
                     else resolvedRoom = "Event";
 
-                    unknownCount++;
-
-                    if (resolvedRoom == "Monster") mOdds = BaseMonsterOdds;
-                    else if (!bl.Contains("Monster") && (allowedHookRoomTypes == null || allowedHookRoomTypes.Contains("Monster")))
-                        mOdds += BaseMonsterOdds;
-
-                    if (resolvedRoom == "Treasure") tOdds = BaseTreasureOdds;
-                    else if (!bl.Contains("Treasure") && (allowedHookRoomTypes == null || allowedHookRoomTypes.Contains("Treasure")))
-                        tOdds += BaseTreasureOdds;
-
-                    if (resolvedRoom == "Shop") sOdds = BaseShopOdds;
-                    else if (!bl.Contains("Shop") && (allowedHookRoomTypes == null || allowedHookRoomTypes.Contains("Shop")))
-                        sOdds += BaseShopOdds;
-                }
-
-                if (resolvedRoom == "Monster")
-                {
-                    int priorWeak = Math.Min(monsterHist.Count, weakCountTarget);
-                    bool inWeak = monsterHist.Count < weakCountTarget;
-                    IReadOnlyList<EncounterSpec> activePool = inWeak ? weakPool : regularPool;
-                    List<string> poolHist = inWeak
-                        ? monsterHist
-                        : monsterHist.Skip(weakCountTarget).ToList();
-                    var dist = ComputeGrabBagNextDistribution(activePool, poolHist, lastMonsterId, lastMonsterTags);
-                    EncounterSpec? picked = SampleFromDistribution(dist, monsterById, NextUnit());
-                    if (picked != null)
+                    // UnknownMapPointOdds.Roll returns before updating pity for scripted rolls.
+                    if (!start.IsFirstRun || start.PriorUnknownCount + priorUnknownsOnPath >= 3)
                     {
-                        monsterHist.Add(picked.Id);
-                        lastMonsterId = picked.Id;
-                        lastMonsterTags = picked.Tags;
+                        AdvanceOdds(ref mOdds, "Monster", resolvedRoom, BaseMonsterOdds,
+                            rules.MonsterIncrease, allowed);
+                        AdvanceOdds(ref eOdds, "Elite", resolvedRoom, rules.BaseElite,
+                            rules.EliteIncrease, allowed);
+                        AdvanceOdds(ref tOdds, "Treasure", resolvedRoom, BaseTreasureOdds,
+                            rules.TreasureIncrease, allowed);
+                        if (!blockShop)
+                            AdvanceOdds(ref sOdds, "Shop", resolvedRoom, BaseShopOdds,
+                                rules.ShopIncrease, allowed);
                     }
-                }
-                else if (resolvedRoom == "Elite")
-                {
-                    var dist = ComputeGrabBagNextDistribution(elitePool, eliteHist, lastEliteId, lastEliteTags);
-                    EncounterSpec? picked = SampleFromDistribution(dist, eliteById, NextUnit());
-                    if (picked != null)
-                    {
-                        eliteHist.Add(picked.Id);
-                        lastEliteId = picked.Id;
-                        lastEliteTags = picked.Tags;
-                    }
+                    priorUnknownsOnPath++;
                 }
 
-                prevRoomType = resolvedRoom;
+                if (resolvedRoom is "Monster" or "Elite")
+                {
+                    bool elite = resolvedRoom == "Elite";
+                    var history = elite ? eliteHist : monsterHist;
+                    var dist = (elite ? elites : monsters).Next(history);
+                    history.Add(SampleEncounterId(dist, NextUnit()));
+                }
+
+                afterShop = resolvedRoom == "Shop";
             }
 
             if (monsterHist.Count < minHallwaysBefore) minHallwaysBefore = monsterHist.Count;
@@ -346,80 +449,43 @@ internal static class PublicDistributionMath
             if (eliteHist.Count < minElitesBefore) minElitesBefore = eliteHist.Count;
             if (eliteHist.Count > maxElitesBefore) maxElitesBefore = eliteHist.Count;
 
-            // Evaluate target node distribution under this simulated arrival state
+            double pMonster = targetNode.MapPointType == "Monster" ? 1 : 0;
+            double pElite = targetNode.MapPointType == "Elite" ? 1 : 0;
             if (targetNode.MapPointType == "Unknown")
             {
-                var bl = new HashSet<string>(StringComparer.Ordinal);
-                if (prevRoomType == "Shop" || allTargetChildrenAreShop)
-                    bl.Add("Shop");
+                bool blockShop = afterShop || targetNode.AllChildrenAreShop;
+                var allowed = rules.AllowedAt(priorUnknownsOnPath, blockShop);
                 RoomTypeOdds rto = ComputeUnknownRoomTypeOdds(
-                    mOdds, eOdds, tOdds, sOdds, bl, isFirstRunEver, unknownCount, allowedHookRoomTypes);
+                    mOdds, eOdds, tOdds, sOdds, blockShop ? noShop : noBlacklist,
+                    start.IsFirstRun, start.PriorUnknownCount + priorUnknownsOnPath, allowed);
+                sumEvent += weight * rto.Event;
+                sumShop += weight * rto.Shop;
+                sumTreasure += weight * rto.Treasure;
+                pMonster = rto.Monster;
+                pElite = rto.Elite;
+            }
 
-                sumEvent += rto.Event;
-                sumMonster += rto.Monster;
-                sumShop += rto.Shop;
-                sumTreasure += rto.Treasure;
-                sumElite += rto.Elite;
-
-                if (rto.Monster > 0.0)
-                {
-                    bool inWeak = monsterHist.Count < weakCountTarget;
-                    IReadOnlyList<EncounterSpec> activePool = inWeak ? weakPool : regularPool;
-                    List<string> poolHist = inWeak ? monsterHist : monsterHist.Skip(weakCountTarget).ToList();
-                    var mDist = ComputeGrabBagNextDistribution(activePool, poolHist, lastMonsterId, lastMonsterTags);
-                    foreach (EncounterProbability ep in mDist)
-                        monsterAccum[ep.Id] = monsterAccum.GetValueOrDefault(ep.Id) + rto.Monster * ep.Probability;
-                }
-                if (rto.Elite > 0.0)
-                {
-                    var eDist = ComputeGrabBagNextDistribution(elitePool, eliteHist, lastEliteId, lastEliteTags);
-                    foreach (EncounterProbability ep in eDist)
-                        eliteAccum[ep.Id] = eliteAccum.GetValueOrDefault(ep.Id) + rto.Elite * ep.Probability;
-                }
-            }
-            else if (targetNode.MapPointType == "Monster")
-            {
-                sumMonster += 1.0;
-                bool inWeak = monsterHist.Count < weakCountTarget;
-                IReadOnlyList<EncounterSpec> activePool = inWeak ? weakPool : regularPool;
-                List<string> poolHist = inWeak ? monsterHist : monsterHist.Skip(weakCountTarget).ToList();
-                var mDist = ComputeGrabBagNextDistribution(activePool, poolHist, lastMonsterId, lastMonsterTags);
-                foreach (EncounterProbability ep in mDist)
-                    monsterAccum[ep.Id] = monsterAccum.GetValueOrDefault(ep.Id) + ep.Probability;
-            }
-            else if (targetNode.MapPointType == "Elite")
-            {
-                sumElite += 1.0;
-                var eDist = ComputeGrabBagNextDistribution(elitePool, eliteHist, lastEliteId, lastEliteTags);
-                foreach (EncounterProbability ep in eDist)
-                    eliteAccum[ep.Id] = eliteAccum.GetValueOrDefault(ep.Id) + ep.Probability;
-            }
-            else if (targetNode.MapPointType == "Shop")
-            {
-                sumShop += 1.0;
-            }
-            else if (targetNode.MapPointType == "Treasure")
-            {
-                sumTreasure += 1.0;
-            }
-            else if (targetNode.MapPointType == "Ancient")
-            {
-                sumEvent += 1.0;
-            }
+            // Weight encounters by the chance of entering that kind of room on
+            // this route, then condition on the room type across all routes.
+            sumMonster += weight * pMonster;
+            sumElite += weight * pElite;
+            if (pMonster > 0)
+                foreach (var ep in monsters.Next(monsterHist))
+                    monsterAccum[ep.Id] = monsterAccum.GetValueOrDefault(ep.Id) + weight * pMonster * ep.Probability;
+            if (pElite > 0)
+                foreach (var ep in elites.Next(eliteHist))
+                    eliteAccum[ep.Id] = eliteAccum.GetValueOrDefault(ep.Id) + weight * pElite * ep.Probability;
         }
 
-        double inv = 1.0 / trials;
-        var emptyBlacklist = new HashSet<string>(StringComparer.Ordinal);
-        var expectedRoomType = new RoomTypeOdds(
-            sumEvent * inv, sumMonster * inv, sumShop * inv, sumTreasure * inv, sumElite * inv, emptyBlacklist);
+        var expectedRoomType = new RoomTypeOdds(sumEvent, sumMonster, sumShop, sumTreasure, sumElite, noBlacklist);
 
-        List<EncounterProbability> ToProbList(Dictionary<string, double> accum, Dictionary<string, EncounterSpec> lookup)
+        List<EncounterProbability> ToProbList(Dictionary<string, double> accum, IReadOnlyDictionary<string, EncounterSpec> lookup, double roomMass)
         {
             var list = new List<EncounterProbability>(accum.Count);
             foreach (var (id, total) in accum)
             {
-                double p = total * inv;
-                if (p <= 1e-6) continue;
+                if (total <= 0) continue;
+                double p = total / roomMass;
                 EncounterSpec spec = lookup[id];
                 list.Add(new EncounterProbability(id, spec.DisplayName, p, ExcludedByLastTag: false, spec.IsWeak));
             }
@@ -433,32 +499,32 @@ internal static class PublicDistributionMath
 
         return new MultiHopEstimate(
             trials,
-            minHops == int.MaxValue ? 1 : minHops,
+            minHops,
             maxHops,
             expectedRoomType,
-            ToProbList(monsterAccum, monsterById),
-            ToProbList(eliteAccum, eliteById),
-            minHallwaysBefore == int.MaxValue ? 0 : minHallwaysBefore,
+            ToProbList(monsterAccum, monsters.ById, sumMonster),
+            ToProbList(eliteAccum, elites.ById, sumElite),
+            minHallwaysBefore,
             maxHallwaysBefore,
-            minElitesBefore == int.MaxValue ? 0 : minElitesBefore,
+            minElitesBefore,
             maxElitesBefore);
     }
 
-    private static EncounterSpec? SampleFromDistribution(
-        IReadOnlyList<EncounterProbability> dist,
-        Dictionary<string, EncounterSpec> byId,
-        double u)
+    private static void AdvanceOdds(ref float odds, string type, string rolled, float reset,
+        float increment, IReadOnlySet<string> allowed)
     {
-        if (dist.Count == 0) return null;
-        double cum = 0.0;
-        foreach (EncounterProbability ep in dist)
+        if (rolled == type) odds = reset;
+        else if (allowed.Contains(type)) odds += increment;
+    }
+
+    private static string SampleEncounterId(IReadOnlyList<EncounterProbability> dist, double u)
+    {
+        double cumulative = 0;
+        foreach (var ep in dist)
         {
-            if (ep.Probability <= 0.0) continue;
-            cum += ep.Probability;
-            if (u <= cum)
-                return byId.GetValueOrDefault(ep.Id);
+            cumulative += ep.Probability;
+            if (u < cumulative) return ep.Id;
         }
-        EncounterProbability? last = dist.LastOrDefault(e => e.Probability > 0.0);
-        return last != null ? byId.GetValueOrDefault(last.Id) : null;
+        throw new InvalidOperationException($"Encounter probability mass exhausted at {cumulative}.");
     }
 }

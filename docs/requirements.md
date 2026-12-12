@@ -205,48 +205,35 @@ canvas:
 
 ---
 
-## 5. Training Mode (`trainmode/`) — non-game-impacting zero-leak trainer
+## 5. Training Mode (`trainmode/`)
 
-- **[done]** **Combat & Event pre-RNG staging (`Staging/`):** Hooks `RunManager.EnterRoomInternal` on
-  singleplayer `CombatRoom` and regular `?` `EventRoom` commits before enemy/composition/event
-  RNG executes (Shops, Rest Sites, Treasure rooms, Act-start Ancients, and the post-Act-3
-  Architect enter directly without intermediate staging), renders
-  `NStagingScreen` with DLL-extracted monster/event guides (`scripts/generate-guides.ps1` ->
-  `GeneratedGuideData.cs` + runtime `GuideResolver`) and public odds, offers `"What If Last Card
-  Choice?"` (`WhatIf/LastCardChoiceResolver.cs`), displays `Session` / `Exact` / `±5 HP` scoped
-  outcomes (`NOutcomeRangeStrip` dot plot + `NTrialHistoryTable`), runs repeatable detached alt-seed
-  fights via `DetachedSandboxRunner`, and releases to the real room once on confirmation.
-- **[done]** **Post-Combat Debrief (`Staging/PostCombatDebriefHost.cs`):** Records real combat
-  outcomes alongside staged/what-if baseline sims and renders a non-blocking left-docked
-  `TrainModePostCombatDebriefCard` on `NRewardsScreen` / `NGameOverScreen` with a dedicated top-row
-  cyan `REAL` diamond on `OutcomeDotPlot`, `REAL (Actual)` comparison row, and expandable
-  `TrainModePostCombatDebriefOverlay`.
-- **[done]** **Detached Sandbox Isolation (`Sandbox/`):** `SandboxSanitizer` serializes/restores a
-  clean `RunState` clone (preserving multi-upgrades & enchantments) and re-seeds all 12 `RunRngType`
-  streams, all 4 `PlayerRngType` streams, `RelicGrabBag`, and `ActModel._rooms` with fresh
-  non-repeating alternative seeds; `RunContextSwapper` swaps `RunManager`, `CombatManager`,
-  `ActiveScreenContext`, and `RootSceneContainer._currentScene` without destroying the real `NRun`;
-  `SandboxGuards` blocks all `SaveManager`, achievements, replay, and game-over mutations while
-  mounting a compact upper-right `Training: alt seed | End Test` pill aligned via
-  `TrainModeStyle.ComputeUpperRightDockBounds`.
-- **[done]** **Decision-Point What-If Simulator & Visual Shop Packages (`WhatIf/`):** Attaches a
-  styled upper-right **Simulate Fight...** / **Sim Shop Package...** button (using
-  `TrainModeStyle.ComputeUpperRightDockBounds` to sit cleanly below `TopBar` and left of
-  `DebugInfo`) to Card Rewards, Rewards Screen, Shops (`NMerchantRoom` / `NMerchantInventory` with
-  multi-item visual `NShopPackageBuilder`), Rest Sites, Events, and Combat Staging, supporting
-  hypothetical mutations (`AddCard`, `UpgradeDeckCard`, `RemoveDeckCard`, `ObtainRelic`,
-  `ProcurePotion`, `SpendGold`, `HealHp`, `SetHp`), custom starting HP, and independent per-target
-  comparison tables across Act Boss and public-legal Elite/Hallway pools.
-- **[done]** **Cross-Run State & Trial Store (`Core/RunStateRecorder.cs`):** Records immutable
-  state snapshots (`states.jsonl`) and real/sim/what-if trials (`trials.jsonl`) under
-  `user://trainmode_store/` (strictly disabled on non-saving/ephemeral test runs) to power `Exact`
-  and `±5 HP` cross-run matching.
-- **[done]** **Map Hover Ex-Seed Predictor (`MapPredictor/`):** Hooks `NMapScreen` and `NMapPoint`
-  hover/focus in both Classic Map and FlatMap to display exact ex-seed room-type distributions,
-  grab-bag encounter probabilities, non-repeating/shared-tag exclusions, and remaining eligible
-  events without ever reading `ActModel._rooms` queues or `RunRngSet`.
-- **[done]** **Settings (`UI/TrainModeSettings.cs`):** Three toggles under Settings -> General
-  (`Room Staging`, `What-If Simulator`, `Map Hover Predictor`), persisted in `user://trainmode.cfg`.
+- **Eligible runs.** Practice, refights and trial recording require one local player outside
+  the Daily Challenge. Room staging is optional. The elite and boss filter defaults to off.
+  Entering real combat captures its starting position even when the staging prompt is skipped.
+- **Practice only.** Preserve the original result, including defeat. Never load a simulation
+  onto a real run. Honor prior exclusions in `invalidated_runs.jsonl` when loading a save
+  from an earlier version. A new run started after that exclusion remains eligible.
+- **Isolation.** Restore a serialized private map and run. On fresh seeds, replace serialized run
+  and player random streams before constructing odds. Rebuild encounter queues and shuffle
+  sorted relic pools. Only a completed fight may be replayed on the original seed. Keep the
+  private in-memory save profile, persistence guards and ownership checks active even if a UI
+  feature disables itself. A failed rollback must keep saving blocked and tell the player to restart.
+- **Choice fidelity.** Only simulate visible offers. Require a witnessed boundary for Last Pick,
+  skip ambiguous duplicate cards and preserve card properties. Apply HP before the choice.
+  Use native ordered purchase, rest and upgrade effects. Revalidate changes to costs and capacity.
+  Stop visibly on an invalid mutation. Event comparisons describe the current deck only.
+- **Comparisons.** Preserve origin, effective loadout, encounter, starting HP and gold, source,
+  seed reuse and replay parent. Keep history outside game saves in `user://trainmode_store/`.
+  Compare the actual fight to eligible pre-fight samples. Exclude stopped, discarded and repeated
+  draws from fresh totals and chart points. Report deaths separately from net HP changes on wins.
+  Retain trial rows for inspection and support a real-only debrief.
+- **Public estimates.** Match map visits by both coordinates. Omit unreachable forecasts. Respect
+  first-run forced rooms, route constraints and encounter exclusions. Label multi-hop sampling
+  and the assumed route weights. Never inspect the live hidden encounter queue to predict a room.
+  Count the current announced move once when calculating repeats and cooldowns.
+- **Verification.** Run the pure regression suites, hook and binding checks, and live scenarios.
+  Exercise failures at all six setup checkpoints, late callbacks, abandonment, menu exit, native
+  purchases, rest effects, original-seed opening hand, private profile and real state restoration.
 
 ---
 

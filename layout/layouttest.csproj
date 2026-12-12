@@ -17,6 +17,7 @@
     <Compile Include="..\trainmode\Core\AltSeedManager.cs" Link="AltSeedManager.cs" />
     <Compile Include="..\trainmode\Core\StateTrialStore.cs" Link="StateTrialStore.cs" />
     <Compile Include="..\trainmode\Core\TrainingFeatureLogic.cs" Link="TrainingFeatureLogic.cs" />
+    <Compile Include="..\trainmode\Data\GeneratedGuideData.cs" Link="GeneratedGuideData.cs" />
   </ItemGroup>
 
 </Project>

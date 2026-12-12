@@ -306,9 +306,11 @@ MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicCollection|
 MegaCrit.Sts2.Core.Models.MonsterModel|GenerateMoveStateMachine
 MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine.MonsterMoveStateMachine|_initialState
 MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine.ConditionalBranchState|States
-MegaCrit.Sts2.Core.Runs.RunState|<Rng>k__BackingField
-MegaCrit.Sts2.Core.Entities.Players.Player|<PlayerRng>k__BackingField
-MegaCrit.Sts2.Core.Entities.Players.Player|<PlayerOdds>k__BackingField
+MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry|_cost
+MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardEntry|CreationResult
+MegaCrit.Sts2.Core.Saves.SaveManager|_mockInstance
+MegaCrit.Sts2.Core.Saves.SaveManager|Instance
+MegaCrit.Sts2.Core.Runs.RunManager|_startTime
 MegaCrit.Sts2.Core.Runs.RelicGrabBag|_deques
 MegaCrit.Sts2.Core.Models.ActModel|_rooms
 MegaCrit.Sts2.Core.Models.ActModel|NumberOfWeakEncounters
@@ -316,6 +318,8 @@ MegaCrit.Sts2.Core.Nodes.NSceneContainer|_currentScene
 MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext.ActiveScreenContext|Updated
 MegaCrit.Sts2.Core.Runs.RunManager|WriteReplay
 MegaCrit.Sts2.Core.Runs.RunManager|OnEnded
+MegaCrit.Sts2.Core.Runs.RunManager|Abandon
+MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer|Add
 MegaCrit.Sts2.Core.Runs.RunManager|ShouldSave
 MegaCrit.Sts2.Core.Runs.RunManager|Proceed
 MegaCrit.Sts2.Core.Runs.RunManager|ProceedFromTerminalRewardsScreen

@@ -102,23 +102,34 @@ internal static class CombatMonsterHoverHost
             return;
 
         portraitFrame.MouseFilter = Control.MouseFilterEnum.Stop;
-        portraitFrame.Connect(Control.SignalName.MouseEntered, Callable.From(() =>
+        portraitFrame.FocusMode = Control.FocusModeEnum.All;
+        bool hovered = false;
+
+        void Show()
         {
             if (!ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
                 return;
-            IReadOnlyList<MonsterGuide> guides = monstersProvider();
-            if (guides.Count == 0)
-                return;
-            ShowEncounterOnOverlay(overlayHost, portraitFrame, guides);
-        }));
-        portraitFrame.Connect(Control.SignalName.MouseExited, Callable.From(() =>
+            ShowEncounterOnOverlay(overlayHost, portraitFrame, monstersProvider());
+        }
+
+        portraitFrame.MouseEntered += () =>
         {
-            HideOverlayFor(portraitFrame);
-        }));
-        portraitFrame.Connect(Node.SignalName.TreeExiting, Callable.From(() =>
+            hovered = true;
+            Show();
+        };
+        portraitFrame.MouseExited += () =>
         {
-            HideOverlayFor(portraitFrame);
-        }));
+            hovered = false;
+            if (!portraitFrame.HasFocus())
+                HideOverlayFor(portraitFrame);
+        };
+        portraitFrame.FocusEntered += Show;
+        portraitFrame.FocusExited += () =>
+        {
+            if (!hovered)
+                HideOverlayFor(portraitFrame);
+        };
+        portraitFrame.TreeExiting += () => HideOverlayFor(portraitFrame);
     }
 
     private static void EnsureOverlayGraph(Control overlayHost)

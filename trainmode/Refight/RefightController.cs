@@ -1,15 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
-using MegaCrit.Sts2.Core.Entities.Save;
-using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
@@ -21,7 +16,6 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
-using MegaCrit.Sts2.Core.Runs.History;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
 using TrainMode.Core;
@@ -31,11 +25,7 @@ using TrainMode.UI;
 
 namespace TrainMode.Refight;
 
-/// <summary>
-/// Manages persistent recording of runs where the player explicitly opted in to accepting a
-/// post-fight refight outcome, keeping those RunIds permanently excluded from STS2 unlocks,
-/// achievements, run history, and telemetry across reloads.
-/// </summary>
+// Runs changed by earlier releases must remain excluded from game progress on reload.
 internal static class InvalidatedRunRegistry
 {
     private static readonly object Gate = new();
@@ -71,98 +61,26 @@ internal static class InvalidatedRunRegistry
         if (state == null || state.Players.Count == 0)
             return false;
         Player? me = LocalContext.GetMe(state) ?? state.Players[0];
-        return Store.IsInvalidated(RunStateRecorder.ComputeRunId(state, me));
+        return Store.Count > 0 && Store.Excludes(RunStateRecorder.SeedGroupId(state, me), RunStateRecorder.RunStartSeconds);
     }
 
     internal static bool IsRunInvalidated(SerializableRun? save)
     {
         if (save == null || save.Players.Count == 0)
             return false;
-        return Store.IsInvalidated(RunStateRecorder.ComputeRunId(save));
-    }
-
-    internal static void MarkInvalidated(InvalidatedRunRecord record)
-    {
-        Store.MarkInvalidated(record);
+        return Store.Count > 0 && Store.Excludes(RunStateRecorder.SeedGroupId(save), save.StartTime);
     }
 }
 
-internal static class RefightSaveMerger
-{
-    internal static SerializableRun MergeRefightOutcome(
-        SerializableRun basePreCombat,
-        SerializableRun winningPostCombat,
-        ModelId? parentEventId,
-        bool shouldResumeParentEvent)
-    {
-        if (basePreCombat.Players.Count == 0 || winningPostCombat.Players.Count == 0)
-            throw new InvalidOperationException("Cannot merge refight save without player state.");
-        if (winningPostCombat.PreFinishedRoom == null)
-            throw new InvalidOperationException("Winning refight save has no PreFinishedRoom.");
-
-        SerializablePlayer dst = basePreCombat.Players[0];
-        SerializablePlayer src = winningPostCombat.Players[0];
-
-        dst.CurrentHp = src.CurrentHp;
-        dst.MaxHp = src.MaxHp;
-        dst.Gold = src.Gold;
-        dst.MaxPotionSlotCount = src.MaxPotionSlotCount;
-        dst.MaxEnergy = src.MaxEnergy;
-        dst.BaseOrbSlotCount = src.BaseOrbSlotCount;
-        dst.Deck = src.Deck;
-        dst.Relics = src.Relics;
-        dst.Potions = src.Potions;
-        dst.ExtraFields = src.ExtraFields;
-
-        basePreCombat.PreFinishedRoom = winningPostCombat.PreFinishedRoom;
-        basePreCombat.PreFinishedRoom.IsPreFinished = true;
-        if (parentEventId != null)
-        {
-            basePreCombat.PreFinishedRoom.ParentEventId = parentEventId;
-            basePreCombat.PreFinishedRoom.ShouldResumeParentEvent = shouldResumeParentEvent;
-        }
-
-        if (basePreCombat.MapPointHistory.Count > 0 && winningPostCombat.MapPointHistory.Count > 0)
-        {
-            List<MapPointHistoryEntry> dstAct = basePreCombat.MapPointHistory[^1];
-            List<MapPointHistoryEntry> srcAct = winningPostCombat.MapPointHistory[^1];
-            if (dstAct.Count > 0 && srcAct.Count > 0)
-            {
-                MapPointHistoryEntry dstEntry = dstAct[^1];
-                MapPointHistoryEntry srcEntry = srcAct[^1];
-                if (dstEntry.Rooms.Count > 0 && srcEntry.Rooms.Count > 0)
-                {
-                    dstEntry.Rooms[^1].TurnsTaken = srcEntry.Rooms[^1].TurnsTaken;
-                    if (srcEntry.Rooms[^1].MonsterIds.Count > 0)
-                        dstEntry.Rooms[^1].MonsterIds = srcEntry.Rooms[^1].MonsterIds;
-                }
-            }
-        }
-
-        return basePreCombat;
-    }
-}
-
-/// <summary>
-/// Captures a clean SerializableRun snapshot right before every real singleplayer combat,
-/// tracks refights on fresh alt seeds or the exact real seed, intercepts combat defeat (when
-/// AllowAcceptRefightResult is opted in) before vanilla deletes the save, and can resume a
-/// winning refight onto the real run while permanently flagging that run as invalid.
-/// </summary>
 internal static class RefightController
 {
     private const string RefightButtonName = "TrainModeRefightButton";
     private const string InvalidBadgeName = "TrainModeInvalidRunBadge";
 
-    private static readonly MethodInfo RunManagerShouldSaveSetter =
-        Reflect.PropertySetter(typeof(RunManager), "ShouldSave");
-
     internal sealed class RefightSessionSnapshot
     {
-        public required string RunId { get; init; }
+        public required RunState Owner { get; init; }
         public required string RealSeed { get; init; }
-        public required string CharacterId { get; init; }
-        public required int AscensionLevel { get; init; }
         public required int Floor { get; init; }
         public required string EncounterId { get; init; }
         public required string EncounterName { get; init; }
@@ -170,26 +88,22 @@ internal static class RefightController
         public ModelId? ParentEventId { get; init; }
         public bool ShouldResumeParentEvent { get; init; } = true;
         public required string PreCombatSaveJson { get; init; }
-        public required StateSnapshot StartState { get; init; }
         public required AltSeedSession AltSeeds { get; init; }
-        public Dictionary<string, string> WinningPostCombatSavesByTrialId { get; } = new(StringComparer.Ordinal);
         public SandboxRunSummary? RealOutcome { get; set; }
     }
 
     private static bool _initialized;
     private static RefightSessionSnapshot? _activeSnapshot;
-    private static bool _pendingDefeatIntercept;
-    private static bool _allowRealDefeatThrough;
-    private static bool _isAcceptingRefight;
 
     private static Button? _refightButton;
     private static PanelContainer? _invalidBadge;
     private static NGlobalUi? _mountedGlobalUi;
     private static Action? _resizeHandler;
 
-    internal static bool HasActiveSnapshot => _activeSnapshot != null && _activeSnapshot.RealOutcome != null;
+    internal static bool HasActiveSnapshot =>
+        _activeSnapshot?.RealOutcome != null &&
+        ReferenceEquals(_activeSnapshot.Owner, RunManager.Instance?.DebugOnlyGetState());
     internal static RefightSessionSnapshot? ActiveSnapshot => _activeSnapshot;
-    internal static bool IsAcceptingRefight => _isAcceptingRefight;
 
     internal static void Initialize()
     {
@@ -204,9 +118,6 @@ internal static class RefightController
     internal static void Cleanup()
     {
         _activeSnapshot = null;
-        _pendingDefeatIntercept = false;
-        _allowRealDefeatThrough = false;
-        _isAcceptingRefight = false;
 
         if (NRefightOverlay.ActiveOverlay != null && GodotObject.IsInstanceValid(NRefightOverlay.ActiveOverlay))
             NOverlayStack.Instance?.Remove(NRefightOverlay.ActiveOverlay);
@@ -219,9 +130,11 @@ internal static class RefightController
         CombatRoom room,
         IReadOnlyList<SandboxRunSummary>? stagedTrials)
     {
-        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _isAcceptingRefight)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
-        if (!rm.IsSingleplayerOrFakeMultiplayer || room.IsPreFinished)
+        _activeSnapshot = null;
+        if (!rm.IsSingleplayerOrFakeMultiplayer || rm.DailyTime.HasValue || room.IsPreFinished ||
+            (!TrainModeConfig.RoomStagingEnabled && !TrainModeConfig.PostFightRefightEnabled))
             return;
 
         RunState? state = rm.DebugOnlyGetState();
@@ -235,26 +148,20 @@ internal static class RefightController
         {
             string preCombatJson = SaveManager.ToJson(rm.ToSave(null));
             var altSeeds = new AltSeedSession(state.Rng.StringSeed);
-            if (stagedTrials != null)
-            {
-                foreach (SandboxRunSummary s in stagedTrials)
-                {
-                    if (!s.IsCancelledEffective)
-                        altSeeds.RecordSummary(s);
-                }
-            }
-
             EncounterModel canonicalEnc = room.Encounter.CanonicalInstance;
             string encId = canonicalEnc.Id.Entry;
+            if (stagedTrials is { Count: > 0 })
+            {
+                StateSnapshot start = RunStateRecorder.BuildStateSnapshot(state, me);
+                foreach (var trial in TrialComparison.ForState(stagedTrials, encId, start))
+                    altSeeds.RecordSummary(trial);
+            }
             string encName = GuideResolver.SafeLocText(canonicalEnc.Title, encId);
 
-            _pendingDefeatIntercept = false;
             _activeSnapshot = new RefightSessionSnapshot
             {
-                RunId = RunStateRecorder.ComputeRunId(state, me),
+                Owner = state,
                 RealSeed = state.Rng.StringSeed,
-                CharacterId = me.Character.Id.Entry,
-                AscensionLevel = state.AscensionLevel,
                 Floor = state.TotalFloor,
                 EncounterId = encId,
                 EncounterName = encName,
@@ -262,7 +169,6 @@ internal static class RefightController
                 ParentEventId = room.ParentEventId,
                 ShouldResumeParentEvent = room.ShouldResumeParentEventAfterCombat,
                 PreCombatSaveJson = preCombatJson,
-                StartState = RunStateRecorder.BuildStateSnapshot(state, me),
                 AltSeeds = altSeeds,
             };
         }
@@ -275,21 +181,21 @@ internal static class RefightController
 
     internal static void OnNonCombatRealRoomEntering(AbstractRoom room, bool isRestoringRoomStackBase)
     {
-        if (SandboxSession.IsInSandbox || _isAcceptingRefight || isRestoringRoomStackBase)
+        if (SandboxSession.IsInSandbox || isRestoringRoomStackBase)
             return;
         if (room is MapRoom)
             return;
 
         _activeSnapshot = null;
-        _pendingDefeatIntercept = false;
         RefreshFloatingUi();
     }
 
     internal static void OnRealCombatFinished(string encounterId, SandboxRunSummary summary)
     {
-        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _isAcceptingRefight)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
-        if (_activeSnapshot == null || !string.Equals(_activeSnapshot.EncounterId, encounterId, StringComparison.Ordinal))
+        if (_activeSnapshot == null || !ReferenceEquals(_activeSnapshot.Owner, RunManager.Instance?.DebugOnlyGetState()) ||
+            !string.Equals(_activeSnapshot.EncounterId, encounterId, StringComparison.Ordinal))
             return;
 
         _activeSnapshot.RealOutcome = summary with
@@ -304,86 +210,21 @@ internal static class RefightController
             NRefightOverlay.ActiveOverlay.RefreshResults();
     }
 
-    internal static bool ShouldInterceptCombatDefeat(RunManager rm, bool isVictory)
+    internal static void OpenOverlay()
     {
-        if (isVictory || rm.IsAbandoned || !ModRuntime.Enabled || SandboxSession.IsInSandbox || _isAcceptingRefight || _allowRealDefeatThrough)
-            return false;
-        if (!TrainModeConfig.PostFightRefightEnabled || !TrainModeConfig.AllowAcceptRefightResult)
-            return false;
-        if (!rm.IsSingleplayerOrFakeMultiplayer || _activeSnapshot == null)
-            return false;
-
-        RunState? state = rm.DebugOnlyGetState();
-        if (state == null || state.Players.Count != 1)
-            return false;
-        if (state.CurrentRoom is not CombatRoom cr)
-            return false;
-
-        return string.Equals(cr.Encounter.CanonicalInstance.Id.Entry, _activeSnapshot.EncounterId, StringComparison.Ordinal);
-    }
-
-    internal static void MarkPendingDefeatIntercept()
-    {
-        _pendingDefeatIntercept = true;
-    }
-
-    internal static bool ConsumePendingDefeatIntercept()
-    {
-        if (!_pendingDefeatIntercept)
-            return false;
-        _pendingDefeatIntercept = false;
-        if (_activeSnapshot == null || !ModRuntime.Enabled || SandboxSession.IsInSandbox)
-            return false;
-        if (_activeSnapshot.RealOutcome == null)
-        {
-            RunManager? rm = RunManager.Instance;
-            RunState? state = rm?.DebugOnlyGetState();
-            Player? me = state != null ? LocalContext.GetMe(state) : null;
-            if (state != null && me != null)
-            {
-                _activeSnapshot.RealOutcome = new SandboxRunSummary(
-                    _activeSnapshot.RealSeed,
-                    "REAL (Actual)",
-                    _activeSnapshot.EncounterName,
-                    SandboxOutcome.Defeat,
-                    me.PlayerCombatState?.TurnNumber ?? 0,
-                    _activeSnapshot.StartState.CurrentHp,
-                    _activeSnapshot.StartState.MaxHp,
-                    me.Creature.CurrentHp,
-                    me.Creature.CurrentHp,
-                    me.Creature.MaxHp,
-                    0,
-                    Array.Empty<string>(),
-                    Array.Empty<string>(),
-                    Array.Empty<string>(),
-                    Array.Empty<string>(),
-                    "",
-                    IsReal: true,
-                    SourceFloor: _activeSnapshot.Floor,
-                    EncounterId: _activeSnapshot.EncounterId);
-            }
-        }
-
-        Callable.From(() => OpenOverlay(isDefeatIntercept: true)).CallDeferred();
-        return true;
-    }
-
-    internal static void OpenOverlay(bool isDefeatIntercept = false)
-    {
-        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled)
-            return;
-        if (_activeSnapshot == null)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled ||
+            !HasActiveSnapshot || _activeSnapshot == null)
             return;
 
-        RunState? state = RunManager.Instance?.DebugOnlyGetState();
-        if (state == null)
-            return;
-
-        NRefightOverlay.Open(_activeSnapshot, state, isDefeatIntercept);
+        NRefightOverlay.Open(_activeSnapshot, _activeSnapshot.Owner);
     }
 
-    internal static async Task<SandboxRunSummary?> RunRefightAsync(RefightSessionSnapshot snapshot, bool sameSeed)
+    internal static async Task<SandboxRunSummary> RunRefightAsync(RefightSessionSnapshot snapshot, bool sameSeed)
     {
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled ||
+            !ReferenceEquals(snapshot, _activeSnapshot) || !HasActiveSnapshot)
+            throw new InvalidOperationException("This fight is no longer available for practice.");
+
         string seed = sameSeed ? snapshot.RealSeed : snapshot.AltSeeds.NextFreshSeed();
         var scenario = new SandboxScenario
         {
@@ -396,142 +237,20 @@ internal static class RefightController
             OriginFloor = snapshot.Floor,
             BaseSaveJsonOverride = snapshot.PreCombatSaveJson,
             PreserveRealSeed = sameSeed,
-            CapturePostCombatSave = true,
             IsPostFightRefight = true,
+            ParentTrialId = snapshot.RealOutcome!.TrialId,
             ParentEventIdOverride = snapshot.ParentEventId,
             ShouldResumeParentEventOverride = snapshot.ShouldResumeParentEvent,
         };
 
-        SandboxRunResult result = await DetachedSandboxRunner.RunDetailedAsync(scenario);
-        if (result.Summary.Outcome == SandboxOutcome.Victory &&
-            !string.IsNullOrEmpty(result.PostCombatSaveJson) &&
-            !string.IsNullOrEmpty(result.Summary.TrialId))
-        {
-            snapshot.WinningPostCombatSavesByTrialId[result.Summary.TrialId] = result.PostCombatSaveJson;
-        }
-        snapshot.AltSeeds.RecordSummary(result.Summary);
-        return result.Summary;
-    }
-
-    internal static void CommitRealDefeat(NRefightOverlay? overlayToClose)
-    {
-        if (overlayToClose != null && GodotObject.IsInstanceValid(overlayToClose))
-            NOverlayStack.Instance?.Remove(overlayToClose);
-
-        RunManager? rm = RunManager.Instance;
-        if (rm == null)
-            return;
-
-        _pendingDefeatIntercept = false;
-        _allowRealDefeatThrough = true;
-        try
-        {
-            PostRunProgressUpdateResult result = rm.OnEnded(isVictory: false);
-            NRun.Instance?.ShowGameOverScreen(result);
-        }
-        finally
-        {
-            _allowRealDefeatThrough = false;
-        }
-    }
-
-    internal static async Task<bool> AcceptRefightAndContinueAsync(
-        RefightSessionSnapshot snapshot,
-        SandboxRunSummary chosenWin,
-        NRefightOverlay? overlayToClose)
-    {
-        if (!TrainModeConfig.AllowAcceptRefightResult || !TrainModeConfig.PostFightRefightEnabled)
-            return false;
-        if (chosenWin.Outcome != SandboxOutcome.Victory || string.IsNullOrEmpty(chosenWin.TrialId))
-            return false;
-        if (!snapshot.WinningPostCombatSavesByTrialId.TryGetValue(chosenWin.TrialId, out string? winSaveJson) ||
-            string.IsNullOrEmpty(winSaveJson))
-        {
-            return false;
-        }
-
-        RunManager? rm = RunManager.Instance;
-        NGame? game = NGame.Instance;
-        if (rm == null || game == null)
-            return false;
-
-        ReadSaveResult<SerializableRun> preParsed = SaveManager.FromJson<SerializableRun>(snapshot.PreCombatSaveJson);
-        ReadSaveResult<SerializableRun> winParsed = SaveManager.FromJson<SerializableRun>(winSaveJson);
-        if (!preParsed.Success || preParsed.SaveData == null || !winParsed.Success || winParsed.SaveData == null)
-            return false;
-
-        bool wasRealSaving = rm.ShouldSave;
-
-        // Permanently mark RunId as invalidated BEFORE mutating live RunManager state.
-        var invalidRecord = new InvalidatedRunRecord(
-            snapshot.RunId,
-            snapshot.RealSeed,
-            snapshot.CharacterId,
-            snapshot.AscensionLevel,
-            DateTimeOffset.UtcNow.ToString("O"),
-            snapshot.Floor,
-            snapshot.EncounterId,
-            snapshot.EncounterName,
-            chosenWin.AltSeed,
-            chosenWin.IsSameSeedReplay,
-            snapshot.RealOutcome?.EndHpFinal ?? 0,
-            chosenWin.EndHpFinal);
-        InvalidatedRunRegistry.MarkInvalidated(invalidRecord);
-
-        if (overlayToClose != null && GodotObject.IsInstanceValid(overlayToClose))
-            NOverlayStack.Instance?.Remove(overlayToClose);
-        Staging.PostCombatDebriefHost.ClearActive();
-        CombatMonsterHoverHost.HideAll();
-
-        _isAcceptingRefight = true;
-        try
-        {
-            SerializableRun mergedSave = RefightSaveMerger.MergeRefightOutcome(
-                preParsed.SaveData,
-                winParsed.SaveData,
-                snapshot.ParentEventId,
-                snapshot.ShouldResumeParentEvent);
-
-            RunState restoredState = RunState.FromSerializable(mergedSave);
-
-            NRun? oldNRun = NRun.Instance;
-            if (oldNRun != null && GodotObject.IsInstanceValid(oldNRun))
-            {
-                int rescued = RunContextSwapper.DetachAndRescuePoolables(oldNRun);
-                if (rescued > 0)
-                    Log.Info($"[TrainingMode] Refight resume rescued {rescued} pooled node(s) before CleanUp");
-            }
-
-            rm.CleanUp(graceful: true);
-            await rm.SetUpSavedSingleplayer(restoredState, mergedSave);
-            RunManagerShouldSaveSetter.Invoke(rm, new object[] { wasRealSaving });
-
-            _activeSnapshot = null;
-            _pendingDefeatIntercept = false;
-
-            await game.LoadRun(restoredState, mergedSave.PreFinishedRoom);
-
-            if (wasRealSaving)
-                await SaveManager.Instance.SaveRun(restoredState.CurrentRoom, saveProgress: false);
-
-            Log.Info($"[TrainingMode] Accepted refight on Floor {snapshot.Floor} ({snapshot.EncounterName}, sameSeed={chosenWin.IsSameSeedReplay}, endHp={chosenWin.EndHpFinal}). Run {snapshot.RunId} permanently marked INVALID.");
-            RefreshFloatingUi();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[TrainingMode] Failed to resume accepted refight: {ex}");
-            return false;
-        }
-        finally
-        {
-            _isAcceptingRefight = false;
-        }
+        SandboxRunSummary result = await DetachedSandboxRunner.RunAsync(scenario);
+        snapshot.AltSeeds.RecordSummary(result);
+        return result;
     }
 
     internal static void RefreshFloatingUi()
     {
-        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _isAcceptingRefight)
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
         {
             HideFloatingUi();
             return;
@@ -541,7 +260,7 @@ internal static class RefightController
         NGlobalUi? globalUi = NRun.Instance?.GlobalUi;
         RunState? state = rm?.DebugOnlyGetState();
         if (rm == null || globalUi == null || !GodotObject.IsInstanceValid(globalUi) ||
-            state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+            state == null || rm.DailyTime.HasValue || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
         {
             HideFloatingUi();
             return;
@@ -625,13 +344,13 @@ internal static class RefightController
         {
             Name = RefightButtonName,
             Text = "Refight...",
-            TooltipText = "Replay this exact pre-combat snapshot on alternative seeds or retry the real seed to analyze outcomes.",
-            FocusMode = Control.FocusModeEnum.None,
+            TooltipText = "Replay the fight on a fresh seed or the original seed. The real result stays in place.",
+            FocusMode = Control.FocusModeEnum.All,
             ZIndex = 50,
             Visible = false,
         };
         TrainModeStyle.StyleActionButton(btn, ActionButtonRole.SafeTest, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 14, padV: 4);
-        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => OpenOverlay(isDefeatIntercept: false)));
+        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => OpenOverlay()));
         globalUi.AddChild(btn);
         _refightButton = btn;
 
@@ -660,6 +379,8 @@ internal static class RefightController
             {
                 _mountedGlobalUi = null;
                 _resizeHandler = null;
+                _activeSnapshot = null;
+                Staging.PostCombatDebriefHost.OnRunExiting();
             }
         };
 
@@ -668,7 +389,8 @@ internal static class RefightController
 
     private static void PositionFloatingUi(NGlobalUi globalUi)
     {
-        if (!GodotObject.IsInstanceValid(globalUi))
+        if (!GodotObject.IsInstanceValid(globalUi) || !globalUi.IsInsideTree() || globalUi.IsQueuedForDeletion() ||
+            !ReferenceEquals(globalUi, _mountedGlobalUi))
             return;
 
         if (_invalidBadge != null && GodotObject.IsInstanceValid(_invalidBadge))

@@ -65,8 +65,18 @@ internal sealed record SandboxRunSummary(
     string? TrialId = null,
     IReadOnlyList<string>? CardsStolen = null,
     bool IsCancelled = false,
-    bool IsSameSeedReplay = false)
+    bool IsSameSeedReplay = false,
+    TrialSourceKind SourceKind = TrialSourceKind.StagingPractice,
+    string? EffectiveStateId = null,
+    int? StartGold = null,
+    bool ReusePracticeSeed = false,
+    int? BeforeChoiceHp = null,
+    string? OriginStateId = null,
+    int? OriginGold = null,
+    string? ParentTrialId = null)
 {
+    public bool IsReplay => IsSameSeedReplay || SourceKind == TrialSourceKind.PostFightSameSeed || ReusePracticeSeed;
+    public bool IsWin => Outcome is SandboxOutcome.Victory or SandboxOutcome.Completed;
     public int NetHpDelta => EndHpFinal - StartHp;
     public int CombatOnlyHpDelta => EndHpBeforePostCombatHeals - StartHp;
     public IReadOnlyList<string> StolenCards => CardsStolen ?? Array.Empty<string>();
@@ -74,14 +84,49 @@ internal sealed record SandboxRunSummary(
     public bool IsCancelledEffective => IsCancelled || Outcome == SandboxOutcome.Cancelled;
 }
 
-internal sealed record AggregateStats(
-    int Trials,
-    int Wins,
-    int Defeats,
-    int EndedEarly,
-    double AvgNetHpDelta,
-    double AvgTurns,
-    int Cancelled = 0);
+// The encounter and the measured result of applying the choice define the experiment.
+// Labels are localizable and two choices with the same text can leave different states.
+internal readonly record struct ComparisonKey(
+    string EncounterId, string StateId, int StartHp, int MaxHp, int? Gold, bool Real, bool Replay, bool AfterFight);
+
+internal static class TrialComparison
+{
+    public static ComparisonKey Key(SandboxRunSummary s) =>
+        new(s.EncounterId ?? "", s.EffectiveStateId ?? "", s.StartHp, s.StartMaxHp, s.StartGold,
+            s.IsReal, s.IsReplay, s.SourceKind is TrialSourceKind.PostFightRefight or TrialSourceKind.PostFightSameSeed);
+
+    public static List<SandboxRunSummary> ForState(
+        IEnumerable<SandboxRunSummary> trials, string encounterId, StateSnapshot state) =>
+        trials.Where(s => Matches(s, encounterId, state.StateId, state.CurrentHp, state.MaxHp, state.Gold)).ToList();
+
+    public static bool Matches(SandboxRunSummary s, string? encounterId, string? stateId, int hp, int maxHp, int? gold) =>
+        !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(stateId) &&
+        s.EncounterId == encounterId && s.EffectiveStateId == stateId &&
+        s.StartHp == hp && s.StartMaxHp == maxHp && s.StartGold == gold;
+
+    public static List<SandboxRunSummary> ForDecision(
+        IEnumerable<SandboxRunSummary> trials, StateSnapshot origin, int beforeChoiceHp) =>
+        trials.Where(s => s.OriginStateId == origin.StateId && s.OriginGold == origin.Gold &&
+            s.BeforeChoiceHp == beforeChoiceHp && !string.IsNullOrEmpty(s.EffectiveStateId) &&
+            !string.IsNullOrEmpty(s.EncounterId)).ToList();
+
+    // A stopped or discarded first attempt still exposed the draw. Its retry cannot
+    // become a fresh observation, even if the player changed the candidate.
+    public static List<SandboxRunSummary> Scored(IEnumerable<SandboxRunSummary> trials)
+    {
+        var seen = new HashSet<(bool Real, string Seed)>();
+        var scored = new List<SandboxRunSummary>();
+        foreach (SandboxRunSummary s in trials.OrderBy(x => x.RecordedAtUtc, StringComparer.Ordinal))
+        {
+            if (s.IsReplay || string.IsNullOrWhiteSpace(s.AltSeed) ||
+                !seen.Add((s.IsReal, AltSeedSession.CanonicalizeSeed(s.AltSeed))) ||
+                s.IsCancelledEffective || s.Outcome == SandboxOutcome.EndedEarly)
+                continue;
+            scored.Add(s);
+        }
+        return scored;
+    }
+}
 
 internal sealed record OutcomeRangeStats(
     int Trials,
@@ -103,7 +148,8 @@ internal sealed record OutcomeRangeStats(
     int TrialsUsingPotions,
     int Cancelled = 0,
     int TrialsWithStolenCards = 0,
-    int TotalCardsStolen = 0);
+    int TotalCardsStolen = 0,
+    int Replays = 0);
 
 /// <summary>
 /// Manages alternative seeds and session practice/what-if run history.
@@ -117,6 +163,7 @@ internal sealed class AltSeedSession
 
     private readonly string _canonicalRealSeed;
     private readonly HashSet<string> _usedSeeds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _recordedSeeds = new(StringComparer.Ordinal);
     private readonly List<SandboxRunSummary> _history = new();
 
     public string? LastAltSeed { get; private set; }
@@ -147,7 +194,6 @@ internal sealed class AltSeedSession
             string candidate = sb.ToString();
             if (_usedSeeds.Add(candidate))
             {
-                LastAltSeed = candidate;
                 return candidate;
             }
         }
@@ -156,12 +202,18 @@ internal sealed class AltSeedSession
 
     public void RecordSummary(SandboxRunSummary summary)
     {
-        _history.Add(summary);
-        if (!string.IsNullOrEmpty(summary.AltSeed))
+        string seed = CanonicalizeSeed(summary.AltSeed);
+        if (!summary.IsReal && seed == _canonicalRealSeed)
+            summary = summary with { IsSameSeedReplay = true };
+        if (!string.IsNullOrEmpty(seed) && !summary.IsReal && !summary.IsSameSeedReplay &&
+            summary.SourceKind != TrialSourceKind.PostFightSameSeed)
         {
-            _usedSeeds.Add(CanonicalizeSeed(summary.AltSeed));
+            _usedSeeds.Add(seed);
+            if (!_recordedSeeds.Add(seed))
+                summary = summary with { ReusePracticeSeed = true };
             LastAltSeed = summary.AltSeed;
         }
+        _history.Add(summary);
     }
 
     public bool SetTrialCancelled(SandboxRunSummary target, bool isCancelled)
@@ -183,47 +235,32 @@ internal sealed class AltSeedSession
         return false;
     }
 
-    public AggregateStats GetAggregateStats(string? candidateLabel = null, string? targetName = null)
-    {
-        List<SandboxRunSummary> all = FilterHistory(candidateLabel, targetName);
-        int cancelled = all.Count(s => s.IsCancelledEffective);
-        List<SandboxRunSummary> items = all.Where(s => !s.IsCancelledEffective).ToList();
-        if (items.Count == 0)
-            return new AggregateStats(0, 0, 0, 0, 0.0, 0.0, cancelled);
-
-        int wins = items.Count(IsWinOutcome);
-        int defeats = items.Count(s => s.Outcome == SandboxOutcome.Defeat);
-        int early = items.Count(s => s.Outcome == SandboxOutcome.EndedEarly);
-        double avgHp = items.Average(s => s.NetHpDelta);
-        double avgTurns = items.Average(s => s.TurnsTaken);
-        return new AggregateStats(items.Count, wins, defeats, early, avgHp, avgTurns, cancelled);
-    }
-
-    public OutcomeRangeStats GetOutcomeRangeStats(string? candidateLabel = null, string? targetName = null) =>
-        ComputeOutcomeRangeStats(FilterHistory(candidateLabel, targetName));
+    public OutcomeRangeStats GetOutcomeRangeStats() => ComputeOutcomeRangeStats(_history);
 
     public static OutcomeRangeStats ComputeOutcomeRangeStats(IReadOnlyList<SandboxRunSummary> items)
     {
         int cancelled = items.Count(s => s.IsCancelledEffective);
-        List<SandboxRunSummary> active = items.Where(s => !s.IsCancelledEffective).ToList();
+        int early = items.Count(s => !s.IsCancelledEffective && s.Outcome == SandboxOutcome.EndedEarly);
+        List<SandboxRunSummary> active = TrialComparison.Scored(items);
+        int replays = items.Count - cancelled - early - active.Count;
         if (active.Count == 0)
         {
-            return new OutcomeRangeStats(0, 0, 0, 0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0, 0.0, 0, 0, cancelled, 0, 0);
+            return new OutcomeRangeStats(0, 0, 0, early, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0, 0.0, 0, 0, cancelled, 0, 0, replays);
         }
 
-        int wins = active.Count(IsWinOutcome);
-        int defeats = active.Count(s => s.Outcome == SandboxOutcome.Defeat);
-        int early = active.Count(s => s.Outcome == SandboxOutcome.EndedEarly);
-
-        int bestNetHp = active.Max(s => s.NetHpDelta);
-        int worstNetHp = active.Min(s => s.NetHpDelta);
-        double medianNetHp = ComputeMedian(active.Select(s => s.NetHpDelta));
-        double avgNetHp = active.Average(s => s.NetHpDelta);
-
-        int minHpLost = active.Min(s => Math.Max(0, -s.NetHpDelta));
-        int maxHpLost = active.Max(s => Math.Max(0, -s.NetHpDelta));
-        double medianHpLost = ComputeMedian(active.Select(s => Math.Max(0, -s.NetHpDelta)));
-        double avgHpLost = active.Average(s => Math.Max(0, -s.NetHpDelta));
+        // Defeat is a separate outcome. At 3 HP, dying cannot be ranked as a cheap win.
+        int[] net = active.Where(s => s.IsWin).Select(s => s.NetHpDelta).ToArray();
+        int wins = net.Length;
+        int defeats = active.Count - wins;
+        int[] lost = net.Select(d => Math.Max(0, -d)).ToArray();
+        int bestNetHp = net.DefaultIfEmpty().Max();
+        int worstNetHp = net.DefaultIfEmpty().Min();
+        double medianNetHp = ComputeMedian(net);
+        double avgNetHp = net.DefaultIfEmpty().Average();
+        int minHpLost = lost.DefaultIfEmpty().Min();
+        int maxHpLost = lost.DefaultIfEmpty().Max();
+        double medianHpLost = ComputeMedian(lost);
+        double avgHpLost = lost.DefaultIfEmpty().Average();
 
         int minTurns = active.Min(s => s.TurnsTaken);
         int maxTurns = active.Max(s => s.TurnsTaken);
@@ -254,21 +291,9 @@ internal sealed class AltSeedSession
             trialsUsingPotions,
             cancelled,
             trialsWithStolenCards,
-            totalCardsStolen);
+            totalCardsStolen,
+            replays);
     }
-
-    private List<SandboxRunSummary> FilterHistory(string? candidateLabel, string? targetName)
-    {
-        IEnumerable<SandboxRunSummary> filtered = _history;
-        if (candidateLabel != null)
-            filtered = filtered.Where(s => s.CandidateLabel == candidateLabel);
-        if (targetName != null)
-            filtered = filtered.Where(s => s.TargetName == targetName);
-        return filtered.ToList();
-    }
-
-    private static bool IsWinOutcome(SandboxRunSummary s) =>
-        s.Outcome == SandboxOutcome.Victory || s.Outcome == SandboxOutcome.Completed;
 
     private static double ComputeMedian(IEnumerable<int> values)
     {
@@ -320,7 +345,7 @@ internal static class TrialTableLogic
     private static int ComparePrimary(IndexedTrial a, IndexedTrial b, TrialSortColumn column) => column switch
     {
         TrialSortColumn.TrialNumber => a.TrialNumber.CompareTo(b.TrialNumber),
-        TrialSortColumn.Source => (a.Summary.IsReal ? 0 : 1).CompareTo(b.Summary.IsReal ? 0 : 1),
+        TrialSortColumn.Source => string.CompareOrdinal(FormatSourceBadge(a.Summary), FormatSourceBadge(b.Summary)),
         TrialSortColumn.Result => OutcomeRank(a.Summary).CompareTo(OutcomeRank(b.Summary)),
         TrialSortColumn.HpLost => (-a.Summary.NetHpDelta).CompareTo(-b.Summary.NetHpDelta),
         TrialSortColumn.EndHp => a.Summary.EndHpFinal.CompareTo(b.Summary.EndHpFinal),
@@ -353,8 +378,12 @@ internal static class TrialTableLogic
         return a.PotionsGained.Count.CompareTo(b.PotionsGained.Count);
     }
 
-    public static string FormatSourceBadge(SandboxRunSummary s) =>
-        s.IsReal ? "Real" : "Sim";
+    public static string FormatSourceBadge(SandboxRunSummary s)
+    {
+        string source = s.IsReal ? "Real" : s.IsReplay ? "Replay" :
+            s.SourceKind == TrialSourceKind.PostFightRefight ? "Refight" : "Sim";
+        return s.IsCrossRun ? $"Past {source}" : source;
+    }
 
     public static string FormatOutcome(SandboxOutcome outcome) => outcome switch
     {
@@ -474,14 +503,24 @@ internal static class TrialTableLogic
     public static string BuildRowTooltip(int trialNumber, SandboxRunSummary s, bool isLatest = false)
     {
         var sb = new StringBuilder();
-        string originLabel = s.IsReal ? "Real Play" : "Alt-Seed Sim";
+        string originLabel = s.IsReal ? "Live fight" : s.IsSameSeedReplay ? "Original seed replay" :
+            s.ReusePracticeSeed ? "Repeated practice seed" : s.SourceKind switch
+            {
+                TrialSourceKind.PostFightRefight => "Fresh refight",
+                TrialSourceKind.WhatIfSim => "Choice test",
+                _ => "Practice",
+            };
         string latestPrefix = isLatest ? "[LATEST RUN] " : "";
-        sb.AppendLine($"{latestPrefix}Trial #{trialNumber} — {FormatOutcome(s)} ({originLabel}) | Seed: {s.AltSeed}");
+        sb.AppendLine($"{latestPrefix}Trial #{trialNumber} — {FormatOutcome(s)} ({originLabel})");
         if (s.IsCancelledEffective)
             sb.AppendLine("Status: Cancelled (excluded from summary stats, plot, and debrief)");
+        else if (s.Outcome == SandboxOutcome.EndedEarly)
+            sb.AppendLine("Stopped early. Excluded from the comparison.");
+        else if (s.IsReplay)
+            sb.AppendLine("Replay. Excluded from fresh attempts.");
         sb.AppendLine($"Scenario: {s.CandidateLabel} vs {s.TargetName}");
         if (s.IsCrossRun || s.SourceFloor > 0 || !string.IsNullOrEmpty(s.RecordedAtUtc))
-            sb.AppendLine($"Provenance: {(s.IsCrossRun ? "Cross-Run" : "Current Session")} | Floor {s.SourceFloor}{(!string.IsNullOrEmpty(s.RecordedAtUtc) ? $" | {s.RecordedAtUtc}" : "")}");
+            sb.AppendLine($"Provenance: {(s.IsCrossRun ? "Saved history" : "Current session")} | Floor {s.SourceFloor}{(!string.IsNullOrEmpty(s.RecordedAtUtc) ? $" | {s.RecordedAtUtc}" : "")}");
         if (s.HpDiffFromCurrent != 0)
             sb.AppendLine($"Start HP diff vs current: {(s.HpDiffFromCurrent > 0 ? $"+{s.HpDiffFromCurrent}" : $"{s.HpDiffFromCurrent}")} HP");
         sb.AppendLine($"HP: {s.StartHp} -> {s.EndHpFinal}/{s.EndMaxHp} (net {FormatHpDelta(s)}, pre-heal {s.EndHpBeforePostCombatHeals}/{s.EndMaxHp}) | Turns: {s.TurnsTaken}");
@@ -524,7 +563,7 @@ internal static class TrialTableLogic
     }
 
     public static string GetTargetKey(SandboxRunSummary s) =>
-        !string.IsNullOrEmpty(s.EncounterId) ? s.EncounterId : s.TargetName;
+        !string.IsNullOrEmpty(s.EncounterId) ? s.EncounterId : throw new InvalidOperationException("This attempt has no encounter identifier.");
 
     public static bool IsSameTrial(SandboxRunSummary a, SandboxRunSummary? b)
     {
@@ -542,6 +581,7 @@ internal static class TrialTableLogic
     {
         var map = new Dictionary<string, CandidateDisplayInfo>(StringComparer.Ordinal);
         var uniqueLabels = new List<string>();
+        var realLabels = trials.Where(s => s.IsReal).Select(s => s.CandidateLabel).ToHashSet(StringComparer.Ordinal);
         foreach (SandboxRunSummary s in trials)
         {
             if (map.ContainsKey(s.CandidateLabel))
@@ -555,7 +595,7 @@ internal static class TrialTableLogic
         var parsedShopPackages = new Dictionary<string, (List<string> Tokens, string? CostSuffix)>(StringComparer.Ordinal);
         foreach (string label in uniqueLabels)
         {
-            if (IsBaselineCandidateLabel(label) || label.StartsWith("REAL", StringComparison.Ordinal))
+            if (IsBaselineCandidateLabel(label) || realLabels.Contains(label))
                 continue;
             if (TryParseShopPackageLabel(label, out List<string> tokens, out string? costSuffix))
                 parsedShopPackages[label] = (tokens, costSuffix);
@@ -581,7 +621,7 @@ internal static class TrialTableLogic
         int pkgIdx = 0;
         foreach (string label in uniqueLabels)
         {
-            bool isReal = label.StartsWith("REAL", StringComparison.Ordinal);
+            bool isReal = realLabels.Contains(label);
             bool isBaseline = IsBaselineCandidateLabel(label);
             int assignedPalette = (isReal || isBaseline) ? -1 : paletteIdx++;
             string? badge = null;

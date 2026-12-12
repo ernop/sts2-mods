@@ -17,9 +17,7 @@ internal enum HypotheticalMutationKind
     RemoveDeckCard,
     ObtainRelic,
     ProcurePotion,
-    SpendGold,
-    HealHp,
-    SetHp,
+    Rest,
 }
 
 internal sealed record HypotheticalMutation(
@@ -30,7 +28,10 @@ internal sealed record HypotheticalMutation(
     int DeckCardIndex = -1,
     RelicModel? Relic = null,
     PotionModel? Potion = null,
-    int Amount = 0);
+    int Amount = 0)
+{
+    public int? MerchantBaseCost { get; init; }
+}
 
 internal sealed class SandboxScenario
 {
@@ -47,7 +48,8 @@ internal sealed class SandboxScenario
     public int? OverrideStartHp { get; init; }
     public string? BaseSaveJsonOverride { get; init; }
     public bool PreserveRealSeed { get; init; }
-    public bool CapturePostCombatSave { get; init; }
+    public string? ParentTrialId { get; init; }
+    public bool ReusePracticeSeed { get; init; }
     public bool IsPostFightRefight { get; init; }
     public ModelId? ParentEventIdOverride { get; init; }
     public bool ShouldResumeParentEventOverride { get; init; } = true;
@@ -57,7 +59,7 @@ internal sealed class SandboxScenario
         if (IsPostFightRefight)
             return PreserveRealSeed ? "Refight (same seed)" : "Refight (alt seed)";
 
-        return SandboxBannerFormatter.Format(
+        return (ReusePracticeSeed ? "Replay · " : "") + SandboxBannerFormatter.Format(
             IsWhatIf,
             TargetName,
             TargetContextTag,
