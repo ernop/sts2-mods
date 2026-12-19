@@ -344,7 +344,7 @@ internal static class RefightController
         {
             Name = RefightButtonName,
             Text = "Refight...",
-            TooltipText = "Replay the fight on a fresh seed or the original seed. The real result stays in place.",
+            TooltipText = "Replay on the original seed or a fresh seed.",
             FocusMode = Control.FocusModeEnum.All,
             ZIndex = 50,
             Visible = false,

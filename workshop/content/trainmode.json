@@ -2,7 +2,7 @@
   "id": "trainmode",
   "name": "Training Mode",
   "author": "ernes",
-  "description": "Practice encounters, compare decisions and replay completed fights on original or fresh seeds. Includes enemy and event guides and map estimates based on public information. Practice does not change real gameplay outcomes. Targets Slay the Spire 2 v0.115.0.",
+  "description": "Practice fights, compare choices, and replay encounters on original or fresh seeds, with enemy/event guides and map odds. Does not change real gameplay. Targets Slay the Spire 2 v0.115.0.",
   "version": "0.1.2",
   "has_pck": false,
   "has_dll": true,

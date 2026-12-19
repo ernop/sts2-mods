@@ -13,7 +13,7 @@ internal static class FlatMapConfig
 
     private static bool _loaded;
     private static bool _canSave = true;
-    private static bool _preferFlatMap;
+    private static bool _preferFlatMap = true;
     // Compress defaults ON (2026-11-19): uses the smooth continuous rail-and-curvature layout
     // with rim-fanned S-curve paths. Toggling it OFF shows exact vanilla 1:1 columns with
     // straight paths. The user's explicit choice persists across sessions.
@@ -78,7 +78,7 @@ internal static class FlatMapConfig
             var legacy = new ConfigFile();
             if (legacy.Load(LegacyPath) == Error.Ok)
             {
-                _preferFlatMap = legacy.GetValue("map", "flat", false).AsBool();
+                _preferFlatMap = legacy.GetValue("map", "flat", true).AsBool();
                 _dumpMapGraph = legacy.GetValue("debug", "dump_map_graph", false).AsBool();
             }
             return;
@@ -91,7 +91,7 @@ internal static class FlatMapConfig
             return;
         }
 
-        _preferFlatMap = cfg.GetValue("map", "flat", false).AsBool();
+        _preferFlatMap = cfg.GetValue("map", "flat", true).AsBool();
         _compressMap = cfg.GetValue("map", "compress", true).AsBool();
         _hideUnreachable = cfg.GetValue("map", "hide_unreachable", false).AsBool();
         _dumpMapGraph = cfg.GetValue("debug", "dump_map_graph", false).AsBool();

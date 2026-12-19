@@ -90,7 +90,7 @@ internal static class PlayFastSettings
             namePrefix: "PlayFastCombat",
             rowLabel: "Play Fast: Combat & End Turn",
             tipTitle: "Play Fast — Combat & End Turn",
-            tipDescription: "Removes dead pauses at combat start and turn switches, rapid-fades turn banners, trims enemy wrapper delays while keeping enemy attack animations readable, and speeds up card draw, shuffles, powers, potions, orbs, and status previews.",
+            tipDescription: "Cuts dead pauses at combat start, turn switches, banners, card draw, shuffles, powers, potions, and orbs while keeping enemy attacks readable.",
             getValue: () => PlayFastConfig.FastCombat,
             setValue: v => PlayFastConfig.FastCombat = v);
 
@@ -103,7 +103,7 @@ internal static class PlayFastSettings
             namePrefix: "PlayFastGameOver",
             rowLabel: "Play Fast: Game Over & Post-Run",
             tipTitle: "Play Fast — Game Over & Post-Run",
-            tipDescription: "Speeds up the Game Over dissolve, score lines, badges, unlock bar, discoveries, and return-to-menu / Timeline transitions so Continue and Main Menu unlock quickly.",
+            tipDescription: "Speeds up the Game Over dissolve, score/unlock tally, and Timeline transitions.",
             getValue: () => PlayFastConfig.FastGameOver,
             setValue: v => PlayFastConfig.FastGameOver = v);
 
@@ -116,7 +116,7 @@ internal static class PlayFastSettings
             namePrefix: "PlayFastRooms",
             rowLabel: "Play Fast: Rooms, Rewards & Transitions",
             tipTitle: "Play Fast — Rooms, Rewards & Transitions",
-            tipDescription: "Speeds up room fades, map travel, start-of-act scroll, post-combat reward delay, campfire rest/smith, shop, events, and treasure animations. Keeps the 0.35s card-reward accidental-click guard.",
+            tipDescription: "Speeds up room fades, map travel, campfires, shops, events, and rewards.",
             getValue: () => PlayFastConfig.FastRooms,
             setValue: v => PlayFastConfig.FastRooms = v);
 

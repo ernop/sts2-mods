@@ -344,7 +344,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         {
             Name = "TrainModeStagingPracticeBtn",
             Text = isCombat ? "Practice Fight" : "Practice Event",
-            TooltipText = "Run an isolated practice attempt using a fresh randomized seed. Real run state stays untouched.",
+            TooltipText = "Practice on a fresh seed.",
             CustomMinimumSize = new Vector2(246f, 52f),
             FocusMode = FocusModeEnum.All,
         };
@@ -356,7 +356,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         {
             Name = "TrainModeStagingEnterRealBtn",
             Text = isCombat ? "Fight for Real" : "Enter Live Event",
-            TooltipText = "Commit and enter the real room once on your actual run seed.",
+            TooltipText = "Enter the real room.",
             CustomMinimumSize = new Vector2(218f, 52f),
             FocusMode = FocusModeEnum.All,
         };
@@ -498,8 +498,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _emptyHintLabel = new Label
         {
             Text = isCombat
-                ? "Predict how much HP you can keep, then try a fresh fight. Only completed first attempts count."
-                : "Play through the event on fresh randomness. Your live choices stay open.",
+                ? "No practice fights logged yet."
+                : "No event trials logged yet.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };

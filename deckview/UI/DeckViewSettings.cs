@@ -90,7 +90,7 @@ internal static class DeckViewSettings
             namePrefix: "DeckViewEnhancedSelection",
             rowLabel: "DeckView: Selection highlight & counter",
             tipTitle: "DeckView — Selection Highlight & Counter",
-            tipDescription: "Strengthens the blue selection outline on card-selection screens and displays a live chosen count (e.g. 8 / 10 selected) alongside the prompt.",
+            tipDescription: "Stronger selection outline and chosen count (e.g. 8 / 10 selected) on card-selection screens.",
             getValue: () => DeckViewConfig.EnhancedSelection,
             setValue: v => DeckViewConfig.EnhancedSelection = v);
 
@@ -103,7 +103,7 @@ internal static class DeckViewSettings
             namePrefix: "DeckViewEnhancedSort",
             rowLabel: "DeckView: Persistent multi-sort",
             tipTitle: "DeckView — Persistent Multi-Sort",
-            tipDescription: "Remembers your Deck View sort order and direction between openings, fixes secondary Obtained and Cost sorting, and shows gentle 1st / 2nd and reversed indicators.",
+            tipDescription: "Remembers your Deck View sort order, fixes secondary sorting, and shows 1st / 2nd / rev indicators.",
             getValue: () => DeckViewConfig.EnhancedSort,
             setValue: v => DeckViewConfig.EnhancedSort = v);
 

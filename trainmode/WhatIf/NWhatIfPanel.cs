@@ -474,7 +474,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         _emptyHintLabel = new Label
         {
-            Text = "Choose a loadout and opponent, then play a fresh fight. Reusing the last seed tests the current selection and does not count as fresh practice.",
+            Text = "No simulations logged yet.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -585,7 +585,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         bool hasSeed = !string.IsNullOrEmpty(_session.AltSeeds.LastAltSeed);
         _simReplayBtn.Visible = hasSeed;
         if (hasSeed)
-            _simReplayBtn.TooltipText = "Play the current choice and target using the previous practice seed. This replay does not count as a fresh attempt.";
+            _simReplayBtn.TooltipText = "Replay using the last practice seed (excluded from fresh stats).";
 
         foreach (Node ch in _targetSectionsBox.GetChildren())
         {

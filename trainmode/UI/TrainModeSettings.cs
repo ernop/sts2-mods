@@ -93,7 +93,7 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeStaging",
             rowLabel: "Training Mode: Room Staging",
             tipTitle: "Training Mode — Combat & Event Staging",
-            tipDescription: "Pause before fights and regular events to inspect a guide or practice on fresh seeds. Shops, rest sites, treasure rooms, Ancients and the Architect open directly.",
+            tipDescription: "Pause before fights and events to check guides or practice on fresh seeds.",
             getValue: () => TrainModeConfig.RoomStagingEnabled,
             setValue: v => TrainModeConfig.RoomStagingEnabled = v);
 
@@ -106,7 +106,7 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeMajorFights",
             rowLabel: "Training Mode: Stage only elites and bosses",
             tipTitle: "Pause before elites and bosses",
-            tipDescription: "When Room Staging is on, skip the prompt for regular fights and events. You can still refight a completed combat.",
+            tipDescription: "Skip staging prompts for normal fights and events.",
             getValue: () => TrainModeConfig.MajorFightsOnly,
             setValue: v => TrainModeConfig.MajorFightsOnly = v);
 
@@ -118,8 +118,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeWhatIf",
             rowLabel: "Training Mode: What-If Simulator",
-            tipTitle: "Training Mode — Decision-Point What-If Simulator",
-            tipDescription: "Adds a Simulate Fight button to Card Rewards, Rewards, Shops, Rest Sites, and Events so you can test choices against possible opponents on fresh seeds. At events this tests your current deck.",
+            tipTitle: "Training Mode — What-If Simulator",
+            tipDescription: "Adds Simulate Fight to decision screens so you can test choices against upcoming fights.",
             getValue: () => TrainModeConfig.WhatIfSimEnabled,
             setValue: v => TrainModeConfig.WhatIfSimEnabled = v);
 
@@ -131,8 +131,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeMapPredictor",
             rowLabel: "Training Mode: Map Hover Predictor",
-            tipTitle: "Training Mode — Map estimates",
-            tipDescription: "Shows estimates for reachable rooms using public pools and run history. Later floors can depend on your route.",
+            tipTitle: "Training Mode — Map Estimates",
+            tipDescription: "Shows room odds on map hover from public pools.",
             getValue: () => TrainModeConfig.MapHoverPredictorEnabled,
             setValue: v => TrainModeConfig.MapHoverPredictorEnabled = v);
 
@@ -144,8 +144,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeMonsterGraph",
             rowLabel: "Training Mode: Combat Monster Graph",
-            tipTitle: "Training Mode — Monster Behavior Graph on Hover",
-            tipDescription: "Automatically displays a visual state-machine graph of a monster's moves, odds, branches, and current active state when hovering over enemies in combat (or enemy portraits in Staging/What-If). Hides automatically while targeting a card.",
+            tipTitle: "Training Mode — Monster Behavior Graph",
+            tipDescription: "Shows a monster's move pattern and odds on hover.",
             getValue: () => TrainModeConfig.MonsterHoverGraphEnabled,
             setValue: v => TrainModeConfig.MonsterHoverGraphEnabled = v);
 
@@ -157,8 +157,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeRefight",
             rowLabel: "Training Mode: Post-Fight Refight",
-            tipTitle: "Training Mode — Post-Fight Refight Analyzer",
-            tipDescription: "Replay a completed fight with its original seed or a fresh one. The real outcome always stands.",
+            tipTitle: "Training Mode — Post-Fight Refight",
+            tipDescription: "Replay a completed fight on its original seed or a fresh one.",
             getValue: () => TrainModeConfig.PostFightRefightEnabled,
             setValue: v => TrainModeConfig.PostFightRefightEnabled = v);
 

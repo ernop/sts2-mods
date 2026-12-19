@@ -155,7 +155,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             {
                 Name = "TrainModeShopRefillNotice",
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                TooltipText = "Replacement shop items roll from the real seed when you buy in the real shop. Buy first, then reopen Sim Shop Package to test the newly revealed stock.",
+                TooltipText = "Tests visible stock only; replacement items aren't previewed.",
             };
             refillPanel.AddThemeStyleboxOverride("panel", TrainModeStyle.MakeFlatBox(
                 new Color("261E11"), new Color("A87E32"), borderWidth: 1, radius: 5, padH: 10, padV: 6));
@@ -163,7 +163,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
 
             var refillLbl = new Label
             {
-                Text = $"{relicName}: testing visible stock only — replacement items roll on real purchase and are not previewed.",
+                Text = $"{relicName}: visible stock only.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };

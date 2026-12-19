@@ -248,7 +248,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         {
             Name = "TrainModeRefightAltSeedBtn",
             Text = "Fresh seed",
-            TooltipText = "Replay this pre-combat snapshot on a fresh alternative seed without changing your real run.",
+            TooltipText = "Replay on a fresh seed.",
             CustomMinimumSize = new Vector2(210f, 50f),
             FocusMode = FocusModeEnum.All,
         };
@@ -260,7 +260,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         {
             Name = "TrainModeRefightSameSeedBtn",
             Text = "Original seed",
-            TooltipText = "Replay this pre-combat snapshot on the real fight's own seed to test another line.",
+            TooltipText = "Replay on the original seed.",
             CustomMinimumSize = new Vector2(180f, 50f),
             FocusMode = FocusModeEnum.All,
         };
@@ -272,7 +272,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         {
             Name = "TrainModeRefightCloseBtn",
             Text = "Close",
-            TooltipText = "Return to the real run. Practice never changes the result.",
+            TooltipText = "Return to your run.",
             CustomMinimumSize = new Vector2(110f, 50f),
             FocusMode = FocusModeEnum.All,
         };
@@ -305,14 +305,14 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
         var hdr = new Label
         {
-            Text = "Fight history · Practice leaves the real result unchanged",
+            Text = "Fight history",
         };
         TrainModeStyle.ApplyLabelStyle(hdr, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
         vbox.AddChild(hdr);
 
         _emptyHintLabel = new Label
         {
-            Text = "Use the original seed to test a different decision. Use fresh seeds to see how often it works.",
+            Text = "No refights logged yet.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };

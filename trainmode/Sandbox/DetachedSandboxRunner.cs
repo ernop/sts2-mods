@@ -46,7 +46,7 @@ internal static class DetachedSandboxRunner
         {
             Name = "TrainModeExitPracticeDialog",
             Title = "Cancel practice?",
-            DialogText = "Leave this trial and return to your run? Your run will stay unchanged.",
+            DialogText = "Leave this practice trial?",
             OkButtonText = "Leave practice",
             CancelButtonText = "Keep playing",
         };
@@ -234,7 +234,7 @@ internal static class DetachedSandboxRunner
         {
             Name = "TrainModeEndSandboxButton",
             Text = "End Test",
-            TooltipText = "Keep a partial result in history. It will not count toward completed results.",
+            TooltipText = "Stop and log a partial result.",
             CustomMinimumSize = new Vector2(88f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
@@ -246,7 +246,7 @@ internal static class DetachedSandboxRunner
         {
             Name = "TrainModeCancelSandboxButton",
             Text = "Cancel",
-            TooltipText = "Mark this trial cancelled and exclude it from results.",
+            TooltipText = "Discard this trial from results.",
             CustomMinimumSize = new Vector2(74f, 30f),
             FocusMode = Control.FocusModeEnum.None,
         };
