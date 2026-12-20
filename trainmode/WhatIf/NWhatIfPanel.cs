@@ -390,7 +390,10 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         {
             Name = "TrainModeWhatIfTargetSelect",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(240f, 46f),
+            CustomMinimumSize = new Vector2(200f, 46f),
+            FitToLongestItem = false,
+            ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             FocusMode = FocusModeEnum.All,
         };
         for (int i = 0; i < _targets.Count; i++)
@@ -666,8 +669,12 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             TrainModeStyle.ApplyButtonTextStyle(btn, TrainModeStyle.SizeCaption, sel ? TrainModeStyle.Gold : TrainModeStyle.Cream, TrainModeStyle.Gold);
         }
 
-        if (_targets.Count > 0 && _targetSelect.Selected != _session.SelectedTargetIndex)
-            _targetSelect.Select(_session.SelectedTargetIndex);
+        if (_targets.Count > 0)
+        {
+            if (_targetSelect.Selected != _session.SelectedTargetIndex)
+                _targetSelect.Select(_session.SelectedTargetIndex);
+            _targetSelect.TooltipText = _targets[_session.SelectedTargetIndex].Label;
+        }
         if (_enemyHpSelect.Selected != _session.SelectedHpMultiplierIndex)
             _enemyHpSelect.Select(_session.SelectedHpMultiplierIndex);
 

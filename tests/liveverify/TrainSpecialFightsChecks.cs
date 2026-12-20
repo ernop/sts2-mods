@@ -174,6 +174,9 @@ internal static class TrainSpecialFightsChecks
                     Control? portrait = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetPortrait");
                     ctx.Assert(portrait != null && portrait.Visible,
                         "Multi-Elite All-3 target should display visible portrait frame");
+                    Button? simBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
+                    ctx.Assert(simBtn != null && simBtn.GetGlobalRect().End.X <= panel.GetGlobalRect().End.X + 1f,
+                        $"Long Multi-Elite All-3 label pushed TrainModeWhatIfSimFresh outside panel ({simBtn?.GetGlobalRect().End.X:F1} > {panel.GetGlobalRect().End.X:F1})");
                 }
             }
 
