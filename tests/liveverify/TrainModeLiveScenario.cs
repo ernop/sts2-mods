@@ -1074,11 +1074,13 @@ internal static class TrainModeLiveScenario
             if (trialTable != null)
             {
                 List<string> headerAndBtnTexts = CollectVisibleHeaderAndLabelTexts(trialTable);
-                foreach (string col in new[] { "#", "Result", "HP", "Enemy HP", "Turns", "Potions", "Changes" })
+                foreach (string col in new[] { "#", "Result", "HP", "Enemy HP", "Turns", "Changes" })
                 {
                     ctx.Assert(headerAndBtnTexts.Any(t => t.StartsWith(col, StringComparison.Ordinal)),
                         $"Staging trial datatable missing header '{col}' (saw: {string.Join(" | ", headerAndBtnTexts)})");
                 }
+                ctx.Assert(!headerAndBtnTexts.Any(t => string.Equals(t, "Potions", StringComparison.Ordinal)),
+                    $"Staging trial datatable should merge Potions into Changes (saw: {string.Join(" | ", headerAndBtnTexts)})");
                 Node? rowsNode = LiveVerifyContext.FindControlByName(trialTable, "TrialRows");
                 ctx.Assert(rowsNode != null && rowsNode.GetChildCount() == 1,
                     $"Staging TrialRows expected 1 row, got {rowsNode?.GetChildCount() ?? -1}");
@@ -1436,6 +1438,41 @@ internal static class TrainModeLiveScenario
                                     TrainSpecialFightsChecks.SelectHp(ctx, refightOverlay, refightHp, 0);
                                     await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
                                     ctx.Assert(rfRows?.GetChildCount() == 3, "Scaled original seed leaked into 1x history");
+                                }
+
+                                // Complete one 1x alt-seed refight with -14 HP combat damage (-8 HP net after Burning Blood +6)
+                                // to verify the redesigned red-to-green HP distribution plot & summary
+                                Button? rfWinAltBtn = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightAltSeedBtn");
+                                ctx.ClickButton(rfWinAltBtn, "TrainModeRefightAltSeedBtn (completed victory)");
+                                bool rfWinStarted = await ctx.WaitUntilAsync(
+                                    () => isSandbox() && CombatManager.Instance.IsInProgress &&
+                                          (CombatManager.Instance.DebugOnlyGetState()?.Enemies.Any(e => e.IsAlive) == true),
+                                    12000,
+                                    "Refight completed-victory sandbox combat");
+                                if (rfWinStarted)
+                                {
+                                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                                    CombatState sbCs = CombatManager.Instance.DebugOnlyGetState()!;
+                                    Creature sbPlayer = sbCs.PlayerCreatures.Single();
+                                    sbPlayer.SetCurrentHpInternal(Math.Max(1, sbPlayer.CurrentHp - 14));
+                                    await CreatureCmd.Kill(sbCs.Enemies.Where(e => e.IsAlive).ToList(), force: true);
+                                    await CombatManager.Instance.CheckWinCondition();
+                                    bool rfWinRestored = await ctx.WaitUntilAsync(
+                                        () => !isSandbox() && GodotObject.IsInstanceValid(refightOverlay) && refightOverlay.Visible,
+                                        12000,
+                                        "NRefightOverlay to restore after completed refight victory");
+                                    if (rfWinRestored)
+                                    {
+                                        await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                        List<string> rfPlotTexts = CollectVisibleLabelTexts(refightOverlay);
+                                        ctx.Assert(rfPlotTexts.Any(t => t.Contains("Distribution of HP loss in this fight", StringComparison.Ordinal)),
+                                            $"Refight plot missing title (saw: {string.Join(" | ", rfPlotTexts)})");
+                                        ctx.Assert(rfPlotTexts.Any(t => t.Contains("average HP change: -8.0 HP", StringComparison.Ordinal)),
+                                            $"Refight strip missing average HP change (saw: {string.Join(" | ", rfPlotTexts)})");
+                                        ctx.Assert(rfPlotTexts.Any(t => string.Equals(t, "Refight", StringComparison.Ordinal)),
+                                            $"Refight table missing 'Refight' source badge (saw: {string.Join(" | ", rfPlotTexts)})");
+                                        ctx.SaveDebugScreenshot(refightOverlay, "refight_with_plot");
+                                    }
                                 }
 
                                 Button? rfClose = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightCloseBtn");

@@ -284,8 +284,10 @@ internal static class EncounterModel_GetAssetPaths_SpecialFightPatch
             paths.UnionWith(comp.ExtraAssetPaths);
             if (comp.HasScene)
                 paths.Add(SpecialFightSession.GetEncounterScenePath(comp));
+            // MonsterModel.AssetPaths calls GenerateMoveStateMachine(), which asserts mutable on
+            // monsters (e.g. TerrorEel, DecimillipedeSegment) that assign move-state properties.
             foreach (MonsterModel possible in comp.AllPossibleMonsters)
-                paths.UnionWith(possible.CanonicalInstance.AssetPaths);
+                paths.UnionWith(possible.CanonicalInstance.ToMutable().AssetPaths);
         }
         __result = paths;
     }

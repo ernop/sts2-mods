@@ -989,7 +989,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 float realLeft = ClampedLeft(rx, realW);
                 bool overlapsAvg = realLeft < avgLeft + avgW + 8f && avgLeft < realLeft + realW + 8f;
                 float realBaseline = overlapsAvg ? y - 34f : y - 17f;
-                if (overlapsAvg)
+                if (overlapsAvg && (rx < avgLeft - 4f || rx > avgLeft + avgW + 4f))
                     DrawLine(new Vector2(rx, y - 10f), new Vector2(rx, realBaseline + 3f), TrainModeStyle.HealAqua with { A = 0.65f }, 1.5f);
                 DrawString(font, new Vector2(realLeft, realBaseline), realLabel, HorizontalAlignment.Left, -1, fs, TrainModeStyle.HealAqua);
             }
@@ -1475,7 +1475,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         AddChild(headerPanel);
 
         _headerRow = new HBoxContainer();
-        _headerRow.AddThemeConstantOverride("separation", 10);
+        _headerRow.AddThemeConstantOverride("separation", 18);
         headerPanel.AddChild(_headerRow);
 
         _rowsBox = new VBoxContainer
@@ -1692,7 +1692,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         rowPanel.Connect(Control.SignalName.MouseExited, Callable.From(() => rowPanel.AddThemeStyleboxOverride("panel", normalStyle)));
 
         var hbox = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
-        hbox.AddThemeConstantOverride("separation", 10);
+        hbox.AddThemeConstantOverride("separation", 18);
         rowPanel.AddChild(hbox);
 
         bool cancelled = s.IsCancelledEffective;
