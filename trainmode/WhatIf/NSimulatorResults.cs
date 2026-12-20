@@ -19,7 +19,6 @@ internal sealed partial class NSimulatorResults : PanelContainer
     private readonly HashSet<string> _collapsedTargets = new(StringComparer.Ordinal);
 
     private NMatchScopeBar _scopeBar = null!;
-    private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
     private Label _emptyHintLabel = null!;
     private ScrollContainer _targetSectionsScroll = null!;
     private VBoxContainer _targetSectionsBox = null!;
@@ -29,7 +28,7 @@ internal sealed partial class NSimulatorResults : PanelContainer
         _panel = panel;
         _runState = runState;
         _session = session;
-        SizeFlagsVertical = SizeFlags.ExpandFill;
+        SizeFlagsVertical = SizeFlags.ShrinkBegin;
         TrainModeStyle.StyleCardPanel(this, TrainModeStyle.CardBorder, radius: 8, padH: 16, padV: 12);
         var resultsVbox = new VBoxContainer
         {
@@ -45,25 +44,19 @@ internal sealed partial class NSimulatorResults : PanelContainer
 
         var resultsTitle = new Label
         {
-            Text = "Results by Target",
+            Text = "Results by opponent",
             VerticalAlignment = VerticalAlignment.Center,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         TrainModeStyle.ApplyLabelStyle(resultsTitle, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
         resultsHeader.AddChild(resultsTitle);
 
-        _scopeBar = new NMatchScopeBar();
-        _scopeBar.ScopeChanged += scope =>
-        {
-            _activeScope = scope;
-            _panel.RefreshScorecard();
-        };
-        _scopeBar.Visible = _session.Historical == null;
+        _scopeBar = new NMatchScopeBar(compact: true);
+        _scopeBar.ScopeChanged += _ => _panel.RefreshScorecard();
         resultsHeader.AddChild(_scopeBar);
 
         _emptyHintLabel = new Label
         {
-            Text = "No fights with this starting HP and potion belt.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -117,16 +110,20 @@ internal sealed partial class NSimulatorResults : PanelContainer
         }
         List<SandboxRunSummary> merged = TrialTableLogic.MergeWithMatches(sessionHistory, matches);
         _scopeBar.UpdateCounts(sessionHistory.Count, merged.Count);
+        _scopeBar.Visible = _session.Historical == null && merged.Count > 0;
         IReadOnlyList<SandboxRunSummary> displayed =
-            _activeScope == StateMatchScope.ExactState ? merged : sessionHistory;
+            _scopeBar.ActiveScope == StateMatchScope.ExactState ? merged : sessionHistory;
 
         bool hasDisplayed = displayed.Count > 0;
+        _emptyHintLabel.Text = _session.AltSeeds.History.Count == 0
+            ? "Practice leaves the live run unchanged. Only completed fights on fresh seeds count toward averages."
+            : "No attempts match this starting HP, deck and potion belt.";
         _emptyHintLabel.Visible = !hasDisplayed;
         _targetSectionsScroll.Visible = hasDisplayed;
         if (!hasDisplayed)
             return;
 
-        bool showSourceCol = _activeScope != StateMatchScope.CurrentSession || displayed.Any(s => s.IsReplay);
+        bool showSourceCol = _scopeBar.ActiveScope != StateMatchScope.CurrentSession || displayed.Any(s => s.IsReplay);
         SandboxRunSummary? latestTrial = sessionHistory.LastOrDefault();
         List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> groups =
             TrialTableLogic.GroupByTarget(displayed);

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Save;
@@ -18,6 +19,7 @@ using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -153,12 +155,25 @@ internal static class TrainSimulatorChecks
         ctx.Assert(startingHp.Text == originalHp, "Single HP adjustment did not reverse");
         ctx.ClickButton(Find(panel!, "TrainModeHpStep-5"), "Reduce practice HP");
         ctx.ClickButton(Find(panel!, "TrainModeHpReset"), "Reset practice HP");
-        var potion = PotionFactory.GetPotionOptions(me).First();
-        string option = $"TrainModeTestPotion_{potion.Id.Entry}";
         ctx.ClickButton(Find(panel!, "TrainModeAddPotion"), "Open potion picker");
-        ctx.ClickButton(Find(panel!, option), "Add test potion");
+        var potionSearch = (LineEdit)LiveVerifyContext.FindControlByName(panel, "TrainModePotionSearch")!;
+        var potionEmpty = LiveVerifyContext.FindControlByName(panel, "TrainModePotionEmpty")!;
+        var options = panel!.FindChildren("TrainModeTestPotion_*", "Button", true, false).OfType<Button>().ToArray();
+        var chosen = options.First(b => options.Count(o => o.Text.Contains(b.Text, StringComparison.CurrentCultureIgnoreCase)) == 1);
+        string option = chosen.Name;
+        var potion = PotionFactory.GetPotionOptions(me).First(p => $"TrainModeTestPotion_{p.Id.Entry}" == option);
+        ctx.Assert(potionSearch.HasFocus(), "Potion search did not receive keyboard focus");
+        potionSearch.Text = "NO_SUCH_POTION";
+        potionSearch.EmitSignal(LineEdit.SignalName.TextChanged, potionSearch.Text);
+        ctx.Assert(potionEmpty.IsVisibleInTree() && options.All(o => !o.IsVisibleInTree()), "Missing no-match potion state");
+        potionSearch.Text = $"  {chosen.Text}  ";
+        potionSearch.EmitSignal(LineEdit.SignalName.TextChanged, potionSearch.Text);
+        potionSearch.EmitSignal(LineEdit.SignalName.TextSubmitted, potionSearch.Text);
+        ctx.Assert(!potionSearch.IsVisibleInTree(), "Enter did not select a unique potion");
         ctx.ClickButton(Find(panel!, "TrainModeRemovePotion_0"), "Remove test potion");
         ctx.ClickButton(Find(panel!, "TrainModeAddPotion"), "Reopen potion picker");
+        ctx.Assert(potionSearch.Text == "" && !potionEmpty.Visible && options.All(o => o.IsVisibleInTree()),
+            "Reopened potion picker retained stale results");
         ctx.ClickButton(Find(panel!, option), "Restore test potion");
         var rows = OpenTargets(ctx, panel!);
         var search = (LineEdit)LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSearch")!;
@@ -168,6 +183,9 @@ internal static class TrainSimulatorChecks
             search.Text = text;
             search.EmitSignal(LineEdit.SignalName.TextChanged, text);
         }
+        Filter(rm.DebugOnlyGetState()!.Act.Title.GetFormattedText() + " Boss");
+        ctx.Assert(rows.Any(r => r.IsVisibleInTree() && r.Text.StartsWith("Act Boss: ", StringComparison.Ordinal)),
+            "The current act's boss was missing from act-name search");
         Filter("NO_SUCH_ENCOUNTER");
         await LiveVerifyContext.AwaitFrames(panel!, 2);
         ctx.Assert(empty.IsVisibleInTree() && rows.All(r => !r.IsVisibleInTree()) &&
@@ -195,9 +213,15 @@ internal static class TrainSimulatorChecks
         ctx.ClickButton(Find(NRun.Instance, "TrainModeEndSandboxButton"), "End map trial");
         if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel!,
                 20000, "Restored map simulator")) return;
+        var latest = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeLatestResult")!;
+        string result = latest.Text;
         ctx.ClickButton(Find(panel!, "TrainModeRemovePotion_0"), "Return to baseline potions");
         ctx.Assert(LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_0") == null,
             "Adjusted potion trial appeared in baseline history");
+        ctx.Assert(result.Contains("HP left") && latest.Text == result &&
+            LiveVerifyContext.FindControlByName(panel, "TrainModeResultContext") is Label hint &&
+            hint.IsVisibleInTree() && hint.Text.Contains("Previous setup") && Find(panel!, "TrainModeResultsJump") == null,
+            "Changing the belt lost or misrepresented the last result");
         ctx.ClickButton(Find(panel!, "TrainModeWhatIfClose"), "Close map simulator");
         await LiveVerifyContext.AwaitFrames(map, 2);
         ctx.Assert(ActiveScreenContext.Instance.IsCurrent(map) && map.IsOpen && map.IsTravelEnabled == travel,
@@ -266,6 +290,9 @@ internal static class TrainSimulatorChecks
             if (!ctx.ClickButton(Find(menu, "TrainModeWhatIfButton"), "History simulator")) return;
             var panel = (Control)NModalContainer.Instance!.OpenModal!;
             ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Past run simulator");
+            ctx.Assert(((Label)LiveVerifyContext.FindControlByName(panel, "TrainModeTargetOdds")!).Text
+                .Contains("Final encounter") && Find(panel, "TrainModeWhatIfTargetSelect")!.Text.Contains(encounter.Title.GetFormattedText()),
+                "Past run did not select its recorded final opponent");
             menu.VisibilityChanged += CheckHistoryProfile;
             ctx.ClickButton(Find(panel, "TrainModeWhatIfSimFresh"), "Simulate recorded defeat");
             if (!await ctx.WaitUntilAsync(() => NRun.Instance != null && CombatManager.Instance.IsInProgress,
@@ -273,7 +300,8 @@ internal static class TrainSimulatorChecks
             var rm = RunManager.Instance;
             var state = rm.DebugOnlyGetState()!;
             var me = LocalContext.GetMe(state)!;
-            ctx.Assert(!rm.ShouldSave && state.AscensionLevel == 1 && me.Creature.CurrentHp == 66 &&
+            ctx.Assert(!rm.ShouldSave && ((CombatRoom)state.CurrentRoom!).Encounter.Id == encounter.Id &&
+                state.AscensionLevel == 1 && me.Creature.CurrentHp == 66 &&
                 me.MaxPotionCount == 4 && me.Gold == 122 && me.Deck.Cards.Count == sp.Deck.Count &&
                 me.Character.Id == sp.CharacterId && me.PotionSlots[2]?.Id == potionId &&
                 me.Deck.Cards.Select(c => c.CurrentUpgradeLevel).SequenceEqual(sp.Deck.Select(c => c.CurrentUpgradeLevel)) &&
@@ -284,6 +312,8 @@ internal static class TrainSimulatorChecks
             if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel,
                     20000, "Return to history simulator")) return;
             ctx.Assert(hostTransitions == 2, "Expected one history suspension and one restoration");
+            await VerifyComparisonAsync(ctx, panel);
+            ctx.Assert(hostTransitions == 6, "Each compared attempt should suspend and restore the history exactly once");
             ctx.ClickButton(Find(panel, "TrainModeWhatIfClose"), "Close history simulator");
             await LiveVerifyContext.AwaitFrames(menu, 2);
             ctx.Assert(NGame.Instance!.MainMenu == menu && ActiveScreenContext.Instance.IsCurrent(screen) &&
@@ -298,6 +328,59 @@ internal static class TrainSimulatorChecks
             if (previous == null) SaveManager.ClearInstanceForTesting();
             else SaveManager.MockInstanceForTesting(previous);
         }
+    }
+
+    private static async Task VerifyComparisonAsync(LiveVerifyContext ctx, Control panel)
+    {
+        Control Get(string name) => LiveVerifyContext.FindControlByName(panel, name)!;
+        ctx.Assert(!Get("TrainModeCompareAttempts").IsVisibleInTree(), "One attempt offered a comparison");
+        string? seed = null;
+        foreach (bool replay in new[] { false, true })
+        {
+            string button = replay ? "TrainModeWhatIfSimReplay" : "TrainModeWhatIfSimFresh";
+            if (!ctx.ClickButton(Find(panel, button), button)) return;
+            if (!await ctx.WaitUntilAsync(() => CombatManager.Instance.IsInProgress &&
+                NCombatRoom.Instance?.Ui.EndTurnButton?.IsEnabled == true, 20000, "history comparison turn")) return;
+            var rm = RunManager.Instance;
+            if (!ctx.Assert(!rm.ShouldSave, "Comparison test requires a private run")) return;
+            string current = rm.DebugOnlyGetState()!.Rng.StringSeed;
+            if (replay) ctx.Assert(seed == current, "Comparison replay changed the draw");
+            seed = current;
+            var combat = CombatManager.Instance.DebugOnlyGetState()!;
+            var player = combat.PlayerCreatures.Single();
+            player.SetCurrentHpInternal(player.CurrentHp - (replay ? 10 : 15));
+            await CreatureCmd.Kill(combat.Enemies.Where(e => e.IsAlive).ToList(), force: true);
+            await CombatManager.Instance.CheckWinCondition();
+            if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel &&
+                Find(panel, button)?.Disabled == false, 20000, "completed history fight")) return;
+            await LiveVerifyContext.AwaitFrames(panel, 3);
+        }
+        var context = (Label)Get("TrainModeResultContext");
+        var detail = (Label)Get("TrainModeAttemptDifference");
+        var toggle = (Button)Get("TrainModeCompareAttempts");
+        var rows = Get("TrialRows");
+        ctx.Assert(context.IsVisibleInTree() && context.Text.Contains("Same seed") &&
+            context.Text.Contains("5 more HP left") && detail.Text.StartsWith("#3 vs #2") &&
+            detail.Text.Contains("5 more HP left") && rows.GetChildCount() == 3,
+            $"Replay difference or original rows incorrect: {context.Text} / {detail.Text}");
+        if (!ctx.ClickButton(toggle, "Compare attempts")) return;
+        await LiveVerifyContext.AwaitFrames(panel, 3);
+        var first = (OptionButton)Get("TrainModeCompareFirst");
+        var second = (OptionButton)Get("TrainModeCompareSecond");
+        ctx.Assert(rows.GetChildCount() == 2 && first.Selected == 2 && second.Selected == 1 &&
+            detail.GetGlobalRect().HasArea() && !detail.GetGlobalRect().Intersects(second.GetGlobalRect()) &&
+            panel.GetGlobalRect().Encloses(detail.GetGlobalRect()), "Pair selection or layout incorrect");
+        ctx.SaveDebugScreenshot(panel, "simulator_pair");
+        first.Select(1);
+        first.EmitSignal(OptionButton.SignalName.ItemSelected, 1);
+        ctx.Assert(second.Selected == 2 && detail.Text.Contains("5 less HP left"), "Reversing the pair did not reverse HP");
+        second.Select(0);
+        second.EmitSignal(OptionButton.SignalName.ItemSelected, 0);
+        ctx.Assert(detail.Text.Contains("Different seeds") && detail.Text.Contains("Stopped") &&
+            !detail.Text.Contains("HP left"), "A stopped attempt received a win delta");
+        ctx.ClickButton(toggle, "Full history");
+        ctx.Assert(rows.GetChildCount() == 3 && !first.Visible && !second.Visible, "Full history was not restored");
+        ctx.LogInfo("Compared fresh and replay wins, reversed the pair and restored three history rows");
     }
 
     internal static async Task VerifyGameOverAsync(LiveVerifyContext ctx)

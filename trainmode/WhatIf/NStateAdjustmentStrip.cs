@@ -69,7 +69,8 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
         belt.AddChild(_icons);
         _add = NPickerPopup.Action("+ Test potion", BuildPotionList, "TrainModeAddPotion");
         belt.AddChild(_add);
-        _picker = new NPickerPopup(panel, _add, "Test potions") { Name = "TrainModePotionPicker" };
+        _picker = new NPickerPopup(panel, _add, "Test potions", "Potion", "Potion name", "No matching potions")
+            { Name = "TrainModePotionPicker" };
         TreeEntered += Subscribe;
         TreeExiting += Unsubscribe;
         Refresh();
@@ -173,42 +174,26 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
         _add.Disabled = _disabled || blocked || Available <= 0;
     }
 
-    private LineEdit? _search;
-
     private void BuildPotionList()
     {
-        if (_search == null)
+        if (_picker.Rows.GetChildCount() != 0) return;
+        foreach (var potion in PotionFactory.GetPotionOptions(_player).DistinctBy(p => p.Id).OrderBy(Title))
         {
-            _search = new LineEdit { Name = "TrainModePotionSearch", PlaceholderText = "Potion name", ClearButtonEnabled = true };
-            _picker.Body.AddChild(_search);
-            _picker.Body.MoveChild(_search, 1);
-            foreach (var potion in PotionFactory.GetPotionOptions(_player).DistinctBy(p => p.Id).OrderBy(Title))
+            var button = NPickerPopup.ChoiceButton(Title(potion), $"TrainModeTestPotion_{potion.Id.Entry}");
+            button.Alignment = HorizontalAlignment.Left;
+            button.Icon = potion.Image;
+            button.ExpandIcon = true;
+            button.AddThemeConstantOverride("icon_max_width", 44);
+            button.CustomMinimumSize = new Vector2(0, 56);
+            _picker.AddChoice(button, button, button.Text, () =>
             {
-                var button = NPickerPopup.Action(Title(potion), () =>
-                {
-                    if (Available <= 0) throw new InvalidOperationException("No free potion slot.");
-                    _added.Add(potion);
-                    _picker.Close();
-                    UpdateState();
-                }, $"TrainModeTestPotion_{potion.Id.Entry}");
-                button.Alignment = HorizontalAlignment.Left;
-                button.Icon = potion.Image;
-                button.ExpandIcon = true;
-                button.AddThemeConstantOverride("icon_max_width", 44);
-                button.CustomMinimumSize = new Vector2(0, 56);
-                _picker.Rows.AddChild(button);
-                AddTip(button, potion);
-            }
-            _search.TextChanged += filter =>
-            {
-                foreach (var button in _picker.Rows.GetChildren().OfType<Button>())
-                    button.Visible = button.Text.Contains(filter, StringComparison.CurrentCultureIgnoreCase);
-                _picker.Scroll.ScrollVertical = 0;
-            };
+                if (Available <= 0) throw new InvalidOperationException("No free potion slot.");
+                _added.Add(potion);
+                _picker.Close();
+                UpdateState();
+            });
+            AddTip(button, potion);
         }
-        _search.Text = "";
-        _search.EmitSignal(LineEdit.SignalName.TextChanged, "");
-        _search.GrabFocus();
     }
 
     internal WhatIfCandidate Apply(WhatIfCandidate choice)

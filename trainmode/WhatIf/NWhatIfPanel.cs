@@ -46,8 +46,15 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private readonly Label _latest = new()
     {
         Name = "TrainModeLatestResult", ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-        SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalAlignment = VerticalAlignment.Center,
+        MouseFilter = MouseFilterEnum.Stop, VerticalAlignment = VerticalAlignment.Center,
     };
+    private readonly Label _comparisonHint = new()
+    {
+        Name = "TrainModeResultContext", ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+        MouseFilter = MouseFilterEnum.Stop,
+    };
+    private string? _lastPlayedId;
+    private bool _hasResults;
     private Button _jump = null!;
     private Label _errorLabel = null!;
     private NShopPackageBuilder? _shopBuilder;
@@ -196,8 +203,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             titleLbl.CustomMinimumSize = new Vector2(Math.Min(MathF.Ceiling(textWidth) + 4f, topRow.Size.X / 3f), 0);
         }
         topRow.Resized += FitTitle;
+        var feedback = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkCenter,
+        };
+        feedback.AddThemeConstantOverride("separation", 0);
         TrainModeStyle.ApplyLabelStyle(_latest, TrainModeStyle.SizeTableCell, TrainModeStyle.Cream, bold: true);
-        topRow.AddChild(_latest);
+        TrainModeStyle.ApplyLabelStyle(_comparisonHint, TrainModeStyle.SizeCaption, TrainModeStyle.LightSlate);
+        feedback.AddChild(_latest);
+        feedback.AddChild(_comparisonHint);
+        topRow.AddChild(feedback);
         _jump = NPickerPopup.Action("Results", JumpToSection, "TrainModeResultsJump");
         _jump.CustomMinimumSize = new Vector2(116, 40);
         topRow.AddChild(_jump);
@@ -360,7 +375,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private void UpdateJump()
     {
         var bar = _scroll.GetVScrollBar();
-        _jump.Visible = _latest.Text.Length > 0 && bar.MaxValue > bar.Page;
+        _jump.Visible = _hasResults && bar.MaxValue > bar.Page;
         _jump.Text = AtResults ? "Setup" : "Results";
     }
 
@@ -403,18 +418,36 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     {
         List<SandboxRunSummary> sessionHistory = DecisionHistory();
         // The previous draw stays available when HP, the choice or the belt changes.
-        bool hasSeed = _session.AltSeeds.LastAltSeed != null;
-        _simReplayBtn.Visible = hasSeed;
-        if (hasSeed)
-            _simReplayBtn.TooltipText = "Replay using the last practice seed (excluded from fresh stats).";
+        var previous = TrialComparison.LastPractice(_session.AltSeeds.History);
+        _simReplayBtn.Visible = previous != null;
+        if (previous != null)
+            _simReplayBtn.TooltipText = $"Seed from {TrialTableLogic.ChoiceName(previous.CandidateLabel)} vs {previous.TargetName}. " +
+                "The current setup applies. Replays stay out of fresh averages.";
 
+        _hasResults = sessionHistory.Count > 0;
         _results.Refresh(sessionHistory);
-        // Keep the actual roll and choice visible even when the controls now describe the next fight.
-        var last = sessionHistory.LastOrDefault();
+        // HP and potion changes filter the history, but must not silently replace the last result.
+        var last = _lastPlayedId == null ? sessionHistory.LastOrDefault() :
+            _session.AltSeeds.History.Single(t => t.TrialId == _lastPlayedId);
         _latest.Text = last == null ? "" : TrialTableLogic.FormatLatestResult(last);
         _latest.TooltipText = _latest.Text;
         if (last != null) _latest.AddThemeColorOverride("font_color", TrainModeStyle.OutcomeColor(last));
+        _comparisonHint.Text = ResultContext(last, sessionHistory);
+        _comparisonHint.TooltipText = _comparisonHint.Text;
+        _comparisonHint.Visible = _comparisonHint.Text.Length > 0;
         UpdateJump();
+    }
+
+    private static string ResultContext(SandboxRunSummary? last, IReadOnlyList<SandboxRunSummary> history)
+    {
+        if (last == null) return "";
+        if (!history.Any(t => TrialTableLogic.IsSameTrial(t, last)))
+            return "Previous setup · Results below match the current HP and potions.";
+        if (!last.IsReplay || last.IsCancelledEffective || string.IsNullOrEmpty(last.ParentTrialId)) return "";
+        var parent = history.SingleOrDefault(t => t.TrialId == last.ParentTrialId);
+        if (parent == null || parent.IsCancelledEffective) return "Replay excluded from fresh averages";
+        if (parent.EncounterId != last.EncounterId) return $"Seed reused from {parent.TargetName} · Different fight";
+        return $"{AttemptPair.Describe(last, parent)} · Previous choice was {TrialTableLogic.ChoiceName(parent.CandidateLabel)}";
     }
 
     private async Task<SandboxRunSummary> RunDetachedAsync(SandboxScenario scenario)
@@ -499,6 +532,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             if (_closed || !GodotObject.IsInstanceValid(this) || !IsInsideTree())
                 return;
             _session.AltSeeds.RecordSummary(summary);
+            _lastPlayedId = summary.TrialId;
             _results.ShowLatest(summary);
             RefreshScorecard();
         }

@@ -31,6 +31,58 @@ internal enum TrialSortColumn
 
 internal sealed record IndexedTrial(int TrialNumber, SandboxRunSummary Summary);
 
+// Numbers come from the complete history, before exclusions or column sorting.
+internal sealed record AttemptPair(IndexedTrial First, IndexedTrial Second)
+{
+    internal static AttemptPair? Select(IReadOnlyList<IndexedTrial> attempts, SandboxRunSummary? latest)
+    {
+        if (attempts.Count < 2) return null;
+        var first = attempts.FirstOrDefault(t => TrialTableLogic.IsSameTrial(t.Summary, latest)) ?? attempts[^1];
+        var id = first.Summary.ParentTrialId;
+        var parent = string.IsNullOrEmpty(id) ? null :
+            attempts.SingleOrDefault(t => t != first && t.Summary.TrialId == id);
+        return new(first, parent ?? attempts.Last(t => t != first));
+    }
+
+    internal static string Describe(SandboxRunSummary a, SandboxRunSummary b)
+    {
+        if (a.IsCancelledEffective || b.IsCancelledEffective) return "Excluded attempt";
+        if (string.IsNullOrEmpty(a.EncounterId) || a.EncounterId != b.EncounterId)
+            return "Different or unknown fights";
+
+        string left = AltSeedSession.CanonicalizeSeed(a.AltSeed);
+        string right = AltSeedSession.CanonicalizeSeed(b.AltSeed);
+        string seed = left.Length == 0 || right.Length == 0 ? "Seed unknown" :
+            left == right ? "Same seed" : "Different seeds";
+        bool verified = !string.IsNullOrEmpty(a.EffectiveStateId) && !string.IsNullOrEmpty(b.EffectiveStateId)
+            && a.StartGold.HasValue && b.StartGold.HasValue;
+        bool sameStart = verified && a.EffectiveStateId == b.EffectiveStateId && a.StartHp == b.StartHp &&
+            a.StartMaxHp == b.StartMaxHp && a.StartGold == b.StartGold && a.TestPotionKey == b.TestPotionKey;
+        string start = !verified ? "Start unverified" : sameStart ? "Same start" : "Different starts";
+        string context = $"{seed} · {start}";
+        if (!a.IsWin || !b.IsWin)
+            return $"{context} · {TrialTableLogic.FormatOutcome(a)} vs {TrialTableLogic.FormatOutcome(b)}";
+
+        // A choice can change the effective deck. Only compare wins from the same
+        // recorded starting state or the same decision with the same pre-choice resources.
+        bool sameDecision = verified && !string.IsNullOrEmpty(a.OriginStateId) && a.OriginStateId == b.OriginStateId &&
+            a.OriginGold.HasValue && a.OriginGold == b.OriginGold && a.BeforeChoiceHp.HasValue &&
+            a.BeforeChoiceHp == b.BeforeChoiceHp && a.TestPotionKey == b.TestPotionKey;
+        if (!sameStart && !sameDecision)
+            return $"{context} · {a.StartHp} to {a.EndHpFinal} HP vs {b.StartHp} to {b.EndHpFinal} HP";
+
+        static string Difference(int change, string unit, string plural, string less = "fewer") =>
+            change == 0 ? $"Same {plural}" :
+            $"{Math.Abs(change)} {(change > 0 ? "more" : less)} {(Math.Abs(change) == 1 ? unit : plural)}";
+        string hp = Difference(a.EndHpFinal - b.EndHpFinal, "HP left", "HP left", "less");
+        string turns = a.TurnsTaken == b.TurnsTaken ? "Same turn count" :
+            Difference(a.TurnsTaken - b.TurnsTaken, "turn", "turns");
+        string belt = a.PotionsUsed.Count == b.PotionsUsed.Count ? "" :
+            " · " + Difference(a.PotionsUsed.Count - b.PotionsUsed.Count, "potion used", "potions used");
+        return $"{context} · {hp} · {turns}{belt}";
+    }
+}
+
 internal sealed record CandidateDisplayInfo(
     string RawLabel,
     string ShortLabel,
@@ -478,10 +530,10 @@ internal static class TrialTableLogic
 
     public static string FormatLatestResult(SandboxRunSummary s)
     {
-        string status = s.IsCancelledEffective ? "Excluded" : FormatOutcome(s.Outcome);
+        string status = s.IsCancelledEffective ? "Excluded" : FormatOutcome(s);
         string source = s.IsReplay ? "Last replay" : "Last fight";
         string turns = s.TurnsTaken == 1 ? "1 turn" : $"{s.TurnsTaken} turns";
-        string hp = s.IsCancelledEffective ? "" : $" · {FormatHpDelta(s)} HP · {turns}";
+        string hp = s.IsCancelledEffective ? "" : $" · {FormatEndHp(s)} HP left ({FormatHpDelta(s)}) · {turns}";
         return $"{source} · {status}{hp} · {ChoiceName(s.CandidateLabel)} vs {s.TargetName}";
     }
 

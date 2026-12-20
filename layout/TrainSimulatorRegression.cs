@@ -75,11 +75,33 @@ internal static class TrainSimulatorRegression
         expect(Record(records) == "1 / 2" && Record(records.Select(t => t with { ReusePracticeSeed = true }).ToArray()) == "1 / 2" &&
             Record(new[] { stopped, excluded }) == "—" && Record(new[] { lost }) == "0 / 1",
             "Finished denominator excludes stops and discarded fights for independent and replay rows");
-        expect(TrialTableLogic.FormatLatestResult(stopped) == "Last fight · Stopped · 0 HP · 1 turn · Choice vs Boss" &&
+        expect(TrialTableLogic.FormatLatestResult(stopped) == "Last fight · Stopped · 40/80 HP left (0) · 1 turn · Choice vs Boss" &&
             TrialTableLogic.FormatLatestResult(excluded) == "Last fight · Excluded · Choice vs Boss" &&
             TrialTableLogic.FormatLatestResult(baseline with { ReusePracticeSeed = true, TurnsTaken = 2, EndHpFinal = 32 }) ==
-                "Last replay · Victory · -8 HP · 2 turns · Choice vs Boss",
+                "Last replay · Victory · 32/80 HP left (-8) · 2 turns · Choice vs Boss",
             "Header identifies actual choice, opponent and outcome without raw seeds");
+        var parent = baseline with { TrialId = "first", TurnsTaken = 3, EndHpFinal = 33, PotionsUsed = new[] { "Fire" } };
+        var replay = baseline with { TrialId = "second", ParentTrialId = parent.TrialId,
+            ReusePracticeSeed = true, TurnsTaken = 2, CandidateLabel = "Other", EffectiveStateId = "other" };
+        var choices = TrialTableLogic.AssignChronologicalNumbers(new[] { parent, lost, replay, stopped });
+        var pair = AttemptPair.Select(choices, replay);
+        expect(pair is { First.TrialNumber: 3, Second.TrialNumber: 1 } &&
+            AttemptPair.Select(choices.Take(1).ToList(), parent) == null &&
+            AttemptPair.Select(choices, null) is { First.TrialNumber: 4, Second.TrialNumber: 3 },
+            "Comparison preserves attempt numbers and finds the replay parent despite intervening rows");
+        expect(AttemptPair.Describe(replay, parent) ==
+                "Same seed · Different starts · 7 more HP left · 1 fewer turn · 1 fewer potion used" &&
+            AttemptPair.Describe(parent, replay).Contains("7 less HP left · 1 more turn · 1 more potion used"),
+            "Matched decision differences refer to the first attempt");
+        expect(AttemptPair.Describe(lost, parent).EndsWith("Defeat vs Victory") &&
+            AttemptPair.Describe(parent, stopped).EndsWith("Victory vs Stopped") &&
+            AttemptPair.Describe(parent, excluded) == "Excluded attempt" &&
+            !AttemptPair.Describe(parent, replay with { EncounterId = "BOSS@HP_2X" }).Contains("HP left") &&
+            !AttemptPair.Describe(parent, replay with { BeforeChoiceHp = 32 }).Contains("HP left") &&
+            !AttemptPair.Describe(parent, replay with { TestPotionKey = key }).Contains("HP left") &&
+            AttemptPair.Describe(parent, baseline with { AltSeed = "", EffectiveStateId = null })
+                .StartsWith("Seed unknown · Start unverified"),
+            "Stops, defeats, changed conditions and missing provenance cannot masquerade as matched wins");
         var swapped = trial with { EffectiveDeckRelicHash = "swapped" };
         var consumed = baseline with { TestPotionKey = key };
         var trials = new[] { trial, baseline, swapped };

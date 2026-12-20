@@ -55,6 +55,20 @@ internal static class TargetCatalog
                 Section = row.Section, Owner = acts[row.ActId], Chance = row.Chance, Fantasy = row.Fantasy,
             });
         }
+        // Past runs use the ending inventory. Favor the recorded opponent, without
+        // claiming to restore the original combat or inventing a fight for a noncombat ending.
+        if (session.Finished && state.MapPointHistory.ElementAtOrDefault(state.CurrentActIndex)?
+            .LastOrDefault()?.Rooms.LastOrDefault() is
+            { RoomType: RoomType.Monster or RoomType.Elite or RoomType.Boss, ModelId: { } final })
+        {
+            int index = rows.FindIndex(r => !r.Fantasy && r.FixedEncounterId == final.Entry);
+            if (index >= 0)
+            {
+                var target = rows[index];
+                rows.RemoveAt(index);
+                rows.Insert(0, target with { Section = "Final encounter · Ending deck" });
+            }
+        }
         return rows;
     }
 

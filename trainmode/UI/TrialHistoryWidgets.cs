@@ -1414,6 +1414,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         bool IsCancelColumn = false);
 
     private bool _showCandidateColumn;
+    private readonly NAttemptComparison _comparison;
     private readonly Dictionary<TrialSortColumn, Button> _headerButtons = new();
     private readonly HBoxContainer _headerRow;
     private readonly VBoxContainer _rowsBox;
@@ -1446,6 +1447,13 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         SizeFlagsVertical = SizeFlags.ShrinkBegin;
         Visible = false;
         AddThemeConstantOverride("separation", 5);
+
+        _comparison = new NAttemptComparison(() =>
+        {
+            RefreshHeaderVisuals();
+            RenderRows();
+        });
+        AddChild(_comparison);
 
         var headerPanel = new PanelContainer
         {
@@ -1512,6 +1520,8 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         _highlightedTrial = highlightedTrial;
         _candidateDisplay = TrialTableLogic.BuildCandidateDisplayMap(history);
         Visible = history.Count > 0;
+        _comparison.SetHistory(history, highlightedTrial);
+        RefreshHeaderVisuals();
         RenderRows();
     }
 
@@ -1621,11 +1631,15 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         {
             if (col.SortCol is not { } sortCol || !_headerButtons.TryGetValue(sortCol, out Button? btn))
                 continue;
-            bool active = _sortColumn == sortCol;
+            bool comparing = _comparison.Selection != null;
+            btn.Disabled = comparing;
+            btn.TooltipText = comparing ? "Rows follow the comparison order" : $"Sort by {col.Title}";
+            bool active = !comparing && _sortColumn == sortCol;
             string arrow = active ? (_sortDescending ? " ▼" : " ▲") : "";
             btn.Text = col.Title + arrow;
             Color fg = active ? TrainModeStyle.Gold : TrainModeStyle.MutedGray;
             TrainModeStyle.ApplyButtonTextStyle(btn, TrainModeStyle.SizeTableHeader, fg, TrainModeStyle.Cream, bold: true);
+            btn.AddThemeColorOverride("font_disabled_color", TrainModeStyle.MutedGray);
         }
     }
 
@@ -1640,7 +1654,9 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         if (_history.Count == 0)
             return;
 
-        List<IndexedTrial> sorted = TrialTableLogic.Sort(_history, _sortColumn, _sortDescending);
+        IReadOnlyList<IndexedTrial> sorted = _comparison.Selection is { } pair
+            ? new[] { pair.First, pair.Second }
+            : TrialTableLogic.Sort(_history, _sortColumn, _sortDescending);
         for (int i = 0; i < sorted.Count; i++)
         {
             IndexedTrial row = sorted[i];
@@ -1686,7 +1702,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         {
             if (col.IsCancelColumn)
             {
-                if (!s.IsReal && _onToggleCancelled != null)
+                if (!s.IsReal && _onToggleCancelled != null && _comparison.Selection == null)
                 {
                     SandboxRunSummary captured = s;
                     bool nextCancelled = !cancelled;
