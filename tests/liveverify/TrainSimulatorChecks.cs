@@ -69,6 +69,27 @@ internal static class TrainSimulatorChecks
 
     internal static async Task VerifyResultsJumpAsync(LiveVerifyContext ctx, Control panel)
     {
+        // The headless viewport can be square, fitting the entire history and hiding the shortcut.
+        // Exercise the same scroll boundary as the game's 1920 × 1080 layout.
+        float bottom = panel.OffsetBottom;
+        float excess = panel.GetGlobalRect().End.Y - 1080f;
+        if (excess > 0)
+        {
+            panel.OffsetBottom -= excess;
+            await LiveVerifyContext.AwaitFrames(panel, 4);
+        }
+        try
+        {
+            await CheckRewardLayoutAsync(ctx, panel);
+        }
+        finally
+        {
+            panel.OffsetBottom = bottom;
+        }
+    }
+
+    private static async Task CheckRewardLayoutAsync(LiveVerifyContext ctx, Control panel)
+    {
         var latest = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeLatestResult")!;
         var title = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSectionTitle")!;
         var scroll = (ScrollContainer)LiveVerifyContext.FindControlByName(panel, "TrainModeSimulatorScroll")!;
@@ -84,7 +105,8 @@ internal static class TrainSimulatorChecks
             latest.Text.Contains(title.Text, StringComparison.Ordinal) && start.HasArea() &&
             panel.GetGlobalRect().Encloses(start) && start.End.Y <= scroll.GlobalPosition.Y,
             $"Latest result missing or outside the fixed header: {latest.Text}, {start}");
-        if (scroll.GetVScrollBar().MaxValue <= scroll.GetVScrollBar().Page) return;
+        if (!ctx.Assert(scroll.GetVScrollBar().MaxValue > scroll.GetVScrollBar().Page && jump != null,
+                "Multi-target history did not offer a Results shortcut at gameplay height")) return;
         if (!ctx.ClickButton(jump, "Results from card rewards")) return;
         await LiveVerifyContext.AwaitFrames(panel, 2);
         ctx.Assert(scroll.GetGlobalRect().Encloses(title.GetGlobalRect()) && jump!.Text == "Setup" &&
@@ -92,7 +114,8 @@ internal static class TrainSimulatorChecks
         ctx.SaveDebugScreenshot(panel, "simulator_results");
         ctx.ClickButton(jump, "Return to setup");
         await LiveVerifyContext.AwaitFrames(panel, 2);
-        ctx.Assert(scroll.ScrollVertical == 0 && jump!.Text == "Results", "Setup did not return to the choices");
+        if (ctx.Assert(scroll.ScrollVertical == 0 && jump!.Text == "Results", "Setup did not return to the choices"))
+            ctx.LogInfo("Reward simulator navigated from setup to results and back");
     }
 
     internal static void CheckPortrait(LiveVerifyContext ctx, Control frame)
