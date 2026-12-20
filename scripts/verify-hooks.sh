@@ -295,6 +295,7 @@ MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|SubmenuStack
 MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NEpochInspectScreen|_textTween
 MegaCrit.Sts2.Core.Nodes.Screens.Timeline.NEpochInspectScreen|_buttonTween
 MegaCrit.Sts2.Core.Nodes.GodotExtensions.TweenHelper|AwaitFinished
+MegaCrit.Sts2.Core.Nodes.NGame|LaunchMainMenu
 MegaCrit.Sts2.Core.Nodes.NTransition|FadeOut
 MegaCrit.Sts2.Core.Nodes.NTransition|FadeIn
 MegaCrit.Sts2.Core.Nodes.Combat.NCombatUi|ShowRewards

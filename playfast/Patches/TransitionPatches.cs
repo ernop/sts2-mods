@@ -80,6 +80,28 @@ internal static class NGameOverScreen_OnMainMenuButtonPressed_Patch
     }
 }
 
+/// <summary>
+/// Skips the Mega Crit intro logo sequence (~8-9s of fades, pauses, and Spine playback that run
+/// after main-menu essentials have already loaded) via the game's own skipLogo path without
+/// mutating SettingsSave.SkipIntroLogo.
+/// </summary>
+[HarmonyPatch(typeof(NGame), "LaunchMainMenu", new[] { typeof(bool) })]
+internal static class NGame_LaunchMainMenu_Patch
+{
+    private static void Prefix(ref bool skipLogo)
+    {
+        if (!ModRuntime.Enabled || !PlayFastConfig.FastRooms) return;
+        try
+        {
+            skipLogo = true;
+        }
+        catch (Exception ex)
+        {
+            ModRuntime.Disable(nameof(NGame_LaunchMainMenu_Patch), ex);
+        }
+    }
+}
+
 [HarmonyPatch(typeof(NTransition), "FadeOut",
     new[] { typeof(float), typeof(string), typeof(CancellationToken?) })]
 internal static class NTransition_FadeOut_Patch
@@ -89,8 +111,6 @@ internal static class NTransition_FadeOut_Patch
         if (!ModRuntime.Enabled) return;
         try
         {
-            if (NGame.Instance?.LogoAnimation != null)
-                return;
             if ((TransitionState.IsLeavingGameOver && PlayFastConfig.FastGameOver) || PlayFastConfig.FastRooms)
                 time = Math.Min(time, 0.12f);
         }
@@ -110,8 +130,6 @@ internal static class NTransition_FadeIn_Patch
         if (!ModRuntime.Enabled) return;
         try
         {
-            if (NGame.Instance?.LogoAnimation != null)
-                return;
             bool leavingGameOver = TransitionState.ConsumeLeavingGameOver();
             if ((leavingGameOver && PlayFastConfig.FastGameOver) || PlayFastConfig.FastRooms)
                 time = Math.Min(time, 0.14f);

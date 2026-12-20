@@ -43,6 +43,7 @@ public static class LiveVerifyMod
 {
     public const string HarmonyId = "ernes.liveverify";
     private static bool _started;
+    internal static int LogoAnimationCreatedCount;
     internal static ShowcaseConfig? ActiveShowcaseConfig { get; private set; }
     internal static bool BellboundVerifyActive =>
         string.Equals(System.Environment.GetEnvironmentVariable("LIVEVERIFY_BELLBOUND"), "1", StringComparison.Ordinal);
@@ -148,8 +149,29 @@ public static class LiveVerifyMod
     private static async Task StartEphemeralRunAsync(NMainMenu menu, LiveVerifyContext ctx, Assembly? trainModeAsm)
     {
         var failures = ctx.Failures;
+        ulong fadeStartMsec = Time.GetTicksMsec();
         for (int i = 0; i < 100 && (NGame.Instance?.Transition?.InTransition ?? false); i++)
             await Task.Delay(50);
+        ulong fadeElapsedMsec = Time.GetTicksMsec() - fadeStartMsec;
+
+        Assembly? playFastAsm = AppDomain.CurrentDomain
+            .GetAssemblies()
+            .FirstOrDefault(a => string.Equals(a.GetName().Name, "playfast", StringComparison.OrdinalIgnoreCase));
+        if (playFastAsm != null)
+        {
+            const BindingFlags allStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            bool pfEnabled = (bool)(playFastAsm.GetType("PlayFast.ModRuntime")?.GetProperty("Enabled", allStatic)?.GetValue(null) ?? false);
+            bool pfFastRooms = (bool)(playFastAsm.GetType("PlayFast.PlayFastConfig")?.GetProperty("FastRooms", allStatic)?.GetValue(null) ?? false);
+            if (pfEnabled && pfFastRooms)
+            {
+                if (LogoAnimationCreatedCount != 0)
+                    Fail(failures, $"PlayFast FastRooms did not skip intro logo (NLogoAnimation.Create called {LogoAnimationCreatedCount} time(s))");
+                else
+                    Log.Info($"[LiveVerify] Verified PlayFast skipped startup intro logo (main-menu transition cleared in {fadeElapsedMsec}ms)");
+                if (fadeElapsedMsec > 1000)
+                    Fail(failures, $"PlayFast startup main-menu fade took {fadeElapsedMsec}ms (>1000ms; vanilla is 2000ms)");
+            }
+        }
 
         if (!GodotObject.IsInstanceValid(menu))
         {
@@ -830,4 +852,10 @@ internal static class LiveVerify_SaveRunHistory_Patch
 internal static class LiveVerify_WriteReplay_Patch
 {
     private static bool Prefix() => !LiveVerifyMod.ShowcaseNoSaveActive;
+}
+
+[HarmonyPatch(typeof(NLogoAnimation), nameof(NLogoAnimation.Create))]
+internal static class LiveVerify_LogoAnimationCreate_Patch
+{
+    private static void Postfix() => LiveVerifyMod.LogoAnimationCreatedCount++;
 }

@@ -116,7 +116,7 @@ internal static class PlayFastSettings
             namePrefix: "PlayFastRooms",
             rowLabel: "Play Fast: Rooms, Rewards & Transitions",
             tipTitle: "Play Fast — Rooms, Rewards & Transitions",
-            tipDescription: "Speeds up room fades, map travel, campfires, shops, events, and rewards.",
+            tipDescription: "Skips the startup intro logo and speeds up main-menu/room fades, map travel, campfires, shops, events, and rewards.",
             getValue: () => PlayFastConfig.FastRooms,
             setValue: v => PlayFastConfig.FastRooms = v);
 

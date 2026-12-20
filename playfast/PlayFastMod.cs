@@ -14,8 +14,9 @@ namespace PlayFast;
 //      orbs, and status previews.
 //   2. Game Over & Post-Run — speeds up the death dissolve, score lines, badges, unlock bar,
 //      discoveries, and return-to-menu / Timeline transitions.
-//   3. Rooms, Rewards & Transitions — speeds up room fades, map travel, start-of-act scroll,
-//      post-combat reward delay, campfire rest/smith, shop, events, and treasure animations.
+//   3. Rooms, Rewards & Transitions — skips the startup intro logo, speeds up main-menu/room
+//      fades, map travel, start-of-act scroll, post-combat reward delay, campfire rest/smith,
+//      shop, events, and treasure animations.
 //      Intentionally leaves NCardRewardSelectionScreen's 0.35s click guard untouched.
 //
 // Never touches Engine.TimeScale, networking/save Task.Delay loops, RNG, or combat rules.

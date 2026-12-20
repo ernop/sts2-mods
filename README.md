@@ -58,9 +58,9 @@ Independent UI and practice mods for **Slay the Spire 2** (`v0.115.0`). No other
 - Cuts dead pauses and slow UI fades while keeping enemy attacks readable.
 
 ### Options *(Settings → General, all default on)*
-- **Combat & End Turn** — Turn switches, banners, card draw, shuffles, powers, potions, and orbs.
+- **Combat & End Turn** — Turn switches, HP bars, banners, card draw, shuffles, powers, potions, and orbs.
 - **Game Over & Post-Run** — Death dissolve, score/unlock tally, and Timeline transitions.
-- **Rooms, Rewards & Transitions** — Room fades, map travel, campfires, shops, events, and rewards.
+- **Rooms, Rewards & Transitions** — Intro logo skip, main-menu and room fades, map travel, campfires, shops, events, and rewards.
 
 ---
 

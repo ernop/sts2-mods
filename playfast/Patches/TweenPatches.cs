@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Nodes.Screens.Timeline;
@@ -98,8 +99,10 @@ internal static class TweenHelper_AwaitFinished_Patch
                         TweenSpeedHelper.SpeedUp(tween, 5f);
                         return;
                     case NTransition:
-                        if (NGame.Instance?.LogoAnimation == null)
-                            TweenSpeedHelper.SpeedUp(tween, 5f);
+                        TweenSpeedHelper.SpeedUp(tween, 5f);
+                        return;
+                    case NEarlyAccessDisclaimer:
+                        TweenSpeedHelper.SpeedUp(tween, 6f);
                         return;
                 }
             }

@@ -188,6 +188,7 @@ internal static class HookCatalog
         Field(typeof(NEpochInspectScreen), "_textTween", missing);
         Field(typeof(NEpochInspectScreen), "_buttonTween", missing);
 
+        Method(typeof(NGame), "LaunchMainMenu", missing, new[] { typeof(bool) });
         Method(typeof(NTransition), "FadeOut", missing,
             new[] { typeof(float), typeof(string), typeof(CancellationToken?) });
         Method(typeof(NTransition), "FadeIn", missing,
