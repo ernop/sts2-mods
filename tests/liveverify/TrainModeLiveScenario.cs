@@ -134,7 +134,7 @@ internal static class TrainModeLiveScenario
             await VerifyDirectUtilityRoomEntryAsync(ctx, rm, state, trainModeAsm);
 
             // 5. Continue (NTransition.FadeOut -> Staging -> Enter Real -> NTransition.FadeIn) & RoomFadeOut unoccluded checks
-            await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state);
+            await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state, trainModeAsm);
             await TrainSimulatorChecks.VerifyGameOverAsync(ctx);
 
             // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
@@ -1645,12 +1645,26 @@ internal static class TrainModeLiveScenario
     private static async Task VerifyContinueTransitionUnoccludedAsync(
         LiveVerifyContext ctx,
         RunManager rm,
-        RunState state)
+        RunState state,
+        Assembly trainModeAsm)
     {
         ctx.LogInfo("TrainingMode 5: Continue shader FadeOut & RoomFadeOut unoccluded transition checks");
         NTransition? trans = NGame.Instance?.Transition;
         if (!ctx.Assert(trans != null && NRun.Instance != null, "NGame.Instance.Transition or NRun.Instance unavailable"))
             return;
+
+        Type? cfgType = trainModeAsm.GetType("TrainMode.TrainModeConfig");
+        PropertyInfo? stageEventsProp = cfgType?.GetProperty("StageEvents", AllStatic);
+        FieldInfo? stageEventsField = cfgType?.GetField("_stageEvents", AllStatic);
+        MethodInfo? getActiveScreen = trainModeAsm.GetType("TrainMode.Staging.StagingController")
+            ?.GetMethod("GetActiveScreenForTest", AllStatic);
+        if (!ctx.Assert(stageEventsProp != null && stageEventsField != null && getActiveScreen != null,
+            "Could not reflect TrainModeConfig.StageEvents or StagingController.GetActiveScreenForTest"))
+            return;
+
+        // Read property first so TrainModeConfig.EnsureLoaded() runs, then mutate backing field
+        // in memory to avoid creating/modifying trainmode.cfg during LiveVerify.
+        bool prevStageEvents = (bool)stageEventsProp!.GetValue(null)!;
 
         PrefsSave prefs = SaveManager.Instance.PrefsSave;
         FastModeType prevFastMode = prefs.FastMode;
@@ -1668,6 +1682,28 @@ internal static class TrainModeLiveScenario
                 .ToList();
             EventModel evA = regularEvents[0];
             EventModel evB = regularEvents.Count > 1 ? regularEvents[1] : regularEvents[0];
+
+            // Default behavior: regular ? events must NOT be staged when StageEvents is off.
+            if (!prevStageEvents)
+            {
+                NOverlayStack.Instance?.Clear();
+                NCapstoneContainer.Instance?.Close();
+                NMapScreen.Instance?.Close(animateOut: false);
+                rm.ActionExecutor.Unpause();
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 1);
+                await rm.EnterRoom(new EventRoom(evA));
+                ctx.Assert(getActiveScreen!.Invoke(null, null) == null,
+                    $"Regular EventRoom ({evA.Id.Entry}) opened NStagingScreen by default when StageEvents=false");
+                await ctx.WaitUntilAsync(() =>
+                    NEventRoom.Instance != null &&
+                    GodotObject.IsInstanceValid(NEventRoom.Instance) &&
+                    ActiveScreenContext.Instance.GetCurrentScreen() is NEventRoom,
+                    6000,
+                    $"Regular NEventRoom ({evA.Id.Entry}) to load directly when StageEvents=false");
+            }
+
+            // Temporarily opt into event staging in memory to verify staged EventRoom transitions.
+            stageEventsField!.SetValue(null, true);
 
             // Sub-check A: Mirror NMainMenu.OnContinueButtonPressedAsync (Transition.FadeOut -> LoadRun staged EventRoom -> Enter Real -> Transition.FadeIn)
             await VerifyTransitionWrappedStagingAsync(
@@ -1721,6 +1757,7 @@ internal static class TrainModeLiveScenario
         }
         finally
         {
+            stageEventsField!.SetValue(null, prevStageEvents);
             prefs.FastMode = prevFastMode;
         }
     }

@@ -36,6 +36,7 @@ public static class TrainModeMod
             ? ""
             : $" — NOTE: game '{gameVersion ?? "unknown"}' is not the tested {TestedGameVersion}; re-verify";
         Log.Info($"[TrainingMode] loaded — staging={TrainModeConfig.RoomStagingEnabled}, " +
+                 $"stageEvents={TrainModeConfig.StageEvents}, " +
                  $"whatif={TrainModeConfig.WhatIfSimEnabled}, " +
                  $"predictor={TrainModeConfig.MapHoverPredictorEnabled}, " +
                  $"graph={TrainModeConfig.MonsterHoverGraphEnabled}, " +

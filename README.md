@@ -69,7 +69,7 @@ Independent UI and practice mods for **Slay the Spire 2** (`v0.115.0`). No other
 Local single-player practice mod. Real run outcomes always stand; off in Daily Challenge.
 
 ### What it does
-- **Room Staging** — Pause before fights and events to check enemy/event guides or practice on fresh seeds, then review a post-combat debrief.
+- **Room Staging** — Pause before fights to check enemy guides or practice on fresh seeds, then review a post-combat debrief.
 - **What-If Simulator** — Test card rewards, shop packages, campfires, or your last card pick against upcoming fights.
 - **Post-Fight Refight** — Replay a completed fight on its original seed or fresh seeds.
 - **Map Hover Predictor** — Hover reachable map nodes for room odds from public pools.
@@ -77,7 +77,8 @@ Local single-player practice mod. Real run outcomes always stand; off in Daily C
 
 ### Options *(Settings → General)*
 - All five features above *(default on)*.
-- **Stage only elites and bosses** *(default off)* — Skip staging prompts for normal fights and events.
+- **Stage only elites and bosses** *(default off)* — Skip staging prompts for normal fights.
+- **Stage ? events** *(default off)* — Also pause before regular `?` events to view guides or practice.
 
 ### Local install
 - Linux: `./scripts/install-training-mode.sh`

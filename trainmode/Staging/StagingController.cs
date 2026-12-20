@@ -49,12 +49,17 @@ internal static class StagingController
             return false;
         if (SandboxSession.IsInSandbox || isRestoringRoomStackBase || room.IsPreFinished)
             return false;
-        if (TrainModeConfig.MajorFightsOnly && room is not CombatRoom { RoomType: RoomType.Boss or RoomType.Elite })
-            return false;
         if (room is not (CombatRoom or EventRoom))
             return false;
-        if (room is EventRoom er && er.CanonicalEvent is AncientEventModel or TheArchitect)
+        if (room is EventRoom er)
+        {
+            if (!TrainModeConfig.StageEvents || er.CanonicalEvent is AncientEventModel or TheArchitect)
+                return false;
+        }
+        else if (TrainModeConfig.MajorFightsOnly && room is not CombatRoom { RoomType: RoomType.Boss or RoomType.Elite })
+        {
             return false;
+        }
         if (!rm.IsSingleplayerOrFakeMultiplayer || rm.DailyTime.HasValue)
             return false;
         RunState? state = rm.DebugOnlyGetState();

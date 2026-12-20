@@ -730,6 +730,7 @@ public static class LiveVerifyMod
                 {
                     "TrainModeStaging",
                     "TrainModeMajorFights",
+                    "TrainModeStageEvents",
                     "TrainModeWhatIf",
                     "TrainModeMapPredictor",
                     "TrainModeMonsterGraph",

@@ -35,6 +35,7 @@ internal static class TrainModeSettings
         public readonly List<Control> Nodes = new();
         public NTickbox? StagingTickbox;
         public NTickbox? MajorFightsTickbox;
+        public NTickbox? StageEventsTickbox;
         public NTickbox? WhatIfTickbox;
         public NTickbox? PredictorTickbox;
         public NTickbox? MonsterGraphTickbox;
@@ -92,8 +93,8 @@ internal static class TrainModeSettings
             tickboxScene,
             namePrefix: "TrainModeStaging",
             rowLabel: "Training Mode: Room Staging",
-            tipTitle: "Training Mode — Combat & Event Staging",
-            tipDescription: "Pause before fights and events to check guides or practice on fresh seeds.",
+            tipTitle: "Training Mode — Room Staging",
+            tipDescription: "Pause before fights to check guides or practice on fresh seeds.",
             getValue: () => TrainModeConfig.RoomStagingEnabled,
             setValue: v => TrainModeConfig.RoomStagingEnabled = v);
 
@@ -106,9 +107,22 @@ internal static class TrainModeSettings
             namePrefix: "TrainModeMajorFights",
             rowLabel: "Training Mode: Stage only elites and bosses",
             tipTitle: "Pause before elites and bosses",
-            tipDescription: "Skip staging prompts for normal fights and events.",
+            tipDescription: "Skip staging prompts for normal fights.",
             getValue: () => TrainModeConfig.MajorFightsOnly,
             setValue: v => TrainModeConfig.MajorFightsOnly = v);
+
+        record.StageEventsTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeStageEvents",
+            rowLabel: "Training Mode: Stage ? events",
+            tipTitle: "Stage ? events",
+            tipDescription: "Also pause before regular ? events to view guides or practice on fresh seeds.",
+            getValue: () => TrainModeConfig.StageEvents,
+            setValue: v => TrainModeConfig.StageEvents = v);
 
         record.WhatIfTickbox = AddOptionRow(
             content,
@@ -308,6 +322,8 @@ internal static class TrainModeSettings
                 record.StagingTickbox.IsTicked = TrainModeConfig.RoomStagingEnabled;
             if (record.MajorFightsTickbox != null && GodotObject.IsInstanceValid(record.MajorFightsTickbox))
                 record.MajorFightsTickbox.IsTicked = TrainModeConfig.MajorFightsOnly;
+            if (record.StageEventsTickbox != null && GodotObject.IsInstanceValid(record.StageEventsTickbox))
+                record.StageEventsTickbox.IsTicked = TrainModeConfig.StageEvents;
             if (record.WhatIfTickbox != null && GodotObject.IsInstanceValid(record.WhatIfTickbox))
                 record.WhatIfTickbox.IsTicked = TrainModeConfig.WhatIfSimEnabled;
             if (record.PredictorTickbox != null && GodotObject.IsInstanceValid(record.PredictorTickbox))

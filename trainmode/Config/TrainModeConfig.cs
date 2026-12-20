@@ -12,6 +12,7 @@ internal static class TrainModeConfig
     private static bool _canSave = true;
     private static bool _roomStagingEnabled = true;
     private static bool _majorFightsOnly;
+    private static bool _stageEvents;
     private static bool _whatIfSimEnabled = true;
     private static bool _mapHoverPredictorEnabled = true;
     private static bool _monsterHoverGraphEnabled = true;
@@ -42,6 +43,20 @@ internal static class TrainModeConfig
             if (_majorFightsOnly == value) return;
             _majorFightsOnly = value;
             Save();
+            Changed?.Invoke();
+        }
+    }
+
+    internal static bool StageEvents
+    {
+        get { EnsureLoaded(); return _stageEvents; }
+        set
+        {
+            EnsureLoaded();
+            if (_stageEvents == value) return;
+            _stageEvents = value;
+            Save();
+            Log.Info($"[TrainingMode] stage ? events: {(value ? "on" : "off")}");
             Changed?.Invoke();
         }
     }
@@ -120,6 +135,7 @@ internal static class TrainModeConfig
         }
 
         _majorFightsOnly = cfg.GetValue("trainmode", "major_fights_only", false).AsBool();
+        _stageEvents = cfg.GetValue("trainmode", "stage_events", false).AsBool();
         _roomStagingEnabled = cfg.GetValue("trainmode", "room_staging", true).AsBool();
         _whatIfSimEnabled = cfg.GetValue("trainmode", "what_if_sim", true).AsBool();
         _mapHoverPredictorEnabled = cfg.GetValue("trainmode", "map_predictor", true).AsBool();
@@ -140,6 +156,7 @@ internal static class TrainModeConfig
             return;
         }
         cfg.SetValue("trainmode", "major_fights_only", _majorFightsOnly);
+        cfg.SetValue("trainmode", "stage_events", _stageEvents);
         cfg.SetValue("trainmode", "room_staging", _roomStagingEnabled);
         cfg.SetValue("trainmode", "what_if_sim", _whatIfSimEnabled);
         cfg.SetValue("trainmode", "map_predictor", _mapHoverPredictorEnabled);
