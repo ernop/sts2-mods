@@ -145,7 +145,7 @@ internal static class TrainSpecialFightsChecks
         {
             await LiveVerifyContext.AwaitFrames(panel, 2);
             ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Special fight picker");
-            var targetSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSelect") as OptionButton;
+            var targetSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSelect") as Button;
             var hpSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfEnemyHpSelect") as OptionButton;
 
             ctx.Assert(targetSelect != null && targetSelect.Visible, "NWhatIfPanel missing visible TrainModeWhatIfTargetSelect");
@@ -167,9 +167,12 @@ internal static class TrainSpecialFightsChecks
 
             if (targetSelect != null)
             {
-                List<string> items = Enumerable.Range(0, targetSelect.ItemCount)
-                    .Select(i => targetSelect.GetItemText(i))
-                    .ToList();
+                var rows = TrainSimulatorChecks.OpenTargets(ctx, panel);
+                await LiveVerifyContext.AwaitFrames(panel, 5);
+                int loaded = panel.FindChildren("TrainModeTargetImage_*", "Panel", true, false)
+                    .Count(frame => frame.GetChildCount() > 0);
+                ctx.Assert(loaded > 0 && loaded < rows.Length, "Picker did not limit portraits to visible rows");
+                var items = rows.Select(b => b.Text).ToList();
                 int bossIdx = items.FindIndex(t => t.StartsWith("Act Boss: ", StringComparison.Ordinal));
                 int eliteCount = items.Count(t => t.StartsWith("Elite: ", StringComparison.Ordinal));
                 int pairCount = items.Count(t => t.StartsWith("Multi-Elite (2): ", StringComparison.Ordinal));
@@ -178,26 +181,36 @@ internal static class TrainSpecialFightsChecks
                 ctx.Assert(bossIdx >= 0, "Missing 'Act Boss: ...' target in What-If dropdown");
                 ctx.Assert(items.Count(t => t.StartsWith("2nd Boss: ", StringComparison.Ordinal)) ==
                     (state.Act.SecondBossEncounter == null ? 0 : 1), "Second boss picker mismatch");
-                ctx.Assert(eliteCount == 3, $"Expected 3 single elites in What-If dropdown, got {eliteCount}");
-                ctx.Assert(pairCount == 3, $"Expected 3 multi-elite pairs for 3-elite act, got {pairCount}");
-                ctx.Assert(all3Idx >= 0, "Missing 'Multi-Elite (All 3): ...' target in What-If dropdown");
+                ctx.Assert(eliteCount == 12, $"Expected 12 single elites in What-If dropdown, got {eliteCount}");
+                ctx.Assert(pairCount == 12, $"Expected 12 multi-elite pairs across four acts, got {pairCount}");
+                ctx.Assert(items.Count(t => t.StartsWith("Multi-Elite (All 3): ", StringComparison.Ordinal)) == 4, "Missing 'Multi-Elite (All 3): ...' target in What-If dropdown");
 
                 if (bossIdx >= 0 && hpSelect != null && hpSelect.ItemCount == 5)
                 {
-                    targetSelect.Select(bossIdx);
-                    targetSelect.EmitSignal(OptionButton.SignalName.ItemSelected, (long)bossIdx);
+                    ctx.ClickButton(rows[bossIdx], "Act boss");
                     hpSelect.Select(4); // 5x HP
                     hpSelect.EmitSignal(OptionButton.SignalName.ItemSelected, 4L);
                     await LiveVerifyContext.AwaitFrames(panel, 2);
                     Control? bossPortrait = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetPortrait");
                     ctx.Assert(bossPortrait != null && bossPortrait.Visible,
                         "Act Boss target at 5x HP should display visible portrait frame");
+                    if (bossPortrait != null) TrainSimulatorChecks.CheckPortrait(ctx, bossPortrait);
                 }
+
+                var kin = ModelDb.Encounter<TheKinBoss>();
+                var kinChoice = rows.Single(b => b.Text.EndsWith(kin.Title.GetFormattedText(), StringComparison.Ordinal));
+                TrainSimulatorChecks.OpenTargets(ctx, panel);
+                ctx.ClickButton(kinChoice, "The Kin portrait");
+                await LiveVerifyContext.AwaitFrames(panel, 3);
+                var kinFrame = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetPortrait")!;
+                TrainSimulatorChecks.CheckPortrait(ctx, kinFrame);
+                ctx.Assert(kinFrame.FindChildren("*", "Node2D", true, false).OfType<NCreatureVisuals>().Count() ==
+                    kin.AllPossibleMonsters.Count(), "The Kin portrait lost a monster");
 
                 if (all3Idx >= 0)
                 {
-                    targetSelect.Select(all3Idx);
-                    targetSelect.EmitSignal(OptionButton.SignalName.ItemSelected, (long)all3Idx);
+                    rows = TrainSimulatorChecks.OpenTargets(ctx, panel);
+                    ctx.ClickButton(rows[all3Idx], "All current elites");
                     await LiveVerifyContext.AwaitFrames(panel, 2);
                     Control? portrait = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetPortrait");
                     ctx.Assert(portrait != null && portrait.Visible,

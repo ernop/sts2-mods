@@ -135,6 +135,7 @@ internal static class TrainModeLiveScenario
 
             // 5. Continue (NTransition.FadeOut -> Staging -> Enter Real -> NTransition.FadeIn) & RoomFadeOut unoccluded checks
             await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state);
+            await TrainSimulatorChecks.VerifyGameOverAsync(ctx);
 
             // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
             await VerifyReturnToMainMenuFromSandboxAsync(ctx, rm, state, IsSandbox);
@@ -268,6 +269,7 @@ internal static class TrainModeLiveScenario
             }
         }
 
+        await TrainSimulatorChecks.VerifyMapAsync(ctx, mapScreen);
         mapScreen.Close();
         await LiveVerifyContext.AwaitFrames(mapScreen, 6);
         if (panel != null && GodotObject.IsInstanceValid(panel))
@@ -353,10 +355,11 @@ internal static class TrainModeLiveScenario
         ctx.LogInfo("TrainingMode 3/4: Native What-If IOverlayScreen, occlusion, and Strawberry RelicCmd");
 
         // Part A: Real NCardRewardSelectionScreen -> TrainModeWhatIfButton -> NWhatIfPanel -> Simulate -> Sandbox Combat -> End -> Close
-        CardModel optCard = ModelDb.AllCards.First(c => c.CanonicalInstance.Rarity == CardRarity.Common).CanonicalInstance.ToMutable();
-        optCard.Owner = me;
+        var offers = ModelDb.AllCards.Where(c => c.CanonicalInstance.Rarity == CardRarity.Common)
+            .Take(3).Select(c => c.CanonicalInstance.ToMutable()).ToArray();
+        foreach (var card in offers) card.Owner = me;
         NCardRewardSelectionScreen? rewardScreen = NCardRewardSelectionScreen.ShowScreen(
-            new[] { new CardCreationResult(optCard) },
+            offers.Select(card => new CardCreationResult(card)).ToArray(),
             Array.Empty<CardRewardAlternative>());
 
         if (!ctx.Assert(rewardScreen != null, "NCardRewardSelectionScreen.ShowScreen returned null"))
@@ -370,6 +373,8 @@ internal static class TrainModeLiveScenario
         Button? whatIfBtn = LiveVerifyContext.FindVisibleButtonByName(realNRun?.GlobalUi, "TrainModeWhatIfButton");
         if (ctx.Assert(whatIfBtn != null, "WhatIfHost did not display TrainModeWhatIfButton on NCardRewardSelectionScreen"))
         {
+            VerifyWhatIfButtonPlacement(ctx, realNRun!.GlobalUi, realNRun.GetViewportRect().Size,
+                "Compare Choices by simulating fights", "Card Reward");
             ctx.ClickButton(whatIfBtn, "TrainModeWhatIfButton");
             await LiveVerifyContext.AwaitFrames(realNRun!, 3);
 
@@ -383,6 +388,7 @@ internal static class TrainModeLiveScenario
             if (opened && panel != null)
             {
                 ctx.AssertActiveScreen(s => s == (IScreenContext)panel, "NWhatIfPanel overlay");
+                var verifyReturnedCards = TrainSimulatorChecks.VerifyReward(ctx, panel, offers);
                 ctx.SaveDebugScreenshot(panel, "whatif_panel");
 
                 Button? simBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
@@ -474,15 +480,8 @@ internal static class TrainModeLiveScenario
                     ctx.Assert(sectionsBox != null && sectionsBox.GetChildCount() == 1,
                         $"NWhatIfPanel expected 1 target section after 1st sim, got {sectionsBox?.GetChildCount() ?? -1}");
 
-                    // Simulate against a 2nd target via condensed OptionButton and verify strictly separated per-target sections
-                    var targetSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSelect") as OptionButton;
-                    ctx.Assert(targetSelect != null && targetSelect.Visible && targetSelect.ItemCount > 1,
-                        $"NWhatIfPanel missing OptionButton TrainModeWhatIfTargetSelect with >=2 targets (items={targetSelect?.ItemCount ?? -1})");
-                    if (targetSelect != null && targetSelect.ItemCount > 1)
-                    {
-                        targetSelect.Select(1);
-                        targetSelect.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
-                    }
+                    var rows = TrainSimulatorChecks.OpenTargets(ctx, panel);
+                    ctx.ClickButton(rows.First(b => b.Text.StartsWith("Act Boss: ", StringComparison.Ordinal)), "Act Boss");
                     await LiveVerifyContext.AwaitFrames(panel, 2);
 
                     Button? simBtn2 = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
@@ -568,14 +567,15 @@ internal static class TrainModeLiveScenario
                         Control? tbl0Scoped = LiveVerifyContext.FindControlByName(sec0Scoped, "TrainModeTrialHistoryTable");
                         List<string> scopedTexts = CollectVisibleHeaderAndLabelTexts(tbl0Scoped);
                         ctx.Assert(scopedTexts.Any(t => t.StartsWith("Src", StringComparison.Ordinal)) &&
-                                   scopedTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
-                            $"WhatIf Exact scope should display 'Src' header and 'Sim' badge (saw: {string.Join(" | ", scopedTexts)})");
+                                   scopedTexts.Any(t => string.Equals(t, "Practice", StringComparison.Ordinal)),
+                            $"WhatIf Exact scope should display 'Src' header and 'Practice' badge (saw: {string.Join(" | ", scopedTexts)})");
 
                         ctx.SaveDebugScreenshot(panel, "whatif_multi_target");
                     }
 
                     Button? closeBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfClose");
                     ctx.ClickButton(closeBtn, "TrainModeWhatIfClose");
+                    verifyReturnedCards();
                     await LiveVerifyContext.AwaitFrames(realNRun!, 4);
                 }
             }
@@ -984,8 +984,8 @@ internal static class TrainModeLiveScenario
             ctx.AssertActiveScreen(s => ReferenceEquals(s, other), "Other Fights");
             ctx.Assert(LiveVerifyContext.FindControlByName(other, pickerHp) is OptionButton { Selected: 1 },
                 "Other Fights lost the staging multiplier");
-            var targets = (OptionButton)LiveVerifyContext.FindControlByName(other, "TrainModeWhatIfTargetSelect")!;
-            ctx.Assert(targets.Selected == 0 && targets.GetItemText(0).StartsWith("This Staged Fight:", StringComparison.Ordinal),
+            var targets = LiveVerifyContext.FindVisibleButtonByName(other, "TrainModeWhatIfTargetSelect");
+            ctx.Assert(targets?.Text.StartsWith("This Staged Fight:", StringComparison.Ordinal) == true,
                 "Other Fights did not pin the staged opponent");
             TrainSpecialFightsChecks.SelectHp(ctx, other, pickerHp, 2);
             ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(other, "TrainModeWhatIfSimFresh"), "2x staged target");
@@ -1088,7 +1088,7 @@ internal static class TrainModeLiveScenario
                         $"Staging trial datatable leaked raw alt seed '{stagingAltSeed}'");
                 }
 
-                // Exact State scope must deduplicate TrialId with persisted store (1 row, with Src='Sim')
+                // Exact State scope must deduplicate TrialId with persisted store (1 row, with Src='Practice')
                 Button? exactBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeScopeExact");
                 ctx.ClickButton(exactBtn, "TrainModeScopeExact (Staging)");
                 await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
@@ -1097,8 +1097,8 @@ internal static class TrainModeLiveScenario
                     $"Staging Exact scope TrialId dedup expected 1 row, got {exactRows?.GetChildCount() ?? -1}");
                 List<string> exactTexts = CollectVisibleHeaderAndLabelTexts(trialTable);
                 ctx.Assert(exactTexts.Any(t => t.StartsWith("Src", StringComparison.Ordinal)) &&
-                           exactTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
-                    $"Staging Exact scope should display 'Src' header and 'Sim' badge (saw: {string.Join(" | ", exactTexts)})");
+                           exactTexts.Any(t => string.Equals(t, "Practice", StringComparison.Ordinal)),
+                    $"Staging Exact scope should display 'Src' header and 'Practice' badge (saw: {string.Join(" | ", exactTexts)})");
                 Button? sessionBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeScopeSession");
                 ctx.ClickButton(sessionBtn, "TrainModeScopeSession (Staging)");
                 await LiveVerifyContext.AwaitFrames(stagingScreen, 1);
@@ -1131,13 +1131,10 @@ internal static class TrainModeLiveScenario
             if (lcOpened && lcPanel != null)
             {
                 await LiveVerifyContext.AwaitFrames(lcPanel, 2);
-                var lcTargetSelect = LiveVerifyContext.FindControlByName(lcPanel, "TrainModeWhatIfTargetSelect") as OptionButton;
-                ctx.Assert(lcTargetSelect != null && lcTargetSelect.ItemCount > 0 &&
-                           lcTargetSelect.GetItemText(0).StartsWith("This Staged Fight:", StringComparison.Ordinal),
-                    $"Expected pinned Target 0 'This Staged Fight: ...', got '{(lcTargetSelect != null && lcTargetSelect.ItemCount > 0 ? lcTargetSelect.GetItemText(0) : "<null>")}'");
-
-                Button? altCandBtn = LiveVerifyContext.FindVisibleButtonByName(lcPanel, "TrainModeWhatIfCandidateBtn_1");
-                ctx.ClickButton(altCandBtn, "TrainModeWhatIfCandidateBtn_1 (LastCardChoice)");
+                var lcTargetSelect = LiveVerifyContext.FindVisibleButtonByName(lcPanel, "TrainModeWhatIfTargetSelect");
+                ctx.Assert(lcTargetSelect?.Text.StartsWith("This Staged Fight:", StringComparison.Ordinal) == true,
+                    $"Expected pinned staged target, got '{lcTargetSelect?.Text}'");
+                TrainSimulatorChecks.PickCard(ctx, lcPanel, 1);
                 await LiveVerifyContext.AwaitFrames(lcPanel, 1);
 
                 ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(lcPanel, "TrainModeWhatIfSimFresh"), "TrainModeWhatIfSimFresh (LastCardChoice)");
@@ -1368,8 +1365,8 @@ internal static class TrainModeLiveScenario
                                        rfRealSummary.Text.StartsWith("RESULT:", StringComparison.Ordinal) &&
                                        !rfRealSummary.Text.Contains("→", StringComparison.Ordinal),
                                 $"Refight real summary unexpected: '{rfRealSummary?.Text}'");
-                            ctx.Assert(rfAltBtn != null && rfAltBtn.Text == "Practice: New Seed" &&
-                                       rfSameBtn != null && rfSameBtn.Text == "Practice: Same Seed" &&
+                            ctx.Assert(rfAltBtn != null && rfAltBtn.Text == "Simulate (fresh seed)" &&
+                                       rfSameBtn != null && rfSameBtn.Text == "Replay (original seed)" &&
                                        rfAltBtn.GetThemeFontSize("font_size") >= 18,
                                 $"Refight buttons unexpected: alt='{rfAltBtn?.Text}', same='{rfSameBtn?.Text}'");
                             if (rfPortrait != null && rfCloseBtnTop != null)

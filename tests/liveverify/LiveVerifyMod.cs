@@ -117,7 +117,7 @@ public static class LiveVerifyMod
                 return;
             }
 
-            await StartEphemeralRunAsync(menu, failures, trainModeAsm);
+            await StartEphemeralRunAsync(menu, ctx, trainModeAsm);
             NMapScreen? mapScreen = await WaitForMapScreenAsync(failures);
             if (mapScreen != null)
             {
@@ -145,8 +145,9 @@ public static class LiveVerifyMod
         }
     }
 
-    private static async Task StartEphemeralRunAsync(NMainMenu menu, List<string> failures, Assembly? trainModeAsm)
+    private static async Task StartEphemeralRunAsync(NMainMenu menu, LiveVerifyContext ctx, Assembly? trainModeAsm)
     {
+        var failures = ctx.Failures;
         for (int i = 0; i < 100 && (NGame.Instance?.Transition?.InTransition ?? false); i++)
             await Task.Delay(50);
 
@@ -157,6 +158,8 @@ public static class LiveVerifyMod
         }
 
         await AwaitFrames(menu, 10);
+        if (trainModeAsm != null)
+            await TrainSimulatorChecks.VerifyHistoryAsync(ctx, trainModeAsm, menu);
 
         NGame? game = NGame.Instance;
         if (game == null || !GodotObject.IsInstanceValid(game))

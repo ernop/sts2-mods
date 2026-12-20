@@ -71,11 +71,13 @@ internal static class DetachedSandboxRunner
         try
         {
             RunManager rm = RunManager.Instance;
-            bool realShouldSave = rm.ShouldSave;
-            RunState? realState = rm.DebugOnlyGetState();
-            Player? realPlayer = realState != null ? LocalContext.GetMe(realState) : null;
-            if (!rm.IsSingleplayerOrFakeMultiplayer || realState?.Players.Count != 1 || realPlayer == null)
-                throw new InvalidOperationException("Practice requires an active single-player run.");
+            bool realShouldSave = scenario.Historical == null && rm.ShouldSave;
+            RunState? realState = scenario.Historical?.State ?? rm.DebugOnlyGetState();
+            if (realState?.Players.Count != 1 || (scenario.Historical != null
+                    ? NGame.Instance?.MainMenu == null || rm.IsInProgress
+                    : !rm.IsSingleplayerOrFakeMultiplayer || NRun.Instance == null || rm.DailyTime.HasValue))
+                throw new InvalidOperationException("Practice requires a single-player run or a selected history player.");
+            Player realPlayer = realState.Players.Single();
 
             active = new ActiveSandbox();
             RunContextSwapper.SavedContext saved = active.Saved;
@@ -86,11 +88,12 @@ internal static class DetachedSandboxRunner
                 saved.Profile.Mount();
                 saved.Checkpoint("profile");
                 SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
-                SpecialFightSession.Activate(scenario.EnemyHpMultiplier, prep.PreparedEncounter, prep.MultiEncounterGroups);
                 SandboxRunSummary Cancelled() => BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
 
                 await RunContextSwapper.EnterSandboxAsync(saved, prep);
                 if (active.Stopped) return Cancelled();
+                prep = SandboxSanitizer.PrepareRoom(prep, scenario);
+                SpecialFightSession.Activate(scenario.EnemyHpMultiplier, prep.PreparedEncounter, prep.MultiEncounterGroups);
                 CombatManager.Instance.CombatWon += active.OnCombatWon;
                 MountSandboxBanner(saved.SandboxNRun!.GlobalUi, scenario, active);
 
@@ -117,7 +120,15 @@ internal static class DetachedSandboxRunner
             }
             finally
             {
-                TeardownActiveSandbox(active);
+                try
+                {
+                    if (!active.AbortedToMainMenu)
+                        await RunContextSwapper.RestoreAssetsAsync(saved);
+                }
+                finally
+                {
+                    TeardownActiveSandbox(active);
+                }
             }
         }
         catch (RunContextSwapper.VerificationFault)
@@ -141,6 +152,11 @@ internal static class DetachedSandboxRunner
         ActiveSandbox? active = _active;
         if (active == null) return true;
         if (active.Saved.Restoring) return false;
+        if (active.Saved.HostScene is not NRun)
+        {
+            SandboxSession.NotifyCancelled();
+            return false;
+        }
         active.AbortedToMainMenu = true;
         try
         {

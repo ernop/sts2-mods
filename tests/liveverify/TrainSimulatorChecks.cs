@@ -1,0 +1,240 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Save;
+using MegaCrit.Sts2.Core.Factories;
+using MegaCrit.Sts2.Core.Map;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Runs.History;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Unlocks;
+
+namespace LiveVerify;
+
+internal static class TrainSimulatorChecks
+{
+    private static Button? Find(Node parent, string name) => LiveVerifyContext.FindVisibleButtonByName(parent, name);
+
+    internal static void PickCard(LiveVerifyContext ctx, Control panel, int index, CardModel? live = null)
+    {
+        var holder = LiveVerifyContext.FindControlByName(panel, $"TrainModeRewardHolder_{index}") as NGridCardHolder;
+        if (!ctx.Assert(holder?.CardNode != null && holder.IsVisibleInTree(), "Native reward holder missing")) return;
+        ctx.Assert(holder!.Scale.X >= holder.SmallScale.X && !ReferenceEquals(holder.CardNode!.Model, live),
+            "Reward card was reduced or shares the live reward model");
+        holder.EmitSignal(NCardHolder.SignalName.Pressed, holder);
+    }
+
+    internal static Action VerifyReward(LiveVerifyContext ctx, Control panel, CardModel[] offers)
+    {
+        var holders = panel.FindChildren("TrainModeRewardHolder_*", "Control", true, false)
+            .OfType<NGridCardHolder>().ToArray();
+        var skip = Find(panel, $"TrainModeWhatIfCandidateBtn_{offers.Length}")!;
+        ctx.Assert(holders.Length == offers.Length && holders.All(h => h.GlobalPosition.Y < skip.GlobalPosition.Y) &&
+            Math.Abs(skip.GetGlobalRect().GetCenter().X - panel.GetGlobalRect().GetCenter().X) < skip.Size.X / 2,
+            "Native card row or centered Skip missing");
+        ctx.ClickButton(skip, "Skip all reward cards");
+        ctx.Assert(skip.ButtonPressed, "Skip did not select the baseline");
+        for (int i = offers.Length - 1; i >= 0; i--) PickCard(ctx, panel, i, offers[i]);
+        ctx.Assert(!skip.ButtonPressed, "A card and Skip remained selected together");
+        return () => ctx.Assert(holders.All(h => h.GetParent() == null && h.CardNode == null),
+            "A closed simulator kept a pooled reward holder or NCard");
+    }
+
+    internal static Button[] OpenTargets(LiveVerifyContext ctx, Control panel)
+    {
+        ctx.ClickButton(Find(panel, "TrainModeWhatIfTargetSelect"), "Open target picker");
+        return panel.FindChildren("TrainModeTargetRow_*", "Button", true, false).OfType<Button>().ToArray();
+    }
+
+    internal static void CheckPortrait(LiveVerifyContext ctx, Control frame)
+    {
+        ctx.Assert(frame.Size.X >= 160 && frame.Size.Y >= 104, "Selected portrait too small");
+        var visuals = frame.FindChildren("*", "Node2D", true, false).OfType<NCreatureVisuals>().ToList();
+        ctx.Assert(visuals.Count > 0, "Portrait missing creature visuals");
+        foreach (var visual in visuals)
+        {
+            var box = visual.Bounds.GetGlobalRect();
+            ctx.Assert(frame.GetGlobalRect().Grow(1).Encloses(box) && box.HasArea(),
+                $"Portrait clipped {visual.Name}: {box} in {frame.GetGlobalRect()}");
+        }
+    }
+
+    internal static async Task VerifyMapAsync(LiveVerifyContext ctx, NMapScreen map)
+    {
+        var rm = RunManager.Instance;
+        var me = LocalContext.GetMe(rm.DebugOnlyGetState())!;
+        string before = LiveVerifyContext.SnapshotGameStateJson(rm);
+        bool travel = map.IsTravelEnabled;
+        if (!ctx.ClickButton(Find(NRun.Instance!.GlobalUi, "TrainModeWhatIfButton"), "Map simulator")) return;
+        var panel = NModalContainer.Instance!.OpenModal as Control;
+        if (!ctx.Assert(panel?.Name == "TrainModeWhatIfPanel", "Map simulator did not own the modal")) return;
+        await LiveVerifyContext.AwaitFrames(panel!, 3);
+        ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Map simulator above map");
+        ctx.ClickButton(Find(panel!, "TrainModeHpStep-5"), "Reduce practice HP");
+        ctx.ClickButton(Find(panel!, "TrainModeHpReset"), "Reset practice HP");
+        var potion = PotionFactory.GetPotionOptions(me).First();
+        string option = $"TrainModeTestPotion_{potion.Id.Entry}";
+        ctx.ClickButton(Find(panel!, "TrainModeAddPotion"), "Open potion picker");
+        ctx.ClickButton(Find(panel!, option), "Add test potion");
+        ctx.ClickButton(Find(panel!, "TrainModeRemovePotion_0"), "Remove test potion");
+        ctx.ClickButton(Find(panel!, "TrainModeAddPotion"), "Reopen potion picker");
+        ctx.ClickButton(Find(panel!, option), "Restore test potion");
+        var rows = OpenTargets(ctx, panel!);
+        var triple = rows.Last(b => b.Text.StartsWith("Multi-Elite (All 3)", StringComparison.Ordinal));
+        ctx.ClickButton(triple, "Glory triple");
+        ctx.ClickButton(Find(panel!, "TrainModeWhatIfSimFresh"), "Simulate from map");
+        if (!await ctx.WaitUntilAsync(() => NRun.Instance?.GlobalUi.MapScreen != map && CombatManager.Instance.IsInProgress,
+                20000, "Glory practice from map")) return;
+        var run = rm.DebugOnlyGetState()!;
+        ctx.Assert(run.Act.Index == 2 && run.Players.Single().Potions.Any(p => p.Id == potion.Id) && !rm.ShouldSave,
+            "Wrong cross-act owner, test potion or save flag");
+        ctx.AssertNotOccludedAt(NRun.Instance!.GetViewportRect().GetCenter(), NRun.Instance, "Map simulator combat");
+        ctx.ClickButton(Find(NRun.Instance, "TrainModeEndSandboxButton"), "End map trial");
+        if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel!,
+                20000, "Restored map simulator")) return;
+        ctx.ClickButton(Find(panel!, "TrainModeRemovePotion_0"), "Return to baseline potions");
+        ctx.Assert(LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_0") == null,
+            "Adjusted potion trial appeared in baseline history");
+        ctx.ClickButton(Find(panel!, "TrainModeWhatIfClose"), "Close map simulator");
+        await LiveVerifyContext.AwaitFrames(map, 2);
+        ctx.Assert(ActiveScreenContext.Instance.IsCurrent(map) && map.IsOpen && map.IsTravelEnabled == travel,
+            "Original map or travel state was lost");
+        ctx.AssertGameStateUnchanged(rm, before, "Map practice");
+    }
+
+    // The native submenu requires an actual history file. Use the mod's in-memory
+    // profile as the test host, separate from the runner's disposable practice profile.
+    internal static async Task VerifyHistoryAsync(LiveVerifyContext ctx, Assembly mod, NMainMenu menu)
+    {
+        var original = SaveManager.Instance;
+        var previous = (SaveManager?)AccessTools.Field(typeof(SaveManager), "_mockInstance").GetValue(null);
+        var type = mod.GetType("TrainMode.Sandbox.SandboxProfile", true)!;
+        var profile = Activator.CreateInstance(type, nonPublic: true)!;
+        var memory = (SaveManager)AccessTools.Field(type, "_practice").GetValue(profile)!;
+        if (ReferenceEquals(memory, original)) throw new InvalidOperationException("History fixture requires a private profile.");
+        SaveManager.MockInstanceForTesting(memory);
+        try
+        {
+            var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, NetSingleplayerGameService.defaultNetId);
+            player.Deck.Cards.First(c => c.IsUpgradable).UpgradeInternal();
+            var sp = player.ToSerializable();
+            var potionId = PotionFactory.GetPotionOptions(player).First().Id;
+            sp.Potions.Add(new() { Id = potionId, SlotIndex = 2 });
+            var other = Player.CreateForNewRun<Silent>(UnlockState.all, 1).ToSerializable();
+            var acts = ActModel.GetDefaultList();
+            var encounter = acts[0].AllWeakEncounters.First();
+            var history = new RunHistory
+            {
+                Seed = "HISTORYVERIFY", StartTime = 1700000000, Ascension = 1,
+                Acts = acts.Select(a => a.Id).ToList(), KilledByEncounter = encounter.Id,
+                Players = new()
+                {
+                    new() { Id = 1, Character = other.CharacterId!, Deck = other.Deck, Relics = other.Relics },
+                    new() { Id = 73, Character = player.Character.Id, Deck = sp.Deck, Relics = sp.Relics,
+                        Potions = sp.Potions, MaxPotionSlotCount = 4 },
+                },
+                MapPointHistory = new() { new() { new MapPointHistoryEntry
+                {
+                    MapPointType = MapPointType.Monster,
+                    Rooms = new() { new() { RoomType = RoomType.Monster, ModelId = encounter.Id } },
+                    PlayerStats = new()
+                    {
+                        new() { PlayerId = 1, CurrentGold = 5, CurrentHp = 19, MaxHp = 70 },
+                        new() { PlayerId = 73, CurrentGold = 122, CurrentHp = 0, MaxHp = 66 },
+                    },
+                } } },
+            };
+            memory.SaveRunHistory(history);
+            var screen = menu.SubmenuStack.PushSubmenuType<NRunHistory>();
+            await LiveVerifyContext.AwaitFrames(menu, 4);
+            var selected = screen.FindChildren("*", "Control", true, false).OfType<NRunHistoryPlayerIcon>()
+                .Single(icon => icon.Player.Id == 73);
+            selected.EmitSignal(NClickableControl.SignalName.Released, selected);
+            await LiveVerifyContext.AwaitFrames(menu, 2);
+            var displayed = (RunHistory)AccessTools.Field(typeof(NRunHistory), "_history").GetValue(screen)!;
+            string before = SaveManager.ToJson(displayed);
+            string progress = SaveManager.ToJson(memory.Progress.ToSerializable());
+            if (!ctx.ClickButton(Find(menu, "TrainModeWhatIfButton"), "History simulator")) return;
+            var panel = (Control)NModalContainer.Instance!.OpenModal!;
+            ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Past run simulator");
+            ctx.ClickButton(Find(panel, "TrainModeWhatIfSimFresh"), "Simulate recorded defeat");
+            if (!await ctx.WaitUntilAsync(() => NRun.Instance != null && CombatManager.Instance.IsInProgress,
+                    20000, "Detached past-run combat")) return;
+            var rm = RunManager.Instance;
+            var state = rm.DebugOnlyGetState()!;
+            var me = LocalContext.GetMe(state)!;
+            ctx.Assert(!rm.ShouldSave && state.AscensionLevel == 1 && me.Creature.CurrentHp == 66 &&
+                me.MaxPotionCount == 4 && me.Gold == 122 && me.Deck.Cards.Count == sp.Deck.Count &&
+                me.Character.Id == sp.CharacterId && me.PotionSlots[2]?.Id == potionId &&
+                me.Deck.Cards.Select(c => c.CurrentUpgradeLevel).SequenceEqual(sp.Deck.Select(c => c.CurrentUpgradeLevel)) &&
+                me.Relics.Select(r => r.Id).SequenceEqual(sp.Relics.Select(r => r.Id)) &&
+                !ReferenceEquals(memory, SaveManager.Instance),
+                "Recorded player or isolated save context did not survive reconstruction");
+            ctx.ClickButton(Find(NRun.Instance!, "TrainModeEndSandboxButton"), "End history trial");
+            if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel,
+                    20000, "Return to history simulator")) return;
+            ctx.ClickButton(Find(panel, "TrainModeWhatIfClose"), "Close history simulator");
+            await LiveVerifyContext.AwaitFrames(menu, 2);
+            ctx.Assert(NGame.Instance!.MainMenu == menu && ActiveScreenContext.Instance.IsCurrent(screen) &&
+                !rm.IsInProgress && NRun.Instance == null && ReferenceEquals(memory, SaveManager.Instance) &&
+                SaveManager.ToJson(displayed) == before && SaveManager.ToJson(memory.Progress.ToSerializable()) == progress &&
+                memory.GetRunHistoryCount() == 1, "History practice changed host state or profile");
+        }
+        finally
+        {
+            if (menu.SubmenuStack.Peek() is NRunHistory) menu.SubmenuStack.Pop();
+            if (previous == null) SaveManager.ClearInstanceForTesting();
+            else SaveManager.MockInstanceForTesting(previous);
+        }
+    }
+
+    internal static async Task VerifyGameOverAsync(LiveVerifyContext ctx)
+    {
+        var run = NRun.Instance!;
+        var rm = RunManager.Instance;
+        if (rm.ShouldSave) throw new InvalidOperationException("Game over fixture requires a non-saving run.");
+        var shake = NGame.Instance!.ScreenshakeTarget;
+        var result = PostRunProgressUpdateResult.Unsuccessful(rm.ToSave(null));
+        var screen = NGameOverScreen.Create(rm.DebugOnlyGetState()!, result)!;
+        NOverlayStack.Instance!.Push(screen);
+        await LiveVerifyContext.AwaitFrames(run, 3);
+        var before = LiveVerifyContext.SnapshotGameStateJson(rm);
+        ctx.ClickButton(Find(run, "TrainModeWhatIfButton"), "Game over simulator");
+        ctx.AssertActiveScreen(s => s is Control c && c.Name == "TrainModeWhatIfPanel", "Game over simulator");
+        ctx.ClickButton(Find(run, "TrainModeWhatIfSimFresh"), "Simulate from game over");
+        if (!await ctx.WaitUntilAsync(() => NRun.Instance != run && CombatManager.Instance.IsInProgress,
+                20000, "Detached game over combat")) return;
+        ctx.Assert(!rm.ShouldSave, "Game over practice permits saving");
+        ctx.ClickButton(Find(NRun.Instance!, "TrainModeEndSandboxButton"), "End game over trial");
+        if (!await ctx.WaitUntilAsync(() => NRun.Instance == run &&
+                NOverlayStack.Instance?.Peek() is Control c && c.Name == "TrainModeWhatIfPanel",
+                20000, "Restored game over simulator")) return;
+        ctx.ClickButton(Find(run, "TrainModeWhatIfClose"), "Close game over simulator");
+        ctx.Assert(ActiveScreenContext.Instance.IsCurrent(screen), "Lost game over screen");
+        ctx.AssertGameStateUnchanged(rm, before, "Game over simulator");
+        NOverlayStack.Instance.Remove(screen);
+        if (shake != null) NGame.Instance.SetScreenShakeTarget(shake);
+        else NGame.Instance.ClearScreenShakeTarget();
+    }
+}

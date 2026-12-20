@@ -4,6 +4,11 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Merchant;
@@ -29,9 +34,8 @@ using TrainMode.UI;
 namespace TrainMode.WhatIf;
 
 /// <summary>
-/// Listens to STS2's native ActiveScreenContext.Instance.Updated event rather than patching
-/// individual screen _Ready methods, showing a single reusable "Simulate Fight..." launcher
-/// inside NGlobalUi whenever a supported singleplayer decision screen is active.
+/// One launcher on the active run or menu. History navigation also refreshes
+/// the displayed record without changing the current screen.
 /// </summary>
 internal static class WhatIfHost
 {
@@ -43,11 +47,24 @@ internal static class WhatIfHost
     private static readonly FieldInfo RewardsSetField =
         Reflect.Field(typeof(NRewardsScreen), "_rewardsSet");
 
+    private static readonly FieldInfo History = Reflect.Field(typeof(NRunHistory), "_history");
+    private static readonly FieldInfo Selected = Reflect.Field(typeof(NRunHistory), "_selectedPlayerIcon");
+    private static readonly FieldInfo OutOfDate = Reflect.Field(typeof(NRunHistory), "_outOfDateVisual");
+
+    private static bool TrySelection(NRunHistory screen, out RunHistory history, out RunHistoryPlayer player)
+    {
+        history = (RunHistory)History.GetValue(screen)!;
+        player = ((NRunHistoryPlayerIcon?)Selected.GetValue(screen))?.Player!;
+        return OutOfDate.GetValue(screen) is Control { Visible: false } && history != null && player != null &&
+            history.Players.Contains(player) && player.Character != null && player.Character != ModelId.none &&
+            ModelDb.GetByIdOrNull<AbstractModel>(player.Character) is CharacterModel;
+    }
+
     private static readonly ConditionalWeakTable<object, AltSeedSession> Sessions = new();
 
     private static bool _initialized;
     private static Button? _button;
-    private static NGlobalUi? _mountedGlobalUi;
+    private static Control? _mountedGlobalUi;
     private static Action? _resizeHandler;
     private static IScreenContext? _currentTarget;
 
@@ -69,7 +86,7 @@ internal static class WhatIfHost
         _mountedGlobalUi = null;
         _resizeHandler = null;
         if (NWhatIfPanel.ActivePanel != null && GodotObject.IsInstanceValid(NWhatIfPanel.ActivePanel))
-            NOverlayStack.Instance?.Remove(NWhatIfPanel.ActivePanel);
+            NWhatIfPanel.ActivePanel.ClosePanel();
         if (_button != null && GodotObject.IsInstanceValid(_button))
         {
             _button.GetParent()?.RemoveChild(_button);
@@ -86,17 +103,30 @@ internal static class WhatIfHost
             return;
         }
 
+        IScreenContext? current = ActiveScreenContext.Instance.GetCurrentScreen();
+        if (GodotObject.IsInstanceValid(NWhatIfPanel.ActivePanel))
+        {
+            HideButton();
+            return;
+        }
+        if (current is NRunHistory history && NRun.Instance == null && !RunManager.Instance.IsInProgress &&
+            NGame.Instance?.MainMenu is { } menu)
+        {
+            if (TrySelection(history, out _, out _)) ShowButton(history, menu);
+            else HideButton();
+            return;
+        }
+
         RunManager? rm = RunManager.Instance;
         NRun? nRun = NRun.Instance;
         RunState? state = rm?.DebugOnlyGetState();
-        if (rm == null || rm.DailyTime.HasValue || nRun == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
+        if (rm == null || rm.IsCleaningUp || rm.DailyTime.HasValue || nRun == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || state.Players.Count != 1)
         {
             HideButton();
             return;
         }
 
-        IScreenContext? current = ActiveScreenContext.Instance.GetCurrentScreen();
-        if (!IsSupportedDecisionScreen(current))
+        if (current == null || !IsSupportedDecisionScreen(current))
         {
             HideButton();
             return;
@@ -107,27 +137,35 @@ internal static class WhatIfHost
             LocalContext.GetMe(state) is { } player)
             LastCardChoiceResolver.Observe(state, player, offers);
 
+        ShowButton(current, nRun.GlobalUi);
+    }
+
+    private static void ShowButton(IScreenContext current, Control host)
+    {
         _currentTarget = current;
-        EnsureButtonMounted(nRun.GlobalUi);
+        EnsureButtonMounted(host);
         if (_button != null && GodotObject.IsInstanceValid(_button))
         {
             _button.Text = current switch
             {
+                NCardRewardSelectionScreen => "Compare Choices by simulating fights",
                 NMerchantInventory or NMerchantRoom => "Sim Shop Package...",
                 NEventRoom => "Test Current Deck...",
                 _ => "Simulate Fight...",
             };
             _button.Visible = true;
             _button.MoveToFront();
-            PositionButton(nRun.GlobalUi, _button);
-            NGlobalUi targetUi = nRun.GlobalUi;
+            PositionButton(host, _button);
+            Control targetUi = host;
             Button targetBtn = _button;
             Callable.From(() => PositionButton(targetUi, targetBtn)).CallDeferred();
         }
     }
 
     private static bool IsSupportedDecisionScreen(IScreenContext? screen) =>
-        screen is NCardRewardSelectionScreen or NRewardsScreen or NMerchantInventory or NRestSiteRoom or NEventRoom ||
+        (screen is NMapScreen { IsOpen: true, IsTraveling: false } && !RunManager.Instance.HasRunEnded &&
+            !CombatManager.Instance.IsInProgress) ||
+        screen is NGameOverScreen or NCardRewardSelectionScreen or NRewardsScreen or NMerchantInventory or NRestSiteRoom or NEventRoom ||
         (screen is NMerchantRoom mr && mr.Inventory?.Inventory != null);
 
     private static void HideButton()
@@ -138,7 +176,7 @@ internal static class WhatIfHost
         Refight.RefightController.RepositionFloatingUi();
     }
 
-    private static void EnsureButtonMounted(NGlobalUi globalUi)
+    private static void EnsureButtonMounted(Control globalUi)
     {
         if (_button != null && GodotObject.IsInstanceValid(_button) && _button.GetParent() == globalUi)
             return;
@@ -185,7 +223,7 @@ internal static class WhatIfHost
         PositionButton(globalUi, btn);
     }
 
-    private static void PositionButton(NGlobalUi globalUi, Button btn)
+    private static void PositionButton(Control globalUi, Button btn)
     {
         // A deferred resize can arrive after the run has left the scene tree.
         if (!ReferenceEquals(_mountedGlobalUi, globalUi) || !ReferenceEquals(_button, btn) ||
@@ -193,13 +231,15 @@ internal static class WhatIfHost
             !GodotObject.IsInstanceValid(btn) || btn.IsQueuedForDeletion() || !btn.IsInsideTree())
             return;
 
-        TrainModeStyle.ComputeUpperRightDockBounds(globalUi, out float topY, out float rightEdge, out _);
-        Font? font = TrainModeStyle.FontBold ?? btn.GetThemeDefaultFont();
-        float textW = font != null
-            ? font.GetStringSize(btn.Text, HorizontalAlignment.Left, -1, TrainModeStyle.SizeCaption).X + 6f
-            : btn.Text.Length * 9f;
-        float w = Math.Max(168f, textW + 32f);
-        const float h = 38f;
+        float topY = 28f, rightEdge = globalUi.GetViewportRect().Size.X - 32f;
+        if (globalUi is NGlobalUi runUi)
+            TrainModeStyle.ComputeUpperRightDockBounds(runUi, out topY, out rightEdge, out _);
+        var font = btn.GetThemeFont("font");
+        float textW = font.GetStringSize(btn.Text, HorizontalAlignment.Left, -1, btn.GetThemeFontSize("font_size")).X;
+        btn.CustomMinimumSize = Vector2.Zero;
+        var natural = btn.GetCombinedMinimumSize();
+        float w = Math.Max(natural.X, Math.Max(168f, textW + 32f));
+        float h = Math.Max(38f, natural.Y);
 
         btn.CustomMinimumSize = new Vector2(w, h);
         btn.Size = new Vector2(w, h);
@@ -212,7 +252,8 @@ internal static class WhatIfHost
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || _currentTarget == null)
             return;
 
-        if (RunManager.Instance.DailyTime.HasValue)
+        if (!ActiveScreenContext.Instance.IsCurrent(_currentTarget) ||
+            (_currentTarget is not NRunHistory && (RunManager.Instance.DailyTime.HasValue || !IsSupportedDecisionScreen(_currentTarget))))
             return;
         try
         {
@@ -224,7 +265,7 @@ internal static class WhatIfHost
             if (_button != null && GodotObject.IsInstanceValid(_button))
             {
                 _button.Text = "Could not load choices · Retry";
-                if (NRun.Instance?.GlobalUi is { } globalUi)
+                if (_mountedGlobalUi is { } globalUi)
                     PositionButton(globalUi, _button);
             }
         }
@@ -232,12 +273,22 @@ internal static class WhatIfHost
 
     private static void OpenSimulator()
     {
+        if (_currentTarget is NRunHistory history)
+        {
+            if (!TrySelection(history, out var record, out var player))
+                throw new InvalidOperationException("The selected history entry is unavailable.");
+            HistoricalRun past = HistoricalRunStateBuilder.Build(record, player);
+            NWhatIfPanel.OpenForSession(DeckSession("Past Run", player, past.State, true, past), past.State);
+            return;
+        }
         RunState? liveState = RunManager.Instance.DebugOnlyGetState();
         if (liveState == null)
             throw new InvalidOperationException("The run has ended.");
 
         WhatIfDecisionSession? session = _currentTarget switch
         {
+            NMapScreen map => DeckSession("Map", map, liveState, false),
+            NGameOverScreen over => DeckSession("Game Over", over, liveState, true),
             NCardRewardSelectionScreen cr => BuildForCardReward(cr),
             NRewardsScreen rs => BuildForRewardsScreen(rs),
             NMerchantInventory mi => BuildForMerchant(mi.Inventory, mi),
@@ -250,6 +301,20 @@ internal static class WhatIfHost
         if (session == null)
             throw new InvalidOperationException("The decision screen changed. Reopen it to refresh choices.");
         NWhatIfPanel.OpenForSession(session, liveState);
+    }
+
+    private static WhatIfDecisionSession DeckSession(string title, object key, RunState state, bool finished,
+        HistoricalRun? past = null)
+    {
+        var me = state.Players.Single();
+        int hp = past?.EndingHp ?? me.Creature.CurrentHp;
+        return new WhatIfDecisionSession($"Fight Simulator · {title}",
+            Sessions.GetValue(key, _ => new AltSeedSession(state.Rng.StringSeed)),
+            new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "") },
+            hp <= 0 ? me.Creature.MaxHp : hp)
+        {
+            Finished = finished, Historical = past, UseHpOverride = hp <= 0,
+        };
     }
 
     internal static WhatIfDecisionSession? BuildForCardReward(NCardRewardSelectionScreen screen)
@@ -274,7 +339,7 @@ internal static class WhatIfHost
         cands.Add(new WhatIfCandidate("Skip (Current Deck)", Array.Empty<HypotheticalMutation>(), "Baseline"));
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
-        return new WhatIfDecisionSession("Card Reward", altSeeds, cands, me.Creature.CurrentHp);
+        return new WhatIfDecisionSession("Card Reward Simulator", altSeeds, cands, me.Creature.CurrentHp) { CardChoices = true };
     }
 
     internal static WhatIfDecisionSession? BuildForRewardsScreen(NRewardsScreen screen)
@@ -319,7 +384,7 @@ internal static class WhatIfHost
         }
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
-        string title = hasCardReward ? "Rewards · open the card reward to test its cards" : "Rewards";
+        string title = hasCardReward ? "Rewards Simulator · Card choices available on the card reward screen" : "Rewards Simulator";
         return new WhatIfDecisionSession(title, altSeeds, cands, me.Creature.CurrentHp);
     }
 
@@ -380,7 +445,7 @@ internal static class WhatIfHost
 
         AltSeedSession altSeeds = Sessions.GetValue(sessionKey, _ => new AltSeedSession(state.Rng.StringSeed));
         return new WhatIfDecisionSession(
-            "Merchant Shop Package",
+            "Merchant Shop Simulator",
             altSeeds,
             new[] { new WhatIfCandidate("Buy Nothing", Array.Empty<HypotheticalMutation>(), $"{me.Gold}g") },
             me.Creature.CurrentHp,
@@ -442,7 +507,7 @@ internal static class WhatIfHost
         cands.Add(new WhatIfCandidate("Current State (No Action)", Array.Empty<HypotheticalMutation>(), "Baseline"));
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
-        return new WhatIfDecisionSession("Rest Site", altSeeds, cands, me.Creature.CurrentHp);
+        return new WhatIfDecisionSession("Rest Site Simulator", altSeeds, cands, me.Creature.CurrentHp);
     }
 
     internal static WhatIfDecisionSession? BuildForEventRoom(NEventRoom screen)
@@ -458,9 +523,22 @@ internal static class WhatIfHost
 
         AltSeedSession altSeeds = Sessions.GetValue(screen, _ => new AltSeedSession(state.Rng.StringSeed));
         return new WhatIfDecisionSession(
-            $"Event: {evTitle} · current deck only",
+            $"Fight Simulator · {evTitle} · current deck only",
             altSeeds,
             new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Event choices are not applied") },
             me.Creature.CurrentHp);
     }
+}
+
+// History navigation and player changes do not replace the active submenu.
+[HarmonyPatch(typeof(NRunHistory), "SelectPlayer")]
+internal static class HistorySelectionPatch
+{
+    private static void Postfix() => WhatIfHost.OnActiveScreenChanged();
+}
+
+[HarmonyPatch(typeof(NRunHistory), "RefreshAndSelectRun")]
+internal static class HistoryRefreshPatch
+{
+    private static void Finalizer() => WhatIfHost.OnActiveScreenChanged();
 }

@@ -50,6 +50,13 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     }
 
     private readonly ShopSimCatalog _catalog;
+    private int StartingPotionCount { get; set; }
+
+    internal void SetStartingPotions(int count)
+    {
+        StartingPotionCount = count;
+        RefreshBudgetAndStates();
+    }
     private readonly List<SelectableTileState> _tiles = new();
     private readonly List<int> _removalDeckIndices = new();
     private readonly List<string> _removalDeckTitles = new();
@@ -69,6 +76,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     internal NShopPackageBuilder(ShopSimCatalog catalog, Player player)
     {
         _catalog = catalog;
+        StartingPotionCount = catalog.CurrentPotionCount;
         _potionBlocked = player.Relics.Any(r => r is Sozu);
         Name = "TrainModeShopPackageBuilder";
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
@@ -84,7 +92,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
         int removalIdx = _order.IndexOf("remove");
         var items = _order.Where(key => key != "remove").Select(key => _tiles.Single(t => t.Spec.Key == key).Spec).ToList();
         return ShopPackageLogic.EvaluateCart(
-            _catalog.PlayerGold, _catalog.CurrentPotionCount, _catalog.MaxPotionSlots,
+            _catalog.PlayerGold, StartingPotionCount, _catalog.MaxPotionSlots,
             items, removalIdx < 0 ? null : _removalDeckTitles[_removalSelect!.Selected],
             _catalog.CardRemovalCost ?? 0, _catalog.HasShopRefillRelic, removalIdx);
     }
@@ -502,7 +510,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
     private void RefreshBudgetAndStates()
     {
         ShopCartEvaluation eval = Quote();
-        _budgetLabel.Text = $"{_catalog.PlayerGold}g · Cart {eval.TotalCost}g · Left {eval.RemainingGold}g · Potions {_catalog.CurrentPotionCount + eval.SelectedPotions}/{eval.PotionSlots}";
+        _budgetLabel.Text = $"{_catalog.PlayerGold}g · Cart {eval.TotalCost}g · Left {eval.RemainingGold}g · Potions {StartingPotionCount + eval.SelectedPotions}/{eval.PotionSlots}";
         _clearBtn.Disabled = _controlsDisabled || _order.Count == 0;
         _packageSummaryLabel.Text = !eval.LegalOrder ? "Over budget or out of slots. Clear and select purchases in order." :
             _order.Count == 0 ? "Select items in purchase order, or test buying nothing." : eval.FullDescription;
@@ -513,7 +521,7 @@ internal sealed partial class NShopPackageBuilder : VBoxContainer
             int index = _order.IndexOf(tile.Spec.Key);
             bool selected = index >= 0;
             bool canAddMore = !(_potionBlocked && tile.Spec.IsPotion) &&
-                ShopPackageLogic.CanAppend(eval, _catalog.CurrentPotionCount, tile.Spec);
+                ShopPackageLogic.CanAppend(eval, StartingPotionCount, tile.Spec);
             int price = selected ? eval.Purchases[index].Cost : (int)(tile.Spec.Cost * eval.PriceFactor);
 
             tile.TileButton.ButtonPressed = selected;

@@ -22,6 +22,7 @@ using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Unlocks;
 
 namespace TrainMode.Sandbox;
 
@@ -79,21 +80,14 @@ internal static class SandboxSanitizer
         if (string.IsNullOrWhiteSpace(scenario.AltSeed))
             throw new ArgumentException("SandboxScenario.AltSeed must be set.");
 
-        ReadSaveResult<SerializableRun> cloned;
-        if (!string.IsNullOrEmpty(scenario.BaseSaveJsonOverride))
-        {
-            cloned = SaveManager.FromJson<SerializableRun>(scenario.BaseSaveJsonOverride);
-        }
-        else
-        {
-            SerializableRun rawSnapshot = RunManager.Instance.ToSave(null);
-            cloned = SaveManager.FromJson<SerializableRun>(SaveManager.ToJson(rawSnapshot));
-        }
+        string json = scenario.Historical?.SaveJson ?? scenario.BaseSaveJsonOverride
+            ?? SaveManager.ToJson(RunManager.Instance.ToSave(null));
+        var cloned = SaveManager.FromJson<SerializableRun>(json);
         if (!cloned.Success || cloned.SaveData == null)
             throw new InvalidOperationException($"Failed to deep-clone SerializableRun snapshot: {cloned.Status} ({cloned.ErrorMessage})");
         SerializableRun save = cloned.SaveData;
-        if (save.Players.Count != 1 || !RunManager.Instance.IsSingleplayerOrFakeMultiplayer ||
-            save.DailyTime.HasValue || RunManager.Instance.DailyTime.HasValue)
+        if (save.Players.Count != 1 || save.DailyTime.HasValue ||
+            (scenario.Historical == null && (!RunManager.Instance.IsSingleplayerOrFakeMultiplayer || RunManager.Instance.DailyTime.HasValue)))
             throw new InvalidOperationException("Practice is available only in single-player runs outside the Daily Challenge.");
 
         string altSeed = scenario.AltSeed;
@@ -105,12 +99,52 @@ internal static class SandboxSanitizer
             save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
         }
 
+        // Player sets IsActiveForHooks in its constructor. Healing after load alone leaves a dead player's hooks off.
+        if (save.Players[0].CurrentHp <= 0)
+            save.Players[0].CurrentHp = save.Players[0].MaxHp;
+        save.WinTime = 0;
+        bool crossAct = scenario.TargetAct is { } owner && save.Acts[save.CurrentActIndex].Id != owner.Id;
+        if (crossAct)
+        {
+            if (scenario.TargetAct!.Index < 0)
+                throw new InvalidOperationException($"Target act {scenario.TargetAct.Id.Entry} has no valid act index.");
+            Rng actRng = new RunRngSet(altSeed).UpFront;
+            UnlockState unlocks = UnlockState.FromSerializable(save.Players[0].UnlockState);
+            bool isBlitz = save.GameMode == GameMode.Blitz;
+            if (save.Acts.Count <= scenario.TargetAct.Index)
+            {
+                IReadOnlyList<ActModel> defaults = ActModel.GetDefaultList();
+                while (save.Acts.Count <= scenario.TargetAct.Index)
+                {
+                    ActModel filler = defaults[Math.Min(save.Acts.Count, defaults.Count - 1)].ToMutable();
+                    filler.GenerateRooms(actRng, unlocks, isMultiplayer: false, isBlitz: isBlitz);
+                    save.Acts.Add(filler.ToSave());
+                }
+            }
+            ActModel target = scenario.TargetAct.ToMutable();
+            target.GenerateRooms(actRng, unlocks, isMultiplayer: false, isBlitz: isBlitz);
+            save.Acts[target.Index] = target.ToSave();
+            save.CurrentActIndex = target.Index;
+            save.VisitedMapCoords.Clear();
+            save.MapDrawings = null;
+        }
         RunState sandboxState = RunState.FromSerializable(save);
-        var map = save.Acts[save.CurrentActIndex].SavedMap
-            ?? throw new InvalidOperationException("Cannot practice without a saved map.");
-        sandboxState.Map = sandboxState.GameMode == GameMode.Blitz
-            ? new BlitzActMap(map, sandboxState)
-            : new SavedActMap(map);
+        if (scenario.Historical != null || crossAct)
+        {
+            if (scenario.CanonicalEncounter is { RoomType: RoomType.Boss } boss)
+                sandboxState.Act.SetBossEncounter(boss.CanonicalInstance);
+            sandboxState.Map = sandboxState.GameMode == GameMode.Blitz
+                ? new BlitzActMap(sandboxState)
+                : sandboxState.Act.CreateMap(sandboxState, replaceTreasureWithElites: false);
+        }
+        else
+        {
+            var map = save.Acts[save.CurrentActIndex].SavedMap
+                ?? throw new InvalidOperationException("Cannot practice without a saved map.");
+            sandboxState.Map = sandboxState.GameMode == GameMode.Blitz
+                ? new BlitzActMap(map, sandboxState)
+                : new SavedActMap(map);
+        }
 
         if (!scenario.PreserveRealSeed)
         {
@@ -126,8 +160,37 @@ internal static class SandboxSanitizer
                 RegenerateActRooms(act, sandboxState);
         }
 
-        Player me = LocalContext.GetMe(sandboxState) ?? sandboxState.Players[0];
+        Player me = sandboxState.Players.Single();
 
+        var emptyNotes = Array.Empty<string>();
+        var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
+        var preDeckCounts = CountDeckEntries(me);
+        var preRelics = CaptureRelicAmounts(me);
+        PlayerMapPointHistoryEntry? hist = TryGetPlayerHistoryEntry(sandboxState, me);
+
+        return new SandboxPreparedState(
+            sandboxState,
+            cloned.SaveData,
+            me,
+            PreparedEncounter: null,
+            PreparedEvent: null,
+            emptyNotes,
+            me.Creature.CurrentHp,
+            me.Creature.MaxHp,
+            me.Gold,
+            prePotions,
+            preDeckCounts,
+            preRelics,
+            hist?.CardsRemoved.Count ?? 0,
+            hist?.StolenLoot ?? 0);
+    }
+
+    // Monster generation consults RunManager.Instance for ascension and Dread.
+    // It must see the detached run, including when the host is the main menu.
+    internal static SandboxPreparedState PrepareRoom(SandboxPreparedState source, SandboxScenario scenario)
+    {
+        RunState sandboxState = source.SandboxState;
+        string altSeed = scenario.AltSeed;
         // Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
         EncounterModel? preparedEncounter = null;
         IReadOnlyList<MultiEncounterGroup>? multiEncounterGroups = null;
@@ -160,28 +223,12 @@ internal static class SandboxSanitizer
         }
 
         EnsureHistoryRoomEntry(sandboxState, scenario, preparedEncounter);
-        var emptyNotes = Array.Empty<string>();
-        var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
-        var preDeckCounts = CountDeckEntries(me);
-        var preRelics = CaptureRelicAmounts(me);
-        PlayerMapPointHistoryEntry? hist = TryGetPlayerHistoryEntry(sandboxState, me);
-
-        return new SandboxPreparedState(
-            sandboxState,
-            cloned.SaveData,
-            me,
-            preparedEncounter,
-            preparedEvent,
-            emptyNotes,
-            me.Creature.CurrentHp,
-            me.Creature.MaxHp,
-            me.Gold,
-            prePotions,
-            preDeckCounts,
-            preRelics,
-            hist?.CardsRemoved.Count ?? 0,
-            hist?.StolenLoot ?? 0,
-            multiEncounterGroups);
+        return source with
+        {
+            PreparedEncounter = preparedEncounter,
+            PreparedEvent = preparedEvent,
+            MultiEncounterGroups = multiEncounterGroups,
+        };
     }
 
     private static (EncounterModel Host, IReadOnlyList<MultiEncounterGroup> Groups) PrepareMultiEncounter(

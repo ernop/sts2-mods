@@ -508,11 +508,11 @@ internal static class RunStateRecorder
 
         try
         {
-            if (ShouldPersist(null, realShouldSave))
+            if (scenario.Historical == null && ShouldPersist(null, realShouldSave))
             {
                 RunState idState = realState ?? prep.SandboxState;
                 Player idPlayer = realPlayer ?? prep.SandboxPlayer;
-                string actId = idState.Act.CanonicalInstance.Id.Entry;
+                string actId = prep.SandboxState.Act.Id.Entry;
 
                 var record = new TrialRecord(
                     StateSnapshotHasher.CurrentSchemaVersion,
@@ -526,7 +526,7 @@ internal static class RunStateRecorder
                     RunId: ComputeRunId(idState, idPlayer),
                     RealSeed: idState.Rng.StringSeed,
                     ActId: actId,
-                    ActIndex: idState.CurrentActIndex,
+                    ActIndex: prep.SandboxState.CurrentActIndex,
                     Floor: floor,
                     ActFloor: idState.ActFloor,
                     Gold: prep.PreStartGold,
@@ -554,7 +554,8 @@ internal static class RunStateRecorder
                     ReusePracticeSeed: scenario.ReusePracticeSeed,
                     BeforeChoiceHp: beforeChoiceHp,
                     OriginGold: originState?.Gold,
-                    ParentTrialId: scenario.ParentTrialId);
+                    ParentTrialId: scenario.ParentTrialId,
+                    TestPotionKey: scenario.TestPotionKey);
 
                 Store.RecordTrial(effectiveState, record, originState);
             }
@@ -580,6 +581,8 @@ internal static class RunStateRecorder
             OriginStateId = originState?.StateId,
             OriginGold = originState?.Gold,
             ParentTrialId = scenario.ParentTrialId,
+            TestPotionKey = scenario.TestPotionKey,
+            EffectiveDeckRelicHash = effectiveState.DeckRelicHash,
         };
     }
 

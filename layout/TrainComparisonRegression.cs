@@ -88,7 +88,13 @@ internal static class TrainComparisonRegression
             store.RecordTrial(state, Trial("real-seed", TrialSourceKind.PostFightSameSeed, "LIVE") with { ParentTrialId = "actual" });
             store.RecordTrial(state, Trial("flag", TrialSourceKind.WhatIfSim, "ALTJ") with { ReusePracticeSeed = true });
             store.RecordTrial(state, Trial("other-gold", TrialSourceKind.WhatIfSim, "ALTK") with { Gold = 53 });
-            var rows = new StateTrialStore(dir).QueryMatchingTrials(state, enc, StateMatchScope.ExactState)
+            string potionKey = TrialComparison.PotionKey(new[] { "FIRE" });
+            store.RecordTrial(state, Trial("test-potion", TrialSourceKind.WhatIfSim, "ALTM") with { TestPotionKey = potionKey });
+            var reloaded = new StateTrialStore(dir);
+            var potion = reloaded.QueryMatchingTrials(state, enc, StateMatchScope.ExactState, testPotionKey: potionKey).Single();
+            expect(potion.Trial.TrialId == "test-potion" && StateTrialStore.ToSandboxRunSummary(potion).TestPotionKey == potionKey,
+                "An obtain hook leaving the belt unchanged cannot mix a potion test with baseline trials on disk");
+            var rows = reloaded.QueryMatchingTrials(state, enc, StateMatchScope.ExactState)
                 .Select(m => StateTrialStore.ToSandboxRunSummary(m)).ToList();
             expect(rows.Count == 4 && rows.Single(t => t.TrialId == "real-seed").IsSameSeedReplay &&
                    rows.Single(t => t.TrialId == "real-seed").ParentTrialId == "actual" &&

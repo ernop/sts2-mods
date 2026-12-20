@@ -36,6 +36,9 @@ internal sealed record HypotheticalMutation(
 
 internal sealed class SandboxScenario
 {
+    public HistoricalRun? Historical { get; init; }
+    public ActModel? TargetAct { get; init; }
+    public string TestPotionKey { get; init; } = "";
     public SandboxRoomKind RoomKind { get; init; } = SandboxRoomKind.Combat;
     public EncounterModel? CanonicalEncounter { get; init; }
     public EventModel? CanonicalEvent { get; init; }

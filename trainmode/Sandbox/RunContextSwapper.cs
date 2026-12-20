@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.Core.Assets;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Audio;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Helpers;
@@ -33,6 +37,9 @@ internal static class RunContextSwapper
 
     private static readonly FieldInfo ActiveScreenUpdatedField =
         Reflect.Field(typeof(ActiveScreenContext), "Updated");
+
+    private static readonly FieldInfo CurrentAmbience =
+        Reflect.Field(typeof(NRunMusicController), "_currentAmbience");
 
     private static readonly FieldInfo ExhaustVfxCardField =
         Reflect.Field(typeof(NCardExhaustVfx), "_cardNode");
@@ -65,7 +72,11 @@ internal static class RunContextSwapper
 
     internal sealed class SavedContext
     {
-        internal readonly NRun RealNRun = NRun.Instance ?? throw new InvalidOperationException("No live run.");
+        internal readonly Control HostScene;
+        internal readonly Control? ShakeTarget = NGame.Instance?.ScreenshakeTarget;
+        internal readonly ActModel? HostAct = RunManager.Instance.DebugOnlyGetState()?.Act;
+        internal bool AssetsChanged;
+        internal bool AudioSuspended;
         internal readonly NSceneContainer Container = NGame.Instance?.RootSceneContainer
             ?? throw new InvalidOperationException("No scene container.");
         internal readonly SandboxProfile Profile = new();
@@ -88,10 +99,9 @@ internal static class RunContextSwapper
 
         internal SavedContext()
         {
-            if (Container.CurrentScene != RealNRun)
-                throw new InvalidOperationException("Practice requires the active run scene.");
-            RealVisible = RealNRun.Visible;
-            RealProcessMode = RealNRun.ProcessMode;
+            HostScene = Container.CurrentScene ?? throw new InvalidOperationException("No active scene.");
+            RealVisible = HostScene.Visible;
+            RealProcessMode = HostScene.ProcessMode;
             foreach (FieldInfo field in RunManagerInstanceFields)
                 RunManagerFields.Add(field, field.GetValue(RunManager.Instance));
             foreach (FieldInfo field in CombatManagerInstanceFields)
@@ -116,8 +126,8 @@ internal static class RunContextSwapper
                 ? new CombatStateTracker(cm) : field.GetValue(cmTemplate));
 
         ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance, null);
-        saved.RealNRun.Visible = false;
-        saved.RealNRun.ProcessMode = Node.ProcessModeEnum.Disabled;
+        saved.HostScene.Visible = false;
+        saved.HostScene.ProcessMode = Node.ProcessModeEnum.Disabled;
         NHoverTipSet.Clear();
         saved.Checkpoint("suspended");
 
@@ -129,6 +139,25 @@ internal static class RunContextSwapper
         rm.CombatReplayWriter.IsEnabled = false;
         LocalContext.NetId = prep.SandboxPlayer.NetId;
         saved.Checkpoint("initialized");
+
+        saved.AudioSuspended = true;
+        if (saved.HostScene is NRun host)
+        {
+            host.RunMusicController.StopMusic();
+            // StopMusic stops the ambience event but leaves the cached name in place.
+            // UpdateMusic will only restart it if the name changed.
+            CurrentAmbience.SetValue(host.RunMusicController, null);
+        }
+        else if (saved.HostScene is NMainMenu)
+            NAudioManager.Instance!.StopMusic();
+        if (saved.HostAct?.Id != prep.SandboxState.Act.Id)
+        {
+            saved.AssetsChanged = true;
+            await PreloadManager.LoadRunAssets(new[] { prep.SandboxPlayer.Character });
+            if (saved.Restoring || saved.Restored) return;
+            await PreloadManager.LoadActAssets(prep.SandboxState.Act);
+            if (saved.Restoring || saved.Restored) return;
+        }
 
         NRun sandbox = NRun.Create(prep.SandboxState);
         saved.SandboxNRun = sandbox;
@@ -148,6 +177,17 @@ internal static class RunContextSwapper
         }
         ActiveScreenContext.Instance.Update();
         saved.Checkpoint("ready");
+    }
+
+    internal static async Task RestoreAssetsAsync(SavedContext saved)
+    {
+        if (!saved.AssetsChanged || saved.Restoring || saved.Restored) return;
+        if (saved.SandboxNRun is { } sandbox)
+            sandbox.ProcessMode = Node.ProcessModeEnum.Disabled;
+        if (saved.HostAct != null)
+            await PreloadManager.LoadActAssets(saved.HostAct);
+        else
+            await PreloadManager.LoadCommonAndMainMenuAssets();
     }
 
     internal static void Restore(SavedContext saved)
@@ -193,15 +233,15 @@ internal static class RunContextSwapper
             foreach (var (field, value) in saved.RunManagerFields)
                 RestorePart(() => field.SetValue(rm, value));
 
-            bool valid = GodotObject.IsInstanceValid(saved.RealNRun);
+            bool valid = GodotObject.IsInstanceValid(saved.HostScene);
             RestorePart(() => ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance,
                 valid ? saved.SavedActiveScreenUpdated : null));
             RestorePart(() => LocalContext.NetId = saved.SavedLocalNetId);
-            RestorePart(() => SceneContainerCurrentField.SetValue(saved.Container, saved.RealNRun));
-            RestorePart(() => saved.RealNRun.ProcessMode = saved.RealProcessMode);
-            RestorePart(() => saved.RealNRun.Visible = saved.RealVisible);
-            if (!valid || saved.Container.CurrentScene != saved.RealNRun)
-                errors.Add(new InvalidOperationException("The original run scene was lost."));
+            RestorePart(() => SceneContainerCurrentField.SetValue(saved.Container, saved.HostScene));
+            RestorePart(() => saved.HostScene.ProcessMode = saved.RealProcessMode);
+            RestorePart(() => saved.HostScene.Visible = saved.RealVisible);
+            if (!valid || saved.Container.CurrentScene != saved.HostScene)
+                errors.Add(new InvalidOperationException("The original scene was lost."));
         }
 
         // If any critical restore step fails, keep the private profile and save guards installed.
@@ -215,10 +255,22 @@ internal static class RunContextSwapper
     internal static void RefreshRestoredUi(SavedContext saved)
     {
         if (!saved.ManagersTouched) return;
+        if (saved.ShakeTarget is { } target && GodotObject.IsInstanceValid(target))
+            NGame.Instance!.SetScreenShakeTarget(target);
+        else
+            NGame.Instance!.ClearScreenShakeTarget();
         ActiveScreenContext.Instance.Update();
-        saved.RealNRun.RunMusicController?.UpdateMusic();
-        if (RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null)
-            saved.RealNRun.RunMusicController?.UpdateTrack();
+        if (!saved.AudioSuspended) return;
+        if (saved.HostScene is NRun run)
+        {
+            run.RunMusicController.UpdateMusic();
+            if (RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null)
+                run.RunMusicController.UpdateTrack();
+        }
+        else if (saved.HostScene is NMainMenu)
+        {
+            NAudioManager.Instance!.PlayMusic("event:/music/menu_update");
+        }
     }
 
     internal static int DetachAndRescuePoolables(Node root)

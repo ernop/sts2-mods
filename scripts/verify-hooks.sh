@@ -363,6 +363,11 @@ MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint|OnFocus
 MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint|OnUnfocus
 MegaCrit.Sts2.Core.Nodes.Screens.CardSelection.NCardRewardSelectionScreen|_options
 MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen|_rewardsSet
+MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen.NRunHistory|_history
+MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen.NRunHistory|_selectedPlayerIcon
+MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen.NRunHistory|_outOfDateVisual
+MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen.NRunHistory|SelectPlayer
+MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen.NRunHistory|RefreshAndSelectRun
 MegaCrit.Sts2.Core.Nodes.NGame|ReturnToMainMenu
 MegaCrit.Sts2.Core.Nodes.NGame|GoToTimeline
 MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustVfx|_cardNode
@@ -379,6 +384,7 @@ MegaCrit.Sts2.Core.Models.EncounterModel|Slots
 MegaCrit.Sts2.Core.Hooks.Hook|BeforeCombatStart
 MegaCrit.Sts2.Core.Combat.CombatState|CreateCreature
 MegaCrit.Sts2.Core.Entities.Creatures.Creature|SetUniqueMonsterHpValue
+MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|_currentAmbience
 MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|UpdateMusicParameter
 MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|TriggerEliteSecondPhase
 MegaCrit.Sts2.Core.Models.Powers.InfestedPower|RevealWrigglersAfterDeathAnim

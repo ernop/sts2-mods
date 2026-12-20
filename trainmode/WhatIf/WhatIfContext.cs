@@ -19,6 +19,10 @@ internal sealed record WhatIfTarget(
     IReadOnlyList<EncounterProbability>? WeightedPool,
     IReadOnlyList<string>? MultiEncounterIds = null)
 {
+    public ActModel Owner { get; init; } = null!;
+    public string Section { get; init; } = "";
+    public double? Chance { get; init; }
+    public bool Fantasy { get; init; }
     public ModelId? ParentEventId { get; init; }
     public bool ShouldResumeParentEvent { get; init; } = true;
     public bool IsMultiEncounter => MultiEncounterIds is { Count: > 1 };
@@ -75,6 +79,9 @@ internal sealed class WhatIfDecisionSession
 
     public int SelectedCandidateIndex { get; set; }
     public int SelectedTargetIndex { get; set; }
+    public bool Finished { get; init; }
+    public bool CardChoices { get; init; }
+    public HistoricalRun? Historical { get; init; }
     public bool CurrentDeckOnly { get; init; }
     public bool UseHpOverride { get; set; }
     public int HpOverride { get; set; }

@@ -208,9 +208,7 @@ internal static class TrainModeShowcaseScenario
             if (opened && whatIfPanel != null)
             {
                 await LiveVerifyContext.AwaitFrames(whatIfPanel, 3);
-                Button? altCand = LiveVerifyContext.FindVisibleButtonByName(whatIfPanel, "TrainModeWhatIfCandidateBtn_1");
-                if (altCand != null)
-                    ctx.ClickButton(altCand, "TrainModeWhatIfCandidateBtn_1 (Showcase)");
+                TrainSimulatorChecks.PickCard(ctx, whatIfPanel, 1);
                 await LiveVerifyContext.AwaitFrames(whatIfPanel, 2);
 
                 ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(whatIfPanel, "TrainModeWhatIfSimFresh"), "TrainModeWhatIfSimFresh (Showcase Last Choice)");

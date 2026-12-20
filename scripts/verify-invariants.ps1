@@ -542,8 +542,8 @@ if ($stagingText10 -notmatch 'TreeExiting\s*\+=[\s\S]*?proceedTcs\.TrySetCancele
     $fail = 1
     $menuOk = $false
 }
-if ($swapperText -notmatch 'GodotObject\.IsInstanceValid\(saved\.RealNRun\)[\s\S]*?ActiveScreenUpdatedField\.SetValue') {
-    Write-Host "FAIL  RunContextSwapper.cs must gate ActiveScreenUpdatedField restore on GodotObject.IsInstanceValid(saved.RealNRun)"
+if ($swapperText -notmatch 'GodotObject\.IsInstanceValid\(saved\.HostScene\)[\s\S]*?ActiveScreenUpdatedField\.SetValue') {
+    Write-Host "FAIL  RunContextSwapper.cs must gate ActiveScreenUpdatedField restore on GodotObject.IsInstanceValid(saved.HostScene)"
     $fail = 1
     $menuOk = $false
 }
@@ -652,11 +652,62 @@ if ($stagingUiText -notmatch 'ActionButtonRole\.SafeTest' -or $stagingUiText -no
     $fail = 1
     $refightOk = $false
 }
+$runnerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/DetachedSandboxRunner.cs"))
 $whatIfUiText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NWhatIfPanel.cs"))
-if ($whatIfUiText -notmatch 'TrainModeWhatIfTargetSelect' -or $whatIfUiText -notmatch 'ActionButtonRole\.SafeTest') {
-    Write-Host "FAIL  NWhatIfPanel.cs must expose condensed TrainModeWhatIfTargetSelect OptionButton and ActionButtonRole.SafeTest"
+$pickerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NTargetPickerControl.cs"))
+$choiceText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NCardRewardChoiceStrip.cs"))
+$portraitText = [IO.File]::ReadAllText((Join-Path $root "trainmode/UI/MonsterPortraitHelper.cs"))
+$adjustText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NStateAdjustmentStrip.cs"))
+$historyText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/HistoricalRunStateBuilder.cs"))
+if ($pickerText -notmatch 'TrainModeWhatIfTargetSelect' -or $pickerText -notmatch 'view.Intersects' -or
+    $whatIfUiText -notmatch 'ActionButtonRole\.SafeTest' -or
+    $runnerText -notmatch '(?s)EnterSandboxAsync\(saved, prep\).*?SandboxSanitizer.PrepareRoom\(prep, scenario\).*?SpecialFightSession.Activate' -or
+    $whatIfUiText -notmatch '(?s)_modal.RemoveChild\(this\).*?_modal.Clear\(\).*?RunAsync\(scenario\).*?_modal.Add\(this\)' -or
+    $choiceText -notmatch '(?s)CardModel.FromSerializable\(.*?NCard.Create\(preview\).*?preview.Owner = owner.*?NGridCardHolder.Create\(card\)' -or
+    $choiceText -notmatch 'holder.QueueFreeSafely\(\)' -or $choiceText -match 'card.QueueFree' -or
+    $portraitText -notmatch 'slot.Transform = new Transform2D' -or $portraitText -match 'Rng.Chaotic' -or
+    $adjustText -notmatch 'PotionFactory.GetPotionOptions' -or $adjustText -notmatch 'HypotheticalMutationKind.ProcurePotion' -or
+    $historyText -match 'Player.CreateForNewRun\(' -or $historyText -notmatch 'SaveManager.FromJson<RunHistory>' -or
+    $swapperText -notmatch '(?s)LoadRunAssets\(.*?LoadActAssets\(.*?NRun.Create\(') {
+    Write-Host "FAIL  Review simulator modal, preview pool ownership, portrait fitting, potions and detached history"
     $fail = 1
     $refightOk = $false
+}
+
+# Modal precedence, native ownership, saved inventory, and cache lifecycle relied on by Training Mode.
+$simulatorContracts = @{
+    "Nodes.Screens.ScreenContext.ActiveScreenContext" = @('(?s)OpenModal.*?MainMenu.*?submenuStack.Peek\(\).*?NMapScreen.Instance.IsOpen.*?NOverlayStack.Instance.Peek\(')
+    "Nodes.Screens.Map.NMapScreen" = @('(?s)void Close\(bool animateOut.*?IsOpen = false.*?ActiveScreenContext.Instance.Update', '(?s)NMapScreen Open\(bool isOpenedFromTopBar.*?IsOpen = true.*?_targetDragPos =.*?ActiveScreenContext.Instance.Update')
+    "Nodes.CommonUi.NModalContainer" = @('(?s)OpenModal = \(IScreenContext\)modalToCreate.*?AddBlockingScreen', '(?s)void Clear\(\).*?GetChildren\(\).*?QueueFreeSafely\(\).*?OpenModal = null.*?RemoveBlockingScreen', 'void ClearIfOpen\(Node node\)')
+    "Nodes.Screens.RunHistoryScreen.NRunHistory" = @('(?s)RefreshAndSelectRun\(int index\).*?DisplayRun\(readSaveResult.SaveData\).*?_outOfDateVisual.Visible = true', '_history = history;', '_selectedPlayerIcon = playerIcon;', 'playerIcon.Player.Character')
+    "Nodes.Screens.GameOverScreen.NGameOverScreen" = @('IOverlayScreen', '(?s)void AfterOverlayShown\(\).*?base.Visible = true', '(?s)void AfterOverlayHidden\(\).*?base.Visible = false')
+    "Nodes.NRun" = @('NOverlayStack.Instance.Push\(NGameOverScreen.Create', 'NGame.Instance\?.CurrentRunNode')
+    "Nodes.NGame" = @('MainMenu => RootSceneContainer.CurrentScene as NMainMenu', 'CurrentRunNode => RootSceneContainer.CurrentScene as NRun')
+    "Nodes.Combat.NCreatureVisuals" = @('Bounds = GetNode<Control>\("%Bounds"\)', 'base.Scale = Vector2.One \* scale')
+    "Helpers.GodotTreeExtensions" = @('(?s)QueueFreeSafely\(this Node node\).*?RemoveChildSafely\(node\).*?NodePool.Free\(poolable\)')
+    "Helpers.AscensionHelper" = @('RunManager.Instance.HasAscension\(level\)', 'RunManager.Instance.IsDread\(\)')
+    "Nodes.Audio.NRunMusicController" = @('(?s)void StopMusic\(\).*?_proxy.Call\(_stopAmbience\).*?_currentTrack = null', '(?s)void UpdateMusic\(\).*?UpdateAmbience\(\)', '_currentAmbience != ambientSfx')
+    "Nodes.Screens.MainMenu.NMainMenu" = @('PlayMusic\("event:/music/menu_update"\)')
+    "Nodes.Cards.NCard" = @('NodePool.Get<NCard>\(\)', 'LocalContext.IsMine\(_model\)', 'MarkCardAsSeen\(_model\)')
+    "Nodes.Cards.Holders.NGridCardHolder" = @('(?s)override void _ExitTree\(\).*?IsAncestorOf\(base.CardNode\).*?CardNode\?.QueueFreeSafely\(\).*?CardNode = null')
+    "Nodes.Screens.CardSelection.NCardRewardSelectionScreen" = @('(?s)NCard.Create\(.*?NGridCardHolder.Create\(.*?UpdateVisuals\(PileType.None, CardPreviewMode.Normal\).*?holder.Scale = holder.SmallScale')
+    "Runs.RunHistoryUtilities" = @('Deck = player.Deck', 'Relics = player.Relics', 'Potions = player.Potions', 'MaxPotionSlotCount = player.MaxPotionSlotCount', 'Modifiers = run.Modifiers', 'MapPointHistory = run.MapPointHistory')
+    "Entities.Players.Player" = @('IsActiveForHooks = Creature.IsAlive', 'save.Deck.Select\(CardModel.FromSerializable\)', 'save.Relics.Select\(RelicModel.FromSerializable\)', 'LoadPotions\(save.Potions\)')
+    "Multiplayer.NetSingleplayerGameService" = @('defaultNetId = 1;', 'NetId => 1uL')
+    "Models.PotionPoolModel" = @('GetUnlockedPotions\(UnlockState unlockState\)')
+    "Factories.PotionFactory" = @('Character.PotionPool.GetUnlockedPotions.*?ModelDb.PotionPool<SharedPotionPool>\(\).GetUnlockedPotions')
+    "Commands.PotionCmd" = @('(?s)Hook.ShouldProcurePotion\(.*?AddPotionInternal\(.*?Hook.AfterPotionProcured')
+    "Assets.PreloadManager" = @('LoadRunAssets\(IEnumerable<CharacterModel>', 'LoadActAssets\(ActModel act\)', 'LoadCommonAndMainMenuAssets\(\)', 'Cache.UnloadAssets')
+}
+foreach ($entry in $simulatorContracts.GetEnumerator()) {
+    $src = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.$($entry.Key)"))
+    foreach ($pattern in $entry.Value) {
+        if ($src -cnotmatch $pattern) {
+            Write-Host "FAIL  Simulator contract changed in $($entry.Key): $pattern"
+            $fail = 1
+            $refightOk = $false
+        }
+    }
 }
 
 $tmConfigText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Config/TrainModeConfig.cs"))
@@ -746,9 +797,8 @@ if ($graphUiText -match 'CallDeferred\s*\(\s*MethodName\.RepositionAfterLayout\s
 }
 
 # Special fights (HP multipliers & multi-elite sandbox encounters) invariants
-$runnerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/DetachedSandboxRunner.cs"))
 $specialPatchText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SpecialFightPatches.cs"))
-if ($whatIfUiText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
+if ($pickerText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
     $stagingUiText -notmatch 'TrainModeStagingEnemyHpSelect' -or
     $stagingUiText -notmatch 'TrainModeStagingOtherFightsBtn' -or
     $refightUiText -notmatch 'TrainModeRefightEnemyHpSelect' -or

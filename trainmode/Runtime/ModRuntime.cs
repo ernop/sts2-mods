@@ -25,6 +25,7 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
@@ -228,6 +229,12 @@ internal static class HookCatalog
         Field(typeof(NCardRewardSelectionScreen), "_options", missing);
         Field(typeof(NRewardsScreen), "_rewardsSet", missing);
 
+        Field(typeof(NRunHistory), "_history", missing);
+        Field(typeof(NRunHistory), "_selectedPlayerIcon", missing);
+        Field(typeof(NRunHistory), "_outOfDateVisual", missing);
+        Method(typeof(NRunHistory), "SelectPlayer", missing);
+        Method(typeof(NRunHistory), "RefreshAndSelectRun", missing);
+
         // MapPredictor
         Method(typeof(NMapScreen), "_Ready", missing);
         Method(typeof(NMapScreen), "Close", missing);
@@ -246,6 +253,7 @@ internal static class HookCatalog
         Method(typeof(CombatState), "CreateCreature", missing, new[] { typeof(MonsterModel), typeof(CombatSide), typeof(string) });
         Method(typeof(Creature), "SetUniqueMonsterHpValue", missing, new[] { typeof(IReadOnlyList<Creature>), typeof(MegaCrit.Sts2.Core.Random.Rng) });
         Method(typeof(InfestedPower), "RevealWrigglersAfterDeathAnim", missing, new[] { typeof(List<Creature>), typeof(float) });
+        Field(typeof(NRunMusicController), "_currentAmbience", missing);
         Method(typeof(NRunMusicController), "UpdateMusicParameter", missing, new[] { typeof(string), typeof(float) });
         Method(typeof(NRunMusicController), "TriggerEliteSecondPhase", missing, Type.EmptyTypes);
         Method(typeof(Creature), "ScaleHpForMultiplayer", missing, new[] { typeof(decimal), typeof(EncounterModel), typeof(int), typeof(int) });

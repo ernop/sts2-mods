@@ -4,6 +4,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
@@ -104,17 +105,13 @@ internal static class MonsterPortraitHelper
         for (int i = 0; i < count; i++)
         {
             MonsterModel canonical = monsters[i];
-            var slot = new Control
-            {
-                MouseFilter = Control.MouseFilterEnum.Ignore,
-                Position = new Vector2(subW * i, 0f),
-                Size = new Vector2(subW, frameH),
-            };
+            // Transform the mount, preserving the scene's authored origin, scale and skin.
+            var slot = new Node2D();
             frame.AddChild(slot);
 
             MonsterModel mutable = canonical.ToMutable();
-            mutable.Rng = Rng.Chaotic;
-            mutable.RunRng = new RunRngSet(Rng.Chaotic);
+            mutable.Rng = new Rng(StringHelper.GetDeterministicHashCode(canonical.Id.Entry));
+            mutable.RunRng = new RunRngSet(canonical.Id.Entry);
             _ = new Creature(mutable, CombatSide.Enemy, null);
 
             NCreatureVisuals visuals = mutable.CreateVisuals();
@@ -127,20 +124,28 @@ internal static class MonsterPortraitHelper
             visuals.UpdatePhobiaMode(mutable);
 
             Control bounds = visuals.Bounds;
-            if (bounds.Size.X <= 0 || bounds.Size.Y <= 0)
-                throw new InvalidOperationException($"Empty visual bounds for {canonical.Id.Entry}.");
-            Rect2 box = (visuals.GlobalTransform.AffineInverse() * bounds.GetGlobalTransform()) *
-                new Rect2(Vector2.Zero, bounds.Size);
-            Vector2 bSize = box.Size;
-            if (bSize.X <= 0 || bSize.Y <= 0)
-                throw new InvalidOperationException($"Degenerate transformed bounds for {canonical.Id.Entry}.");
-
-            float availW = Math.Max(8f, subW - pad * 2f);
-            float availH = Math.Max(8f, frameH - pad * 2f);
-            float scale = Math.Min(Math.Min(availW / bSize.X, availH / bSize.Y), maxScale);
-            visuals.Scale = new Vector2(scale, scale);
-            Vector2 boundsCenter = box.GetCenter();
-            visuals.Position = new Vector2(subW * 0.5f, frameH * 0.5f) - boundsCenter * scale;
+            Vector2 center = new(subW * (i + 0.5f), frameH * 0.5f);
+            void Fit()
+            {
+                if (!GodotObject.IsInstanceValid(slot) || !slot.IsInsideTree()) return;
+                // A container may still be laying out ancestors during _Ready. Measure all
+                // four corners in the mount's coordinates, then fit and center in one transform.
+                Transform2D relative = slot.GlobalTransform.AffineInverse() * bounds.GetGlobalTransform();
+                var box = new Rect2(relative.Origin, Vector2.Zero)
+                    .Expand(relative * new Vector2(bounds.Size.X, 0))
+                    .Expand(relative * new Vector2(0, bounds.Size.Y))
+                    .Expand(relative * bounds.Size);
+                if (box.Size.X <= 0 || box.Size.Y <= 0)
+                    throw new InvalidOperationException($"Empty visual bounds for {canonical.Id.Entry}.");
+                float scale = Math.Min(maxScale, Math.Min((subW - Math.Min(pad * 2, subW * 0.2f)) / box.Size.X,
+                    (frameH - Math.Min(pad * 2, frameH * 0.2f)) / box.Size.Y));
+                if (!(scale > 0)) throw new InvalidOperationException("No space for the monster portrait.");
+                slot.Transform = new Transform2D(Vector2.Right * scale, Vector2.Down * scale,
+                    center - box.GetCenter() * scale);
+            }
+            bounds.Resized += Fit;
+            Fit();
+            Callable.From(Fit).CallDeferred();
 
             if (dimmed)
                 visuals.Modulate = new Color(0.55f, 0.58f, 0.65f, 0.72f);

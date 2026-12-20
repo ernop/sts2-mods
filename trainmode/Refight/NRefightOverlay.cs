@@ -284,7 +284,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
-            Text = "Practice: New Seed",
+            Text = "Simulate (fresh seed)",
             TooltipText = "Simulate this fight from the original pre-fight state on a new seed.",
             CustomMinimumSize = new Vector2(210f, 52f),
             FocusMode = FocusModeEnum.All,
@@ -296,7 +296,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _sameSeedBtn = new Button
         {
             Name = "TrainModeRefightSameSeedBtn",
-            Text = "Practice: Same Seed",
+            Text = "Replay (original seed)",
             TooltipText = "Simulate this fight from the original pre-fight state using the real fight's seed.",
             CustomMinimumSize = new Vector2(214f, 52f),
             FocusMode = FocusModeEnum.All,

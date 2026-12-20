@@ -143,7 +143,8 @@ internal sealed record TrialRecord(
     bool ReusePracticeSeed = false,
     int? BeforeChoiceHp = null,
     int? OriginGold = null,
-    string? ParentTrialId = null);
+    string? ParentTrialId = null,
+    string TestPotionKey = "");
 
 internal sealed record TrialStatusUpdate(
     int SchemaVersion,
@@ -579,7 +580,8 @@ internal sealed class StateTrialStore
         StateSnapshot queryState,
         string? encounterId,
         StateMatchScope scope,
-        int maxHpDiff = 5)
+        int maxHpDiff = 5,
+        string testPotionKey = "")
     {
         if (scope == StateMatchScope.CurrentSession)
             return new List<MatchedTrial>();
@@ -600,7 +602,7 @@ internal sealed class StateTrialStore
             var results = new List<MatchedTrial>(bucket.Count);
             foreach (TrialRecord tr in bucket)
             {
-                if (!tr.HasOutcome || tr.SourceKind == TrialSourceKind.RealRoomEntry ||
+                if (!tr.HasOutcome || tr.SourceKind == TrialSourceKind.RealRoomEntry || tr.TestPotionKey != testPotionKey ||
                     (queryState.Gold.HasValue && queryState.Gold != tr.Gold))
                     continue;
                 if (!string.IsNullOrEmpty(encounterId) && !string.Equals(tr.EncounterId, encounterId, StringComparison.Ordinal))
@@ -660,7 +662,9 @@ internal sealed class StateTrialStore
             BeforeChoiceHp: t.BeforeChoiceHp,
             OriginStateId: t.OriginStateId,
             OriginGold: t.OriginGold,
-            ParentTrialId: t.ParentTrialId);
+            ParentTrialId: t.ParentTrialId,
+            TestPotionKey: t.TestPotionKey,
+            EffectiveDeckRelicHash: match.State.DeckRelicHash);
     }
 
     private bool ApplyTrialCancelledLocked(string trialId, bool isCancelled)

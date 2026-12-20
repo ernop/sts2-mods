@@ -74,7 +74,8 @@ internal sealed record SandboxRunSummary(
     string? OriginStateId = null,
     int? OriginGold = null,
     string? ParentTrialId = null,
-    string TestPotionKey = "")
+    string TestPotionKey = "",
+    string? EffectiveDeckRelicHash = null)
 {
     public bool IsReplay => IsSameSeedReplay || SourceKind == TrialSourceKind.PostFightSameSeed || ReusePracticeSeed;
     public bool IsWin => Outcome is SandboxOutcome.Victory or SandboxOutcome.Completed;
@@ -112,7 +113,7 @@ internal static class TrialComparison
 
     public static bool Matches(SandboxRunSummary s, string? encounterId, string? stateId, int hp, int maxHp, int? gold) =>
         !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(stateId) &&
-        s.EncounterId == encounterId && s.EffectiveStateId == stateId &&
+        s.TestPotionKey.Length == 0 && s.EncounterId == encounterId && s.EffectiveStateId == stateId &&
         s.StartHp == hp && s.StartMaxHp == maxHp && s.StartGold == gold;
 
     // Procurement order and multiplicity are part of the intervention, even if an obtain
@@ -127,8 +128,11 @@ internal static class TrialComparison
         var candidates = trials.Where(s => s.OriginStateId == origin.StateId && s.OriginGold == origin.Gold &&
             s.BeforeChoiceHp == beforeChoiceHp && s.TestPotionKey == testPotionKey && !string.IsNullOrEmpty(s.EffectiveStateId) &&
             !string.IsNullOrEmpty(s.EncounterId));
-        if (!currentDeckOnly || testPotionKey.Length != 0)
-            return candidates.ToList();
+        if (!currentDeckOnly) return candidates.ToList();
+        // Last Card Choice and Other Fights share a staging session. Match the
+        // measured deck even when a test potion changed the belt.
+        if (testPotionKey.Length != 0)
+            return candidates.Where(s => s.EffectiveDeckRelicHash == origin.DeckRelicHash).ToList();
 
         StateSnapshot baseline = beforeChoiceHp == origin.CurrentHp
             ? origin : StateSnapshotHasher.PreviewMutatedState(origin, overrideHp: beforeChoiceHp);
