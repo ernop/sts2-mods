@@ -40,27 +40,24 @@ internal static class CombatMonsterHoverHost
         ActiveScreenContext.Instance.Updated += OnScreenContextUpdated;
     }
 
-    private static bool _combatStateHooked;
+    private static CombatStateTracker? _subscribedTracker;
 
     private static void HookCombatStateTracker()
     {
-        if (_combatStateHooked)
-            return;
         CombatStateTracker? tracker = CombatManager.Instance?.StateTracker;
-        if (tracker == null)
+        if (ReferenceEquals(_subscribedTracker, tracker))
             return;
-        tracker.CombatStateChanged += OnCombatStateChanged;
-        _combatStateHooked = true;
+        UnhookCombatStateTracker();
+        _subscribedTracker = tracker;
+        if (tracker != null)
+            tracker.CombatStateChanged += OnCombatStateChanged;
     }
 
     private static void UnhookCombatStateTracker()
     {
-        if (!_combatStateHooked)
-            return;
-        CombatStateTracker? tracker = CombatManager.Instance?.StateTracker;
-        if (tracker != null)
-            tracker.CombatStateChanged -= OnCombatStateChanged;
-        _combatStateHooked = false;
+        if (_subscribedTracker != null)
+            _subscribedTracker.CombatStateChanged -= OnCombatStateChanged;
+        _subscribedTracker = null;
     }
 
     private static void OnCombatStateChanged(CombatState _)
@@ -78,7 +75,7 @@ internal static class CombatMonsterHoverHost
             !GodotObject.IsInstanceValid(_combatGraph) ||
             !_combatGraph.Visible)
         {
-            UnhookCombatStateTracker();
+            HideAll();
             return;
         }
         try
@@ -104,17 +101,46 @@ internal static class CombatMonsterHoverHost
         portraitFrame.MouseFilter = Control.MouseFilterEnum.Stop;
         portraitFrame.FocusMode = Control.FocusModeEnum.All;
         bool hovered = false;
+        int page = 0;
 
         void Show()
         {
             if (!ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
                 return;
-            ShowEncounterOnOverlay(overlayHost, portraitFrame, monstersProvider());
+            var guides = monstersProvider();
+            if (guides.Count == 0)
+                return;
+            page %= guides.Count;
+            MonsterGuide guide = guides[page];
+            if (guides.Count > 1)
+                guide = guide with { Name = $"{page + 1}/{guides.Count} · Wheel / ↔ · {guide.Name}" };
+            ShowOnOverlay(overlayHost, portraitFrame, guide);
         }
+
+        portraitFrame.GuiInput += input =>
+        {
+            int delta = input switch
+            {
+                InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelDown } => 1,
+                InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp } => -1,
+                InputEventKey { Pressed: true, Keycode: Key.Right } => 1,
+                InputEventKey { Pressed: true, Keycode: Key.Left } => -1,
+                _ => 0,
+            };
+            if (delta == 0 || !ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
+                return;
+            int count = monstersProvider().Count;
+            if (count <= 1)
+                return;
+            page = (page + count + delta) % count;
+            portraitFrame.AcceptEvent();
+            Show();
+        };
 
         portraitFrame.MouseEntered += () =>
         {
             hovered = true;
+            page = 0;
             Show();
         };
         portraitFrame.MouseExited += () =>
@@ -164,23 +190,6 @@ internal static class CombatMonsterHoverHost
             return;
 
         _overlayGraph.ShowForGuide(anchorControl, guide, anchorControl, currentStateId, liveHp, liveMaxHp, isCombatHover: false);
-    }
-
-    internal static void ShowEncounterOnOverlay(
-        Control overlayHost,
-        Control anchorControl,
-        IReadOnlyList<MonsterGuide> guides)
-    {
-        if (!ModRuntime.Enabled || !TrainModeConfig.MonsterHoverGraphEnabled)
-            return;
-        if (guides.Count == 0 || !GodotObject.IsInstanceValid(overlayHost) || !GodotObject.IsInstanceValid(anchorControl))
-            return;
-
-        EnsureOverlayGraph(overlayHost);
-        if (_overlayGraph == null || !GodotObject.IsInstanceValid(_overlayGraph))
-            return;
-
-        _overlayGraph.ShowForGuides(anchorControl, guides, anchorControl, isCombatHover: false);
     }
 
     internal static void HideOverlayFor(object ownerTag)

@@ -714,25 +714,83 @@ if ($whatIfUiText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
     $stagingUiText -notmatch 'TrainModeStagingEnemyHpSelect' -or
     $stagingUiText -notmatch 'TrainModeStagingOtherFightsBtn' -or
     $refightUiText -notmatch 'TrainModeRefightEnemyHpSelect' -or
-    $runnerText -notmatch 'SpecialFightSession\.Clear\(\)' -or
-    $specialPatchText -notmatch 'ScaleMonsterHpForMultiplayer' -or
+    $runnerText -notmatch '(?s)SpecialFightSession\.Clear\(\).*?RunContextSwapper\.Restore\(saved\)' -or
+    $specialPatchText -notmatch 'Hook_BeforeCombatStart' -or
+    $specialPatchText -notmatch 'SetUniqueMonsterHpValue' -or
+    $specialPatchText -notmatch 'ReferenceEquals\(__instance, SpecialFightSession\.ScaledCombat\)' -or
+    $specialPatchText -notmatch 'EncounterModel_Slots' -or
+    $specialPatchText -notmatch 'NCombatRoom_AdjustCreatureScaleForAspectRatio' -or
+    $specialPatchText -notmatch 'ReferenceEquals\(combat, \(combat.RunState.CurrentRoom as CombatRoom\)' -or
+    $swapperText -notmatch 'RestorePart\(Guides.CombatMonsterHoverHost.HideAll\)' -or
+    $specialPatchText -notmatch '(?s)SceneContainer\.Scale =.*?SceneContainer\.Position =.*?UpdateCreatureNavigation\(' -or
+    $specialPatchText -notmatch 'node\.GlobalPosition = marker\.GlobalPosition' -or
     $specialPatchText -notmatch 'DoFadeOutOnAllSegments' -or
     $specialPatchText -notmatch 'CanonicalInstance\.HasScene') {
     Write-Host "FAIL  Special-fight UI selectors, teardown SpecialFightSession.Clear(), or HP/multi-elite patches missing"
     $fail = 1
     $refightOk = $false
 }
-$decimSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment"))
-if ($decimSrc -notmatch 'ScaleHpForMultiplayer\(MaxInitialHp') {
-    Write-Host "FAIL  DecimillipedeSegment.AfterAddedToRoom HP clamping changed in sts2.dll — audit SpecialFightPatches"
-    $fail = 1
-    $refightOk = $false
+# The initial roll uses unscaled peer HP, then AfterAddedToRoom normalizes it.
+# Only later creations and new phase pools should be scaled individually.
+$specialContracts = [ordered]@{
+    "Combat.CombatManager" = @('(?s)await AfterCreatureAdded\(creature, turnState.State\).*?await Hook.BeforeCombatStart\(', 'state.SortEnemiesBySlotName\(')
+    "Combat.CombatState" = @('(?s)Enemies => _enemies;.*?creaturesOnSide = .*?_enemies\);.*?creature.SetUniqueMonsterHpValue\(creaturesOnSide,.*?AttachCreature\(creature\)', 'Encounter\.Slots\.IndexOf')
+    "Entities.Creatures.Creature" = @('(?s)SetUniqueMonsterHpValue\(.*?from e in creaturesOnSide.*?select e.MaxHp\)', '(?s)ScaleMonsterHpForMultiplayer\(.*?if \(playerCount != 1\)')
+    "Models.Monsters.PhantasmalGardener" = @('Creature.SlotName == "first"', 'Creature.SlotName == "fourth"')
+    "Models.Monsters.DecimillipedeSegment" = @('ScaleHpForMultiplayer\(MaxInitialHp', 'PowerCmd.Apply<ReattachPower>')
+    "Models.Powers.ReattachPower" = @('CreatureCmd.Heal\(base.Owner, base.Amount\)', 'where c.HasPower<ReattachPower>')
+    "Models.Monsters.TestSubject" = @('ScaleHpForMultiplayer\(baseRespawnHp', 'SecondFormHp', 'ThirdFormHp')
+    "Models.Monsters.ToughEgg" = @('ScaleHpForMultiplayer\(base.RunRng.Niche')
+    "Models.Monsters.WaterfallGiant" = @('SetMaxAndCurrentHp\(base.Creature, 999999999m\)', 'InfiniteWithoutNumbers')
+    "Models.Powers.InfestedPower" = @('PhrogParasiteElite.GetWrigglerSlotName', 'TriggerEliteSecondPhase\(')
+    "Models.ActModel" = @('SecondBossEncounter => _rooms.SecondBoss', 'AllEliteEncounters =>')
+    "Models.EncounterModel" = @('(?s)if \(HasScene\).*?Add\(ScenePath\).*?UnionWith\(ExtraAssetPaths\).*?MonstersWithSlots.*?UnionWith\(item.AssetPaths\)')
+    "Nodes.Combat.NCreatureVisuals" = @('Bounds = GetNode<Control>\("%Bounds"\)')
+    "Nodes.Combat.NCreature" = @('Hitbox.Size = size;', 'Hitbox.GlobalPosition = base.GlobalPosition')
+    "Nodes.Rooms.NCombatRoom" = @(
+        '(?s)CreateEnemyNodes\(\);.*?SceneContainer.Scale = .*?SceneContainer.Position \+= .*?AdjustCreatureScaleForAspectRatio\(\);',
+        '(?s)_enemyContainer.AddChildSafely\(EncounterSlots\).*?EncounterSlots.Position -= new Vector2\(1920f, 1080f\) \* 0.5f',
+        'nCreature.GlobalPosition = EncounterSlots.GetNode<Marker2D>\(creature.SlotName\).GlobalPosition',
+        'orderby n.GlobalPosition.X', '_enemyContainer.Position = SceneContainer.Size \* 0.5f')
 }
-$testSubjSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Monsters.TestSubject"))
-if ($testSubjSrc -notmatch 'ScaleHpForMultiplayer\(baseRespawnHp') {
-    Write-Host "FAIL  TestSubject.Revive HP scaling changed in sts2.dll — audit SpecialFightPatches"
-    $fail = 1
-    $refightOk = $false
+foreach ($entry in $specialContracts.GetEnumerator()) {
+    $src = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.$($entry.Key)"))
+    foreach ($pattern in $entry.Value) {
+        if ($src -cnotmatch $pattern) {
+            Write-Host "FAIL  Special fight contract changed in $($entry.Key): $pattern"
+            $fail = 1
+            $refightOk = $false
+        }
+    }
+}
+
+# The synthetic host must inherit the base scene and slot getters. The other
+# component may supply a native slot template, including future summon markers.
+$actScenes = @{ Overgrowth = 'PhrogParasiteElite'; Underdocks = 'PhantasmalGardenersElite'; Hive = 'DecimillipedeElite'; Glory = 'KnightsElite' }
+foreach ($actName in $actScenes.Keys) {
+    $src = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Acts.$actName"))
+    $encounterNames = @([regex]::Matches($src, 'ModelDb\.Encounter<(\w+)>') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    $counts = @{ Elite = 0; Boss = 0 }
+    foreach ($encName in $encounterNames) {
+        $enc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Encounters.$encName"))
+        if ($enc -notmatch 'RoomType => RoomType\.(Elite|Boss);') { continue }
+        $kind = $Matches[1]
+        $counts[$kind]++
+        if ($kind -ne 'Elite') { continue }
+        $hasTemplate = $encName -eq $actScenes[$actName]
+        if (($hasTemplate -ne ($enc -match 'override bool HasScene => true')) -or
+            (!$hasTemplate -and $enc -match 'override [^\n]* (Slots|HasScene)\b') -or
+            $enc -match 'override [^\n]* (OnCreatureSpawned|OnCombatSetup|CreateBackground|GetBackgroundAssets|CreateScene|ScenePath|HasCustomBackground|CustomMusic)\b') {
+            Write-Host "FAIL  $actName/$encName composition requires review of slots, setup, assets and background"
+            $fail = 1
+            $refightOk = $false
+        }
+    }
+    if ($counts.Elite -ne 3 -or $counts.Boss -ne 3 -or $actScenes[$actName] -notin $encounterNames) {
+        Write-Host "FAIL  $actName encounter pool changed ($($counts.Elite) elites, $($counts.Boss) bosses)"
+        $fail = 1
+        $refightOk = $false
+    }
 }
 foreach ($encTd in ($ts.MainModule.TypeDefinitions | Where-Object { $_.Namespace -eq "MegaCrit.Sts2.Core.Models.Encounters" })) {
     $hasSceneProp = $encTd.Properties | Where-Object { $_.Name -eq "HasScene" -and $_.Getter -ne $null }
@@ -748,6 +806,7 @@ foreach ($encTd in ($ts.MainModule.TypeDefinitions | Where-Object { $_.Namespace
 
 if ($refightOk) {
     Write-Host "PASS  Combat hover graph, condensed layouts, and Refight invalid-run invariants verified"
+    Write-Host "PASS  Special fight HP, slots, scene transforms, teardown and act pools (12 elites, 12 bosses)"
 }
 
 # --- 12. Compiled DLL reflection audit across all 5 mods (HookCatalog, CompiledReferences, Harmony bindings) ---
@@ -967,10 +1026,39 @@ $overrideTargets = @(
     "MegaCrit.Sts2.Core.Runs.RunManager|EnterRoomInternal",
     "MegaCrit.Sts2.Core.Runs.RunManager|OnEnded",
     "MegaCrit.Sts2.Core.Models.EncounterModel|CreateScene",
+    "MegaCrit.Sts2.Core.Achievements.AchievementsHelper|AfterBossDefeated",
+    "MegaCrit.Sts2.Core.Achievements.AchievementsHelper|AfterRunEnded",
+    "MegaCrit.Sts2.Core.Achievements.AchievementsHelper|CheckForDefeatedAllEnemiesAchievement",
+    "MegaCrit.Sts2.Core.Combat.CombatManager|LoseCombat",
+    "MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|UpdateMusicParameter",
+    "MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|TriggerEliteSecondPhase",
+    "MegaCrit.Sts2.Core.Models.Powers.InfestedPower|RevealWrigglersAfterDeathAnim",
+    "MegaCrit.Sts2.Core.Nodes.Combat.NCombatUi|OnCombatWon",
+    "MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer|Add",
+    "MegaCrit.Sts2.Core.Nodes.NGame|GoToTimeline",
+    "MegaCrit.Sts2.Core.Nodes.NGame|ReturnToMainMenu",
+    "MegaCrit.Sts2.Core.Nodes.NRun|ShowGameOverScreen",
+    "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen|Open",
+    "MegaCrit.Sts2.Core.Platform.StatsManager|IncrementArchitectDamage",
+    "MegaCrit.Sts2.Core.Rooms.CombatRoom|OfferRoomEndRewards",
+    "MegaCrit.Sts2.Core.Runs.Metrics.MetricUtilities|UploadRunMetrics",
+    "MegaCrit.Sts2.Core.Runs.RunHistoryUtilities|CreateRunHistoryEntry",
+    "MegaCrit.Sts2.Core.Runs.RunManager|Abandon",
+    "MegaCrit.Sts2.Core.Runs.RunManager|Proceed",
+    "MegaCrit.Sts2.Core.Runs.RunManager|ProceedFromTerminalRewardsScreen",
+    "MegaCrit.Sts2.Core.Runs.RunManager|ProceedFromTerminalRewardsScreenAsync",
+    "MegaCrit.Sts2.Core.Runs.RunManager|WriteReplay",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|DeleteCurrentRun",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|IncrementNumReloads",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|SaveProgressFile",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|SaveRun",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|SaveRunHistory",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|UpdateProgressAfterCombatWon",
+    "MegaCrit.Sts2.Core.Saves.SaveManager|UpdateProgressWithRunData",
     "MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments"
 )
 
-# Enforce coverage completeness for every bool Prefix override in flatmap/, deckview/, playfast/.
+# Enforce coverage completeness for every bool Prefix override in all four main mods.
 $shortTargets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($ot in $overrideTargets) {
     $parts = $ot.Split("|", 2)
@@ -978,7 +1066,7 @@ foreach ($ot in $overrideTargets) {
     [void]$shortTargets.Add("$shortType|$($parts[1])")
 }
 $uncoveredPrefixes = [System.Collections.Generic.List[string]]::new()
-foreach ($modDir in @("flatmap", "deckview", "playfast")) {
+foreach ($modDir in @("flatmap", "deckview", "playfast", "trainmode")) {
     $csFiles = Get-ChildItem -Path (Join-Path $root $modDir) -Filter "*.cs" -Recurse |
         Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }
     foreach ($f in $csFiles) {

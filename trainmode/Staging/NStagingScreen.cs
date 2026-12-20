@@ -68,7 +68,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly List<(PanelContainer Chip, int MonsterIndex)> _monsterHpChips = new();
 
     private CombatGuide? _activeCombatGuide;
-    private int _selectedHpMultiplierIndex;
     private OptionButton? _enemyHpSelect;
     private NMatchScopeBar _scopeBar = null!;
     private StateMatchScope _activeScope = StateMatchScope.CurrentSession;
@@ -83,7 +82,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private Button _enterRealBtn = null!;
     private bool _busy;
 
-    private decimal ActiveHpMultiplier => SpecialFightLogic.GetMultiplierAt(_selectedHpMultiplierIndex);
+    private decimal ActiveHpMultiplier => SpecialFightLogic.GetMultiplierAt(_altSeeds.SelectedHpMultiplierIndex);
 
     private string ActiveTargetEncounterId =>
         string.IsNullOrEmpty(_encounterId)
@@ -105,7 +104,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _runState = runState;
         _altSeeds = altSeeds;
         _combatGuide = combatGuide;
-        _activeCombatGuide = combatGuide;
+        _activeCombatGuide = room is CombatRoom combatRoom && ActiveHpMultiplier != 1m
+            ? GuideResolver.BuildCombatGuide(combatRoom.Encounter, runState, ActiveHpMultiplier) : combatGuide;
         _eventGuide = eventGuide;
         _onEnterReal = onEnterReal;
         _onRunAltSeed = onRunAltSeed;
@@ -173,8 +173,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         TrainModeStyle.StyleFramePanel(topCard, TrainModeStyle.FrameBorder, radius: 10, padH: 18, padV: 14);
         rootVbox.AddChild(topCard);
 
-        var topHbox = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        topHbox.AddThemeConstantOverride("separation", 16);
+        var topHbox = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        topHbox.AddThemeConstantOverride("h_separation", 16);
+        topHbox.AddThemeConstantOverride("v_separation", 8);
         topCard.AddChild(topHbox);
 
         CombatGuide? activeCombat = _combatGuide ?? _eventGuide?.LinkedCombatGuide;
@@ -216,6 +217,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         // Middle condensed room info & odds strip
         var infoCol = new VBoxContainer
         {
+            CustomMinimumSize = new Vector2(320f, 0f),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
@@ -241,8 +243,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         var titleLbl = new Label
         {
             Text = GetRoomTitle(_room),
+            TooltipText = GetRoomTitle(_room),
             VerticalAlignment = VerticalAlignment.Center,
-            MouseFilter = MouseFilterEnum.Ignore,
+            MouseFilter = MouseFilterEnum.Pass,
         };
         TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizePageTitle, TrainModeStyle.Cream, bold: true, titleFont: true);
         headerRow.AddChild(titleLbl);
@@ -283,10 +286,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                 chip.Name = $"TrainModeMonsterChip_{i}";
                 chip.MouseFilter = MouseFilterEnum.Stop;
                 chip.TooltipText = $"Hover to view {mg.Name} move behavior graph";
-                MonsterGuide GetCurrentGuide() =>
-                    (_activeCombatGuide != null && monsterIdx < _activeCombatGuide.Monsters.Count)
-                        ? _activeCombatGuide.Monsters[monsterIdx]
-                        : mg;
+                MonsterGuide GetCurrentGuide() => _activeCombatGuide!.Monsters[monsterIdx];
                 chip.Connect(Control.SignalName.MouseEntered, Callable.From(() =>
                     CombatMonsterHoverHost.ShowOnOverlay(this, chip, GetCurrentGuide())));
                 chip.Connect(Control.SignalName.MouseExited, Callable.From(() =>
@@ -370,6 +370,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
                 _enemyHpSelect.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
             TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 52f);
+            _enemyHpSelect.Select(_altSeeds.SelectedHpMultiplierIndex);
             _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
             actionRow.AddChild(_enemyHpSelect);
         }
@@ -493,8 +494,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         resultsPanel.AddChild(resultsBox);
 
         bool isCombat = _room is CombatRoom;
-        var summaryHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        summaryHeaderRow.AddThemeConstantOverride("separation", 12);
+        var summaryHeaderRow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        summaryHeaderRow.AddThemeConstantOverride("h_separation", 12);
         resultsBox.AddChild(summaryHeaderRow);
 
         var summaryTitle = new Label
@@ -555,16 +556,17 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, TrainModeStyle.SizeBody, TrainModeStyle.MutedGray);
         resultsBox.AddChild(_emptyHintLabel);
 
+        var results = TrainModeStyle.AddResultsScroll(resultsBox);
         _comparisonTable = new NComparisonSummaryTable();
-        resultsBox.AddChild(_comparisonTable);
+        results.AddChild(_comparisonTable);
 
         _rangeStrip = new NOutcomeRangeStrip();
-        resultsBox.AddChild(_rangeStrip);
+        results.AddChild(_rangeStrip);
 
         _historyTable = new NTrialHistoryTable(
             showCandidateColumn: false,
             onToggleCancelled: OnToggleTrialCancelled);
-        resultsBox.AddChild(_historyTable);
+        results.AddChild(_historyTable);
     }
 
     private void BuildFooterRow(VBoxContainer rootVbox)
@@ -578,7 +580,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             Text = "Practice leaves the live run unchanged." +
                 (_lastCardChoice == null ? (_lastChoiceUnavailable == null ? "" : " " + _lastChoiceUnavailable)
-                                         : " Other decks and opponents stay in Compare Last Pick."),
+                                         : " Compare Last Pick includes alternative decks."),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore,
@@ -615,7 +617,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             ? exactMerged
             : sessionHistory;
 
-        SandboxRunSummary? latestTrial = _altSeeds.LastSummary;
+        SandboxRunSummary? latestTrial = sessionHistory.LastOrDefault();
         bool hasMultiCandidates = displayed.Select(TrialComparison.Key).Distinct().Take(2).Count() > 1;
         _comparisonTable.UpdateGroups(hasMultiCandidates ? displayed : Array.Empty<SandboxRunSummary>(), highlightedTrial: latestTrial);
         _historyTable.SetShowCandidateColumn(hasMultiCandidates);
@@ -627,7 +629,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
     private void OnEnemyHpSelected(long idx)
     {
-        _selectedHpMultiplierIndex = Math.Clamp((int)idx, 0, SpecialFightLogic.HpMultipliers.Count - 1);
+        _altSeeds.SelectedHpMultiplierIndex = checked((int)idx);
+        _enemyHpSelect!.Select(_altSeeds.SelectedHpMultiplierIndex);
         decimal mult = ActiveHpMultiplier;
         if (_room is CombatRoom cr)
             _activeCombatGuide = GuideResolver.BuildCombatGuide(cr.Encounter, _runState, mult);
@@ -649,23 +652,39 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         RefreshSummary();
     }
 
+    private WhatIfTarget StagedTarget(CombatRoom cr) => new(
+        $"This Staged Fight: {GetRoomTitle(_room)}",
+        IsRandomWeighted: false,
+        FixedEncounterId: cr.Encounter.CanonicalInstance.Id.Entry,
+        WeightedPool: null)
+    {
+        ParentEventId = cr.ParentEventId,
+        ShouldResumeParentEvent = cr.ShouldResumeParentEventAfterCombat,
+    };
+
+    private void OnSimulatorClosed()
+    {
+        if (GodotObject.IsInstanceValid(this) && IsInsideTree())
+            OnEnemyHpSelected(_altSeeds.SelectedHpMultiplierIndex);
+    }
+
     private void OnOtherFightsPressed()
     {
-        if (_busy || _room is not CombatRoom)
+        if (_busy || _room is not CombatRoom cr)
             return;
 
         Player? me = LocalContext.GetMe(_runState);
-        int hp = me?.Creature.CurrentHp ?? 1;
+        int hp = me!.Creature.CurrentHp;
 
         var session = new WhatIfDecisionSession(
             $"Current Deck (Floor {_runState.TotalFloor.ToString(CultureInfo.InvariantCulture)})",
             _altSeeds,
             new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Current loadout") },
             hp,
-            pinnedPrimaryTarget: null,
-            onClosedCallback: RefreshSummary)
+            pinnedPrimaryTarget: StagedTarget(cr),
+            onClosedCallback: OnSimulatorClosed)
         {
-            SelectedHpMultiplierIndex = _selectedHpMultiplierIndex,
+            CurrentDeckOnly = true,
         };
 
         try
@@ -686,23 +705,15 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             return;
 
         Player? me = LocalContext.GetMe(_runState);
-        int hp = me?.Creature.CurrentHp ?? 1;
-        var pinned = new WhatIfTarget(
-            $"This Staged Fight: {GetRoomTitle(_room)}",
-            IsRandomWeighted: false,
-            FixedEncounterId: cr.Encounter.CanonicalInstance.Id.Entry,
-            WeightedPool: null);
+        int hp = me!.Creature.CurrentHp;
 
         var session = new WhatIfDecisionSession(
             $"Last Card Choice (Floor {_lastCardChoice.Floor})",
             _altSeeds,
             _lastCardChoice.Candidates,
             hp,
-            pinnedPrimaryTarget: pinned,
-            onClosedCallback: RefreshSummary)
-        {
-            SelectedHpMultiplierIndex = _selectedHpMultiplierIndex,
-        };
+            pinnedPrimaryTarget: StagedTarget(cr),
+            onClosedCallback: OnSimulatorClosed);
 
         try
         {

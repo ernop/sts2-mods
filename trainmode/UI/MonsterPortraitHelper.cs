@@ -112,75 +112,38 @@ internal static class MonsterPortraitHelper
             };
             frame.AddChild(slot);
 
-            try
+            MonsterModel mutable = canonical.ToMutable();
+            mutable.Rng = Rng.Chaotic;
+            mutable.RunRng = new RunRngSet(Rng.Chaotic);
+            _ = new Creature(mutable, CombatSide.Enemy, null);
+
+            NCreatureVisuals visuals = mutable.CreateVisuals();
+            slot.AddChild(visuals);
+            if (visuals.SpineBody != null)
             {
-                MonsterModel mutable = canonical.ToMutable();
-                mutable.Rng = Rng.Chaotic;
-                mutable.RunRng = new RunRngSet(Rng.Chaotic);
-                _ = new Creature(mutable, CombatSide.Enemy, null);
-
-                NCreatureVisuals visuals = mutable.CreateVisuals();
-                slot.AddChild(visuals);
-                if (visuals.SpineBody != null)
-                {
-                    mutable.GenerateAnimator(visuals.SpineBody);
-                    visuals.SetUpSkin(mutable);
-                }
-                visuals.UpdatePhobiaMode(mutable);
-
-                Vector2 bPos;
-                Vector2 bSize;
-                if (TryGetLocalBounds(visuals, out Vector2 foundPos, out Vector2 foundSize))
-                {
-                    bPos = foundPos;
-                    bSize = foundSize;
-                }
-                else
-                {
-                    bPos = new Vector2(-80f, -160f);
-                    bSize = new Vector2(160f, 160f);
-                }
-
-                float availW = Math.Max(8f, subW - pad * 2f);
-                float availH = Math.Max(8f, frameH - pad * 2f);
-                float scale = Math.Clamp(Math.Min(availW / bSize.X, availH / bSize.Y), 0.03f, maxScale);
-                visuals.Scale = new Vector2(scale, scale);
-                Vector2 boundsCenter = bPos + bSize * 0.5f;
-                visuals.Position = new Vector2(subW * 0.5f, frameH * 0.5f) - boundsCenter * scale;
-
-                if (dimmed)
-                    visuals.Modulate = new Color(0.55f, 0.58f, 0.65f, 0.72f);
+                mutable.GenerateAnimator(visuals.SpineBody);
+                visuals.SetUpSkin(mutable);
             }
-            catch
-            {
-                // Keep frame clean if a modded/unusual monster lacks Spine visuals.
-            }
-        }
-    }
+            visuals.UpdatePhobiaMode(mutable);
 
-    private static bool TryGetLocalBounds(NCreatureVisuals visuals, out Vector2 pos, out Vector2 size)
-    {
-        Control? bounds = visuals.Bounds;
-        if (bounds == null || bounds.Size.X <= 1f || bounds.Size.Y <= 1f)
-        {
-            pos = Vector2.Zero;
-            size = Vector2.Zero;
-            return false;
-        }
+            Control bounds = visuals.Bounds;
+            if (bounds.Size.X <= 0 || bounds.Size.Y <= 0)
+                throw new InvalidOperationException($"Empty visual bounds for {canonical.Id.Entry}.");
+            Rect2 box = (visuals.GlobalTransform.AffineInverse() * bounds.GetGlobalTransform()) *
+                new Rect2(Vector2.Zero, bounds.Size);
+            Vector2 bSize = box.Size;
+            if (bSize.X <= 0 || bSize.Y <= 0)
+                throw new InvalidOperationException($"Degenerate transformed bounds for {canonical.Id.Entry}.");
 
-        Vector2 offset = bounds.Position;
-        Node? parent = bounds.GetParent();
-        while (parent != null && parent != visuals)
-        {
-            if (parent is Node2D n2)
-                offset += n2.Position;
-            else if (parent is Control ctrl)
-                offset += ctrl.Position;
-            parent = parent.GetParent();
-        }
+            float availW = Math.Max(8f, subW - pad * 2f);
+            float availH = Math.Max(8f, frameH - pad * 2f);
+            float scale = Math.Min(Math.Min(availW / bSize.X, availH / bSize.Y), maxScale);
+            visuals.Scale = new Vector2(scale, scale);
+            Vector2 boundsCenter = box.GetCenter();
+            visuals.Position = new Vector2(subW * 0.5f, frameH * 0.5f) - boundsCenter * scale;
 
-        pos = offset;
-        size = bounds.Size;
-        return true;
+            if (dimmed)
+                visuals.Modulate = new Color(0.55f, 0.58f, 0.65f, 0.72f);
+        }
     }
 }

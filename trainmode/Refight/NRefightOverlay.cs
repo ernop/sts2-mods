@@ -26,7 +26,6 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     private readonly RefightController.RefightSessionSnapshot _snapshot;
     private readonly RunState _runState;
     private CombatGuide _combatGuide;
-    private int _selectedHpMultiplierIndex;
 
     private OptionButton _enemyHpSelect = null!;
     private Button _altSeedBtn = null!;
@@ -40,7 +39,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     private bool _busy;
     private bool _closed;
 
-    private decimal ActiveHpMultiplier => SpecialFightLogic.GetMultiplierAt(_selectedHpMultiplierIndex);
+    private decimal ActiveHpMultiplier => SpecialFightLogic.GetMultiplierAt(_snapshot.AltSeeds.SelectedHpMultiplierIndex);
 
     private string ActiveTargetEncounterId =>
         ActiveHpMultiplier > 1m
@@ -96,7 +95,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     {
         _snapshot = snapshot;
         _runState = runState;
-        _combatGuide = GuideResolver.BuildCombatGuide(snapshot.CanonicalEncounter, runState);
+        _combatGuide = GuideResolver.BuildCombatGuide(snapshot.CanonicalEncounter, runState, ActiveHpMultiplier);
 
         Name = "TrainModeRefightOverlay";
         AnchorLeft = 0f;
@@ -155,8 +154,9 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             radius: 10, padH: 18, padV: 14);
         rootVbox.AddChild(topCard);
 
-        var topHbox = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        topHbox.AddThemeConstantOverride("separation", 16);
+        var topHbox = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        topHbox.AddThemeConstantOverride("h_separation", 16);
+        topHbox.AddThemeConstantOverride("v_separation", 8);
         topCard.AddChild(topHbox);
 
         List<MonsterModel> previewModels = _combatGuide.Monsters
@@ -188,6 +188,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
         var infoCol = new VBoxContainer
         {
+            CustomMinimumSize = new Vector2(320f, 0f),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
@@ -208,6 +209,9 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         var titleLbl = new Label
         {
             Text = $"Refight · {_snapshot.EncounterName}",
+            ClipText = true,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            TooltipText = _snapshot.EncounterName,
             VerticalAlignment = VerticalAlignment.Center,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
@@ -231,7 +235,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
         // Real outcome line
         string realSummaryText = _snapshot.RealOutcome != null
-            ? $"REAL FIGHT: {TrialTableLogic.FormatOutcome(_snapshot.RealOutcome)} · " +
+            ? $"REAL FIGHT (1×): {TrialTableLogic.FormatOutcome(_snapshot.RealOutcome)} · " +
               $"{TrialTableLogic.FormatHpDelta(_snapshot.RealOutcome)} HP " +
               $"({_snapshot.RealOutcome.StartHp}→{_snapshot.RealOutcome.EndHpFinal}/{_snapshot.RealOutcome.EndMaxHp}) · " +
               $"{_snapshot.RealOutcome.TurnsTaken}t"
@@ -263,6 +267,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
             _enemyHpSelect.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
         TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 50f);
+        _enemyHpSelect.Select(_snapshot.AltSeeds.SelectedHpMultiplierIndex);
         _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
         actionRow.AddChild(_enemyHpSelect);
 
@@ -334,52 +339,48 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
         _emptyHintLabel = new Label
         {
-            Text = "No refights logged yet.",
+            Text = "No practice logged at this HP multiplier.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         TrainModeStyle.ApplyLabelStyle(_emptyHintLabel, TrainModeStyle.SizeBody, TrainModeStyle.MutedGray);
         vbox.AddChild(_emptyHintLabel);
 
+        var results = TrainModeStyle.AddResultsScroll(vbox);
         _comparisonTable = new NComparisonSummaryTable();
-        vbox.AddChild(_comparisonTable);
+        results.AddChild(_comparisonTable);
 
         _rangeStrip = new NOutcomeRangeStrip();
-        vbox.AddChild(_rangeStrip);
+        results.AddChild(_rangeStrip);
 
         _historyTable = new NTrialHistoryTable(
             showCandidateColumn: true,
             showSourceColumn: true,
             onToggleCancelled: OnToggleCancelled);
-        vbox.AddChild(_historyTable);
+        results.AddChild(_historyTable);
     }
 
     internal void RefreshResults()
     {
-        var nonRealTrials = _snapshot.AltSeeds.History.ToList();
-        var allWithReal = new List<SandboxRunSummary>(1 + nonRealTrials.Count);
-        if (_snapshot.RealOutcome != null)
-            allWithReal.Add(_snapshot.RealOutcome);
-        allWithReal.AddRange(nonRealTrials);
+        string encounterId = ActiveTargetEncounterId;
+        var practice = _snapshot.AltSeeds.History.Where(t => t.EncounterId == encounterId).ToList();
+        SandboxRunSummary? real = _snapshot.RealOutcome?.EncounterId == encounterId ? _snapshot.RealOutcome : null;
+        var allWithReal = new List<SandboxRunSummary>();
+        if (real != null)
+            allWithReal.Add(real);
+        allWithReal.AddRange(practice);
 
-        string activeEncId = ActiveTargetEncounterId;
-        List<SandboxRunSummary> matchingRangeTrials = nonRealTrials
-            .Where(t => string.Equals(t.EncounterId, activeEncId, StringComparison.Ordinal))
-            .ToList();
-        SandboxRunSummary? latest = _snapshot.AltSeeds.LastSummary;
+        SandboxRunSummary? latest = practice.LastOrDefault();
         _comparisonTable.UpdateGroups(allWithReal, highlightedTrial: latest);
-        _rangeStrip.UpdateHistory(
-            matchingRangeTrials,
-            AltSeedSession.ComputeOutcomeRangeStats(matchingRangeTrials),
-            highlightedTrial: latest,
-            realOverlay: ActiveHpMultiplier <= 1m ? _snapshot.RealOutcome : null);
+        _rangeStrip.UpdateHistory(practice, AltSeedSession.ComputeOutcomeRangeStats(practice),
+            highlightedTrial: latest, realOverlay: real);
         _historyTable.SetHistory(allWithReal, highlightedTrial: latest);
-        _emptyHintLabel.Visible = nonRealTrials.Count == 0;
+        _emptyHintLabel.Visible = practice.Count == 0;
     }
 
     private void OnEnemyHpSelected(long idx)
     {
-        _selectedHpMultiplierIndex = Math.Clamp((int)idx, 0, SpecialFightLogic.HpMultipliers.Count - 1);
+        _snapshot.AltSeeds.SelectedHpMultiplierIndex = checked((int)idx);
         _combatGuide = GuideResolver.BuildCombatGuide(_snapshot.CanonicalEncounter, _runState, ActiveHpMultiplier);
         RefreshResults();
     }

@@ -128,9 +128,6 @@ internal static class SandboxSanitizer
 
         Player me = LocalContext.GetMe(sandboxState) ?? sandboxState.Players[0];
 
-        // Ensure CurrentMapPointHistoryEntry has a room entry before StartCombat logs MonsterIds.
-        EnsureHistoryRoomEntry(sandboxState, scenario);
-
         // Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
         EncounterModel? preparedEncounter = null;
         IReadOnlyList<MultiEncounterGroup>? multiEncounterGroups = null;
@@ -162,6 +159,7 @@ internal static class SandboxSanitizer
             preparedEvent = scenario.CanonicalEvent.CanonicalInstance;
         }
 
+        EnsureHistoryRoomEntry(sandboxState, scenario, preparedEncounter);
         var emptyNotes = Array.Empty<string>();
         var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
         var preDeckCounts = CountDeckEntries(me);
@@ -198,28 +196,24 @@ internal static class SandboxSanitizer
         foreach (EncounterModel extra in scenario.AdditionalCanonicalEncounters)
             components.Add(extra.CanonicalInstance);
 
-        // Place components with extra summon slots (e.g. PhrogParasiteElite wriggler1..4) rightmost
-        // so summons have open space without colliding with neighboring elites.
-        var ordered = components
-            .OrderBy(c => c.Slots.Count > c.AllPossibleMonsters.Count() ? 1 : 0)
-            .ToList();
+        if (components.Any(c => c.RoomType != RoomType.Elite))
+            throw new InvalidOperationException("Only elite encounters can be combined.");
 
-        EncounterModel hostCanonical = ordered.FirstOrDefault(e => e.HasScene) ?? ordered[0];
-        EncounterModel host = hostCanonical.ToMutable();
-        if (!scenario.PreserveRealSeed)
-            host.DebugSetRng(StringHelper.GetDeterministicHashCode(altSeed + ":" + scenario.EffectiveEncounterId));
+        // Use the same order for every locale and seed. Each act has at most
+        // one elite scene. A scene-less host inherits the base Slots getter.
+        var ordered = components.OrderBy(c => c.HasScene).ThenBy(c => c.Id.Entry, StringComparer.Ordinal).ToList();
+        EncounterModel host = ordered.First(c => !c.HasScene).ToMutable();
 
         var combined = new List<(MonsterModel, string?)>();
         var groups = new List<MultiEncounterGroup>(ordered.Count);
         var usedSlots = new HashSet<string>(StringComparer.Ordinal);
-        int syntheticIdx = 0;
 
         for (int idx = 0; idx < ordered.Count; idx++)
         {
             EncounterModel canonicalComp = ordered[idx];
             EncounterModel comp = canonicalComp.ToMutable();
             if (!scenario.PreserveRealSeed)
-                comp.DebugSetRng(StringHelper.GetDeterministicHashCode($"{altSeed}:{canonicalComp.Id.Entry}:{idx}"));
+                comp.DebugSetRng(StringHelper.GetDeterministicHashCode($"{altSeed}:{canonicalComp.Id.Entry}"));
 
             comp.GenerateMonstersWithSlots(sandboxState);
             var members = new List<MultiEncounterSlotEntry>(comp.MonstersWithSlots.Count);
@@ -227,31 +221,24 @@ internal static class SandboxSanitizer
 
             foreach (var (monster, origSlot) in comp.MonstersWithSlots)
             {
-                string assignedSlot;
-                if (!string.IsNullOrEmpty(origSlot) && usedSlots.Add(origSlot))
-                {
-                    assignedSlot = origSlot;
-                }
-                else
-                {
-                    do { assignedSlot = $"tm_extra_{syntheticIdx++}"; }
-                    while (!usedSlots.Add(assignedSlot));
-                }
-
+                if (canonicalComp.HasScene != (origSlot != null))
+                    throw new InvalidOperationException($"Inconsistent elite slot template: {canonicalComp.Id.Entry}");
+                string assignedSlot = origSlot ?? $"tm_{idx}_{members.Count}";
+                if (assignedSlot.Length == 0 || !usedSlots.Add(assignedSlot))
+                    throw new InvalidOperationException($"Invalid or duplicate elite slot: {assignedSlot}");
                 componentUsedSlots.Add(assignedSlot);
-                if (!string.IsNullOrEmpty(origSlot))
-                    componentUsedSlots.Add(origSlot);
                 combined.Add((monster, assignedSlot));
-                members.Add(new MultiEncounterSlotEntry(monster, assignedSlot, origSlot));
+                members.Add(new MultiEncounterSlotEntry(assignedSlot, origSlot));
             }
 
             var extraSummonSlots = new List<string>();
             foreach (string declaredSlot in canonicalComp.Slots)
             {
-                if (string.IsNullOrEmpty(declaredSlot) || componentUsedSlots.Contains(declaredSlot))
+                if (componentUsedSlots.Contains(declaredSlot))
                     continue;
-                if (usedSlots.Add(declaredSlot))
-                    extraSummonSlots.Add(declaredSlot);
+                if (!canonicalComp.HasScene || string.IsNullOrWhiteSpace(declaredSlot) || !usedSlots.Add(declaredSlot))
+                    throw new InvalidOperationException($"Invalid or duplicate elite summon slot: {declaredSlot}");
+                extraSummonSlots.Add(declaredSlot);
             }
 
             groups.Add(new MultiEncounterGroup(canonicalComp, members, extraSummonSlots));
@@ -463,17 +450,17 @@ internal static class SandboxSanitizer
         }
     }
 
-    private static void EnsureHistoryRoomEntry(RunState sandboxState, SandboxScenario scenario)
+    private static void EnsureHistoryRoomEntry(RunState sandboxState, SandboxScenario scenario, EncounterModel? preparedEncounter)
     {
         RoomType rt = scenario.RoomKind switch
         {
-            SandboxRoomKind.Combat => scenario.CanonicalEncounter?.RoomType ?? RoomType.Monster,
+            SandboxRoomKind.Combat => preparedEncounter!.RoomType,
             SandboxRoomKind.Event => RoomType.Event,
             _ => RoomType.Monster,
         };
         ModelId? modelId = scenario.RoomKind switch
         {
-            SandboxRoomKind.Combat => scenario.CanonicalEncounter?.Id,
+            SandboxRoomKind.Combat => preparedEncounter!.Id,
             SandboxRoomKind.Event => scenario.CanonicalEvent?.Id,
             _ => null,
         };

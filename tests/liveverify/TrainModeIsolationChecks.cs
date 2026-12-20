@@ -41,6 +41,7 @@ internal static class TrainModeIsolationChecks
 
         void AssertRestored(string phase)
         {
+            TrainSpecialFightsChecks.AssertCleared(ctx, mod, phase);
             ctx.Assert(!IsBlocked(), $"{phase} left practice guards active");
             ctx.Assert(ReferenceEquals(real, SaveManager.Instance), $"{phase} failed to restore the save manager");
             ctx.Assert(SaveManager.ToJson(real.Progress.ToSerializable()) == progress, $"{phase} changed live profile progress");

@@ -5,11 +5,12 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using HarmonyLib;
-using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Nodes.Audio;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Nodes.Combat;
@@ -17,12 +18,12 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.TestSupport;
 using TrainMode.Core;
 
 namespace TrainMode.Sandbox;
 
 internal sealed record MultiEncounterSlotEntry(
-    MonsterModel Monster,
     string AssignedSlotName,
     string? OriginalSlotName);
 
@@ -41,39 +42,60 @@ internal static class SpecialFightSession
         Reflect.PropertyGetter(typeof(EncounterModel), "ScenePath");
 
     internal static decimal ActiveEnemyHpMultiplier { get; private set; } = 1m;
-    internal static EncounterModel? ActiveMultiEncounterHost { get; private set; }
+    internal static EncounterModel? ActiveEncounter { get; private set; }
     internal static IReadOnlyList<MultiEncounterGroup> ActiveMultiEncounterGroups { get; private set; } =
         Array.Empty<MultiEncounterGroup>();
+    internal static IReadOnlyList<string> SlotNames { get; private set; } = Array.Empty<string>();
+    internal static float LayoutScale { get; set; } = 1f;
+    internal static ICombatState? ScaledCombat { get; private set; }
 
-    internal static bool HasActiveMultiEncounter =>
-        SandboxSession.IsCurrent && ActiveMultiEncounterHost != null && ActiveMultiEncounterGroups.Count > 1;
+    internal static bool Owns(EncounterModel? encounter) =>
+        SandboxSession.IsCurrent && encounter != null && ReferenceEquals(encounter, ActiveEncounter);
 
     internal static bool IsActiveMultiEncounter(EncounterModel? encounter) =>
-        HasActiveMultiEncounter && encounter != null && ReferenceEquals(encounter, ActiveMultiEncounterHost);
+        Owns(encounter) && ActiveMultiEncounterGroups.Count > 1;
 
     internal static void Activate(
         decimal hpMultiplier,
         EncounterModel? hostEncounter,
         IReadOnlyList<MultiEncounterGroup>? groups)
     {
-        ActiveEnemyHpMultiplier = hpMultiplier > 1m ? hpMultiplier : 1m;
-        if (hostEncounter != null && groups is { Count: > 1 })
-        {
-            ActiveMultiEncounterHost = hostEncounter;
-            ActiveMultiEncounterGroups = groups;
-        }
-        else
-        {
-            ActiveMultiEncounterHost = null;
-            ActiveMultiEncounterGroups = Array.Empty<MultiEncounterGroup>();
-        }
+        ActiveEnemyHpMultiplier = hpMultiplier;
+        ActiveEncounter = hostEncounter;
+        ActiveMultiEncounterGroups = groups ?? Array.Empty<MultiEncounterGroup>();
+        SlotNames = ActiveMultiEncounterGroups.SelectMany(g =>
+            g.Members.Select(m => m.AssignedSlotName).Concat(g.ExtraSummonSlots)).ToArray();
     }
 
     internal static void Clear()
     {
+        LayoutScale = 1f;
+        ScaledCombat = null;
         ActiveEnemyHpMultiplier = 1m;
-        ActiveMultiEncounterHost = null;
+        ActiveEncounter = null;
         ActiveMultiEncounterGroups = Array.Empty<MultiEncounterGroup>();
+        SlotNames = Array.Empty<string>();
+    }
+
+    internal static void ScaleStartingEnemies(ICombatState combat)
+    {
+        if (ScaledCombat != null)
+            throw new InvalidOperationException("Practice combat was initialized twice.");
+        ScaledCombat = combat;
+        foreach (Creature enemy in combat.Enemies)
+        {
+            ScaleEnemy(enemy);
+            // Reattach restores a fixed HP pool. Ordinary heals and damage caps stay vanilla.
+            if (enemy.GetPower<ReattachPower>() is { } revive)
+                revive.SetAmount(SpecialFightLogic.ScaleHp(revive.Amount, ActiveEnemyHpMultiplier), silent: true);
+        }
+    }
+
+    internal static void ScaleEnemy(Creature enemy)
+    {
+        int current = enemy.CurrentHp;
+        enemy.SetMaxHpInternal(SpecialFightLogic.ScaleHp(enemy.MaxHp, ActiveEnemyHpMultiplier));
+        enemy.SetCurrentHpInternal(SpecialFightLogic.ScaleHp(current, ActiveEnemyHpMultiplier));
     }
 
     internal static string GetEncounterScenePath(EncounterModel encounter) =>
@@ -81,8 +103,6 @@ internal static class SpecialFightSession
 
     internal static float ComputeTargetCameraScaling()
     {
-        if (!HasActiveMultiEncounter)
-            return 1f;
         float minScale = ActiveMultiEncounterGroups.Count >= 3 ? 0.80f : 0.85f;
         foreach (MultiEncounterGroup g in ActiveMultiEncounterGroups)
             minScale = Math.Min(minScale, g.CanonicalComponent.GetCameraScaling());
@@ -91,8 +111,6 @@ internal static class SpecialFightSession
 
     internal static Vector2 ComputeTargetCameraOffset()
     {
-        if (!HasActiveMultiEncounter)
-            return Vector2.Zero;
         float maxDownY = 40f;
         foreach (MultiEncounterGroup g in ActiveMultiEncounterGroups)
             maxDownY = Math.Max(maxDownY, g.CanonicalComponent.GetCameraOffset().Y);
@@ -106,65 +124,120 @@ internal static class SpecialFightSession
             Name = "TrainModeMultiEliteSlots",
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        var added = new HashSet<string>(StringComparer.Ordinal);
-        void EnsureMarker(string slotName)
-        {
-            if (string.IsNullOrEmpty(slotName) || !added.Add(slotName))
-                return;
-            root.AddChild(new Marker2D
-            {
-                Name = slotName,
-                Position = new Vector2(1260f, 740f),
-            });
-        }
-
-        foreach (MultiEncounterGroup g in ActiveMultiEncounterGroups)
-        {
-            foreach (MultiEncounterSlotEntry m in g.Members)
-                EnsureMarker(m.AssignedSlotName);
-            foreach (string extraSlot in g.ExtraSummonSlots)
-                EnsureMarker(extraSlot);
-        }
-
+        foreach (string slot in SlotNames)
+            root.AddChild(new Marker2D { Name = slot });
         return root;
     }
 }
 
-[HarmonyPatch(typeof(Creature), "ScaleMonsterHpForMultiplayer")]
-internal static class Creature_ScaleMonsterHpForMultiplayer_SpecialFightPatch
+// At this point all vanilla unique HP rolls and AfterAddedToRoom adjustments are
+// complete, but no opening relics or damage effects have resolved.
+[HarmonyPatch(typeof(Hook), "BeforeCombatStart")]
+internal static class Hook_BeforeCombatStart_SpecialFightPatch
 {
-    private static void Prefix(Creature __instance, out int __state)
+    private static void Prefix(ICombatState? combatState)
     {
-        __state = __instance.MaxHp;
+        if (SpecialFightSession.ActiveEnemyHpMultiplier > 1m && combatState != null &&
+            SpecialFightSession.Owns(combatState.Encounter))
+            SpecialFightSession.ScaleStartingEnemies(combatState);
     }
+}
 
-    private static void Postfix(Creature __instance, int __state)
+[HarmonyPatch(typeof(CombatState), "CreateCreature")]
+internal static class CombatState_CreateCreature_SpecialFightPatch
+{
+    private static void Postfix(CombatState __instance, Creature __result)
     {
-        if (!SandboxSession.IsCurrent || SpecialFightSession.ActiveEnemyHpMultiplier <= 1m)
-            return;
-        if (__instance.Side != CombatSide.Enemy)
+        if (SandboxSession.IsCurrent && ReferenceEquals(__instance, SpecialFightSession.ScaledCombat) &&
+            __result.Side == CombatSide.Enemy)
+            SpecialFightSession.ScaleEnemy(__result);
+    }
+}
+
+[HarmonyPatch(typeof(Creature), "SetUniqueMonsterHpValue")]
+internal static class Creature_SetUniqueMonsterHpValue_SpecialFightPatch
+{
+    private static void Prefix(ref IReadOnlyList<Creature> creaturesOnSide)
+    {
+        if (!SandboxSession.IsCurrent || SpecialFightSession.ScaledCombat is not { } combat ||
+            !ReferenceEquals(creaturesOnSide, combat.Enemies))
             return;
 
-        // Scale from pre-call MaxHp so a future vanilla change removing `if (playerCount != 1)`
-        // before calling ScaleHpForMultiplayer can never double-scale single-player sandbox HP.
-        int scaled = SpecialFightLogic.ScaleHp(__state, SpecialFightSession.ActiveEnemyHpMultiplier);
-        __instance.SetMaxHpInternal(scaled);
-        __instance.SetCurrentHpInternal(scaled);
+        // Summon rolls exclude peers' MaxHp in base units. Only this read-only
+        // input uses detached copies, so the game still makes the sole RNG draw.
+        creaturesOnSide = creaturesOnSide.Select(peer =>
+        {
+            var copy = new Creature(peer.Monster!.CanonicalInstance.ToMutable(), peer.Side, peer.SlotName);
+            int baseHp = peer.MonsterMaxHpBeforeModification
+                ?? (int)Math.Round(peer.MaxHp / SpecialFightSession.ActiveEnemyHpMultiplier, MidpointRounding.AwayFromZero);
+            copy.SetMaxHpInternal(baseHp);
+            return copy;
+        }).ToArray();
     }
 }
 
 [HarmonyPatch(typeof(Creature), "ScaleHpForMultiplayer")]
 internal static class Creature_ScaleHpForMultiplayer_SpecialFightPatch
 {
-    private static void Postfix(int playerCount, ref decimal __result)
+    private static void Postfix(EncounterModel? encounter, int playerCount, ref decimal __result)
     {
-        // Keep HP-range clamp calculations (e.g. DecimillipedeSegment.AfterAddedToRoom)
-        // consistent with the active singleplayer sandbox HP multiplier.
-        if (!SandboxSession.IsCurrent || SpecialFightSession.ActiveEnemyHpMultiplier <= 1m || playerCount != 1)
-            return;
+        // Later HP pools (Test Subject forms, Tough Egg hatch) use this helper.
+        if (SpecialFightSession.ScaledCombat != null && playerCount == 1 && SpecialFightSession.Owns(encounter))
+            __result = SpecialFightLogic.ScaleHp((int)__result, SpecialFightSession.ActiveEnemyHpMultiplier);
+    }
+}
 
-        __result = SpecialFightLogic.ScaleHp((int)Math.Round(__result, MidpointRounding.AwayFromZero),
-            SpecialFightSession.ActiveEnemyHpMultiplier);
+// Vanilla resolves the global music controller after a delay, when a cancelled
+// simulation may already have returned to a different room or the main menu.
+[HarmonyPatch(typeof(InfestedPower), "RevealWrigglersAfterDeathAnim")]
+internal static class InfestedPower_RevealWrigglersAfterDeathAnim_SpecialFightPatch
+{
+    private static bool Prefix(List<Creature> wrigglers, float deathAnimLength, ref Task __result)
+    {
+        if (!SandboxSession.BlockPersistence)
+            return true;
+        __result = RevealAsync(wrigglers, deathAnimLength);
+        return false;
+    }
+
+    private static async Task RevealAsync(List<Creature> wrigglers, float delay)
+    {
+        if (wrigglers.Count == 0)
+            return;
+        ICombatState? combat = wrigglers[0].CombatState;
+        if (!SandboxSession.IsCurrent || combat == null)
+            return;
+        await Cmd.CustomScaledWait(delay, delay);
+        if (!SandboxSession.IsCurrent || !ReferenceEquals(combat.RunState, RunManager.Instance.DebugOnlyGetState()) ||
+            !ReferenceEquals(combat, (combat.RunState.CurrentRoom as CombatRoom)?.CombatState))
+            return;
+        if (TestMode.IsOff)
+            NRunMusicController.Instance?.TriggerEliteSecondPhase();
+        foreach (Creature wriggler in wrigglers)
+            wriggler.SetNodeVisible(visible: true);
+    }
+}
+
+[HarmonyPatch(typeof(NRunMusicController), "UpdateMusicParameter")]
+internal static class NRunMusicController_UpdateMusicParameter_SpecialFightPatch
+{
+    private static bool Prefix() => !SandboxProfile.IsDetachedCall;
+}
+
+// Guards delayed elite second-phase music triggers (e.g. BygoneEffigy) from mutating the restored run.
+[HarmonyPatch(typeof(NRunMusicController), "TriggerEliteSecondPhase")]
+internal static class NRunMusicController_TriggerEliteSecondPhase_SpecialFightPatch
+{
+    private static bool Prefix() => !SandboxProfile.IsDetachedCall;
+}
+
+[HarmonyPatch(typeof(EncounterModel), "Slots", MethodType.Getter)]
+internal static class EncounterModel_Slots_SpecialFightPatch
+{
+    private static void Postfix(EncounterModel __instance, ref IReadOnlyList<string> __result)
+    {
+        if (SpecialFightSession.IsActiveMultiEncounter(__instance))
+            __result = SpecialFightSession.SlotNames;
     }
 }
 
@@ -224,172 +297,86 @@ internal static class NCombatRoom_CreateEnemyNodes_SpecialFightPatch
     private static readonly MethodInfo EncounterSlotsGetter =
         Reflect.PropertyGetter(typeof(NCombatRoom), "EncounterSlots");
 
-    private static readonly FieldInfo CreatureNodesField =
-        Reflect.Field(typeof(NCombatRoom), "_creatureNodes");
-
-    private static void Postfix(NCombatRoom __instance)
+    private static void Postfix(NCombatRoom __instance, ICombatRoomVisuals ____visuals)
     {
-        if (!SpecialFightSession.HasActiveMultiEncounter)
+        if (!SpecialFightSession.IsActiveMultiEncounter(____visuals.Encounter))
             return;
 
-        Control? slotsRoot = EncounterSlotsGetter.Invoke(__instance, null) as Control;
-        if (slotsRoot == null || CreatureNodesField.GetValue(__instance) is not List<NCreature> allNodes)
-            return;
-
-        var nodeByMonster = new Dictionary<MonsterModel, NCreature>();
-        foreach (NCreature nc in allNodes)
-        {
-            if (nc.Entity?.Side == CombatSide.Enemy && nc.Entity.Monster != null)
-                nodeByMonster[nc.Entity.Monster] = nc;
-        }
-
-        var groupInputs = new List<MultiEliteLayoutGroupInput>(SpecialFightSession.ActiveMultiEncounterGroups.Count);
+        Control slots = (Control?)EncounterSlotsGetter.Invoke(__instance, null)
+            ?? throw new InvalidOperationException("Missing multi-elite slots.");
+        var enemies = __instance.CreatureNodes.Where(n => n.Entity.IsEnemy)
+            .ToDictionary(n => n.Entity.SlotName!, StringComparer.Ordinal);
+        var inputs = new List<MultiEliteLayoutGroupInput>();
         foreach (MultiEncounterGroup group in SpecialFightSession.ActiveMultiEncounterGroups)
         {
-            Dictionary<string, Vector2> templatePositions = ReadTemplateSlotPositions(group);
-
-            var memberInputs = new List<MultiEliteMemberInput>(group.Members.Count);
-            Vector2? anchorTemplatePos = null;
-            foreach (MultiEncounterSlotEntry m in group.Members)
+            Control? template = group.CanonicalComponent.HasScene ? group.CanonicalComponent.CreateScene() : null;
+            try
             {
-                float width = nodeByMonster.TryGetValue(m.Monster, out NCreature? nc) && nc.Visuals?.Bounds != null
-                    ? nc.Visuals.Bounds.Size.X
-                    : 180f;
-                Vector2 tplPos = Vector2.Zero;
-                bool hasTpl = m.OriginalSlotName != null && templatePositions.TryGetValue(m.OriginalSlotName, out tplPos);
-                if (hasTpl && !anchorTemplatePos.HasValue)
-                    anchorTemplatePos = tplPos;
-                memberInputs.Add(new MultiEliteMemberInput(
-                    m.AssignedSlotName,
-                    width,
-                    hasTpl ? tplPos.X : 0f,
-                    hasTpl ? tplPos.Y : 0f,
-                    hasTpl));
-            }
-
-            var extraInputs = new List<MultiEliteExtraSlotInput>(group.ExtraSummonSlots.Count);
-            if (group.ExtraSummonSlots.Count > 0)
-            {
-                Vector2 anchorTpl = anchorTemplatePos ?? Vector2.Zero;
-                for (int idx = 0; idx < group.ExtraSummonSlots.Count; idx++)
+                Vector2 Slot(string name) => template!.GetNode<Marker2D>(name).Position;
+                var members = new List<MultiEliteMemberInput>();
+                foreach (var member in group.Members)
                 {
-                    string extraSlot = group.ExtraSummonSlots[idx];
-                    Vector2 offset;
-                    if (anchorTemplatePos.HasValue && templatePositions.TryGetValue(extraSlot, out Vector2 extraTpl))
-                    {
-                        offset = extraTpl - anchorTpl;
-                    }
-                    else
-                    {
-                        float spread = (idx - (group.ExtraSummonSlots.Count - 1) * 0.5f) * 95f;
-                        float staggerY = (idx % 2 == 0) ? 10f : -26f;
-                        offset = new Vector2(spread, staggerY);
-                    }
-                    extraInputs.Add(new MultiEliteExtraSlotInput(extraSlot, offset.X, offset.Y));
+                    var node = enemies[member.AssignedSlotName];
+                    var hitbox = node.Hitbox;
+                    float radius = Math.Max(Math.Abs(hitbox.Position.X), Math.Abs(hitbox.Position.X + hitbox.Size.X));
+                    float width = Math.Max(2f * radius, node.Visuals.Bounds.Size.X * node.Visuals.Scale.X);
+                    Vector2 pos = member.OriginalSlotName == null ? Vector2.Zero : Slot(member.OriginalSlotName);
+                    members.Add(new MultiEliteMemberInput(member.AssignedSlotName, width, pos.X, pos.Y,
+                        member.OriginalSlotName != null));
                 }
-            }
 
-            groupInputs.Add(new MultiEliteLayoutGroupInput(group.CanonicalComponent.Id.Entry, memberInputs, extraInputs));
+                var extras = group.ExtraSummonSlots.Select(name =>
+                {
+                    Vector2 offset = Slot(name) - Slot(group.Members[0].OriginalSlotName!);
+                    return new MultiEliteExtraSlotInput(name, offset.X, offset.Y);
+                }).ToArray();
+                inputs.Add(new MultiEliteLayoutGroupInput(group.CanonicalComponent.Id.Entry, members, extras));
+            }
+            finally
+            {
+                template?.Free();
+            }
         }
 
-        float targetScale = SpecialFightSession.ComputeTargetCameraScaling();
-        Dictionary<string, LayoutPoint> layout = SpecialFightLogic.ComputeMultiEliteLayout(groupInputs, targetScale);
-
-        foreach (MultiEncounterGroup group in SpecialFightSession.ActiveMultiEncounterGroups)
+        var layout = SpecialFightLogic.ComputeMultiEliteLayout(inputs, SpecialFightSession.ComputeTargetCameraScaling());
+        SpecialFightSession.LayoutScale = layout.CameraScale;
+        foreach (var (slot, point) in layout.Positions)
         {
-            foreach (MultiEncounterSlotEntry m in group.Members)
-            {
-                if (!layout.TryGetValue(m.AssignedSlotName, out LayoutPoint pt))
-                    continue;
-                var localPos = new Vector2(pt.X, pt.Y);
-                if (nodeByMonster.TryGetValue(m.Monster, out NCreature? nc))
-                    nc.Position = localPos;
-                Marker2D? marker = slotsRoot.GetNodeOrNull<Marker2D>(m.AssignedSlotName);
-                if (marker != null)
-                    marker.Position = localPos - slotsRoot.Position;
-            }
-
-            foreach (string extraSlot in group.ExtraSummonSlots)
-            {
-                if (!layout.TryGetValue(extraSlot, out LayoutPoint pt))
-                    continue;
-                Marker2D? marker = slotsRoot.GetNodeOrNull<Marker2D>(extraSlot);
-                if (marker != null)
-                    marker.Position = new Vector2(pt.X, pt.Y) - slotsRoot.Position;
-            }
+            Marker2D marker = slots.GetNode<Marker2D>(slot);
+            marker.Position = new Vector2(point.X, point.Y) - slots.Position;
+            if (enemies.TryGetValue(slot, out var node))
+                node.GlobalPosition = marker.GlobalPosition;
         }
-
-        __instance.UpdateCreatureNavigation();
     }
+}
 
-    private static Dictionary<string, Vector2> ReadTemplateSlotPositions(MultiEncounterGroup group)
+// Vanilla only measures current nodes. Preserve the reserved summon space
+// on narrow windows and recompute from the original fit on every resize.
+[HarmonyPatch(typeof(NCombatRoom), "AdjustCreatureScaleForAspectRatio")]
+internal static class NCombatRoom_AdjustCreatureScaleForAspectRatio_SpecialFightPatch
+{
+    private static void Prefix(NCombatRoom __instance, ICombatRoomVisuals ____visuals)
     {
-        var map = new Dictionary<string, Vector2>(StringComparer.Ordinal);
-        EncounterModel canonicalComponent = group.CanonicalComponent;
-        if (!canonicalComponent.HasScene)
-            return map;
-
-        string scenePath = SpecialFightSession.GetEncounterScenePath(canonicalComponent);
-        PackedScene? packed = PreloadManager.Cache.GetScene(scenePath);
-        if (packed == null)
-            return map;
-
-        Control? template = packed.Instantiate<Control>(PackedScene.GenEditState.Disabled);
-        if (template == null)
-            return map;
-
-        try
-        {
-            foreach (Node child in template.GetChildren())
-            {
-                if (child is Marker2D marker)
-                    map[marker.Name.ToString()] = marker.Position;
-            }
-            foreach (MultiEncounterSlotEntry m in group.Members)
-            {
-                if (!string.IsNullOrEmpty(m.OriginalSlotName) && !map.ContainsKey(m.OriginalSlotName) &&
-                    template.GetNodeOrNull<Marker2D>(m.OriginalSlotName) is { } marker)
-                    map[m.OriginalSlotName] = marker.Position;
-            }
-            foreach (string extraSlot in group.ExtraSummonSlots)
-            {
-                if (!string.IsNullOrEmpty(extraSlot) && !map.ContainsKey(extraSlot) &&
-                    template.GetNodeOrNull<Marker2D>(extraSlot) is { } marker)
-                    map[extraSlot] = marker.Position;
-            }
-        }
-        finally
-        {
-            template.Free();
-        }
-        return map;
+        if (!SpecialFightSession.IsActiveMultiEncounter(____visuals.Encounter))
+            return;
+        float widthRatio = Math.Min(1f, __instance.GetViewportRect().Size.X / 1920f);
+        __instance.SceneContainer.Scale = Vector2.One * (SpecialFightSession.LayoutScale * widthRatio);
     }
 }
 
 [HarmonyPatch(typeof(NCombatRoom), "_Ready")]
 internal static class NCombatRoom_Ready_SpecialFightPatch
 {
-    private static readonly FieldInfo VisualsField =
-        Reflect.Field(typeof(NCombatRoom), "_visuals");
-
-    private static readonly MethodInfo AdjustScaleMethod =
-        Reflect.Method(typeof(NCombatRoom), "AdjustCreatureScaleForAspectRatio", Type.EmptyTypes);
-
-    private static void Postfix(NCombatRoom __instance)
+    private static void Postfix(NCombatRoom __instance, ICombatRoomVisuals ____visuals)
     {
-        if (!SpecialFightSession.HasActiveMultiEncounter)
+        if (!SpecialFightSession.IsActiveMultiEncounter(____visuals.Encounter))
             return;
 
-        if (VisualsField.GetValue(__instance) is not ICombatRoomVisuals visuals)
-            return;
-
-        float desiredScale = SpecialFightSession.ComputeTargetCameraScaling();
         Vector2 desiredOffset = SpecialFightSession.ComputeTargetCameraOffset();
-        Vector2 vanillaOffset = visuals.Encounter.GetCameraOffset();
+        Vector2 vanillaOffset = ____visuals.Encounter.GetCameraOffset();
 
-        __instance.SceneContainer.Scale = Vector2.One * desiredScale;
         __instance.SceneContainer.Position = __instance.SceneContainer.Position - vanillaOffset + desiredOffset;
-        AdjustScaleMethod.Invoke(__instance, null);
+        __instance.UpdateCreatureNavigation();
     }
 }
 
@@ -400,11 +387,10 @@ internal static class ReattachPower_DoFadeOutOnAllSegments_SpecialFightPatch
     {
         // Vanilla fades out every creature in CombatState.Enemies because DecimillipedeElite has no other enemies.
         // In multi-elite sandbox fights, fade out and remove only the dead Decimillipede segments.
-        if (!SandboxSession.IsCurrent)
-            return true;
-
+        if (SandboxProfile.IsDetachedCall)
+            return false;
         ICombatState? combatState = __instance.CombatState;
-        if (combatState == null || !combatState.Enemies.Any(e => !e.HasPower<ReattachPower>()))
+        if (combatState == null || !SpecialFightSession.IsActiveMultiEncounter(combatState.Encounter))
             return true;
 
         List<Creature> segments = combatState.Enemies.Where(e => e.HasPower<ReattachPower>()).ToList();
@@ -441,7 +427,10 @@ internal static class ReattachPower_DoFadeOutOnAllSegments_SpecialFightPatch
             foreach (Creature seg in segments)
             {
                 if (seg.IsDead && concreteState.ContainsCreature(seg))
+                {
+                    CombatManager.Instance.RemoveCreature(seg);
                     concreteState.RemoveCreature(seg);
+                }
             }
         }
 
@@ -451,8 +440,11 @@ internal static class ReattachPower_DoFadeOutOnAllSegments_SpecialFightPatch
     private static async Task PlayVfxAndRemoveNodesAsync(NMonsterDeathVfx vfx, List<NCreature> nodes)
     {
         await Cmd.Wait(0.25f, ignoreCombatEnd: true);
+        if (!SandboxSession.IsCurrent || !GodotObject.IsInstanceValid(vfx) || !vfx.IsInsideTree())
+            return;
         await vfx.PlayVfx();
         foreach (NCreature node in nodes)
-            node.QueueFreeSafely();
+            if (GodotObject.IsInstanceValid(node))
+                node.QueueFreeSafely();
     }
 }

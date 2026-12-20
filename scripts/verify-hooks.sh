@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify every game member DeckView, FlatMap, and Play Fast hook by *string* (Harmony patch targets +
+# Verify every game member DeckView, FlatMap, Play Fast, and Training Mode hook by *string* (Harmony patch targets +
 # AccessTools reflection) AND sts2.dll consumer invariants actually hold in sts2.dll.
 #
 #   scripts/verify-hooks.sh
@@ -363,13 +363,18 @@ MegaCrit.Sts2.Core.Models.EncounterModel|ScenePath
 MegaCrit.Sts2.Core.Models.EncounterModel|HasScene
 MegaCrit.Sts2.Core.Models.EncounterModel|CreateScene
 MegaCrit.Sts2.Core.Models.EncounterModel|GetAssetPaths
-MegaCrit.Sts2.Core.Entities.Creatures.Creature|ScaleMonsterHpForMultiplayer
+MegaCrit.Sts2.Core.Models.EncounterModel|Slots
+MegaCrit.Sts2.Core.Hooks.Hook|BeforeCombatStart
+MegaCrit.Sts2.Core.Combat.CombatState|CreateCreature
+MegaCrit.Sts2.Core.Entities.Creatures.Creature|SetUniqueMonsterHpValue
+MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|UpdateMusicParameter
+MegaCrit.Sts2.Core.Nodes.Audio.NRunMusicController|TriggerEliteSecondPhase
+MegaCrit.Sts2.Core.Models.Powers.InfestedPower|RevealWrigglersAfterDeathAnim
 MegaCrit.Sts2.Core.Entities.Creatures.Creature|ScaleHpForMultiplayer
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|CreateEnemyNodes
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_Ready
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|AdjustCreatureScaleForAspectRatio
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|EncounterSlots
-MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_creatureNodes
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_visuals
 MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments
 "

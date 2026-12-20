@@ -496,7 +496,7 @@ internal static class RunStateRecorder
         SandboxRunSummary summary)
     {
         string timestamp = DateTimeOffset.UtcNow.ToString("O");
-        string encounterId = summary.EncounterId ?? scenario.CanonicalEncounter?.Id.Entry ?? scenario.CanonicalEvent?.Id.Entry ?? "";
+        string encounterId = scenario.EffectiveEncounterId;
         int floor = scenario.OriginFloor > 0 ? scenario.OriginFloor : prep.SandboxState.TotalFloor;
         string trialId = CreateTrialId();
         StateSnapshot? originState = scenario.IsPostFightRefight ? effectiveState :
@@ -835,8 +835,8 @@ internal static class RunStateRecorder
                 Store.RecordTrial(pending.StartState, record);
             }
 
-            Staging.PostCombatDebriefHost.OnRealCombatFinished(pending.EncounterId, summary);
             Refight.RefightController.OnRealCombatFinished(pending.EncounterId, summary);
+            Staging.PostCombatDebriefHost.OnRealCombatFinished(pending.EncounterId, summary);
         }
         catch (Exception ex)
         {

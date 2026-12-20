@@ -19,6 +19,24 @@ internal enum ActionButtonRole
 
 internal static class TrainModeStyle
 {
+    // Keep columns and their headers in one scrollable area. The screen's
+    // controls stay reachable even when trial rows exceed the viewport.
+    internal static VBoxContainer AddResultsScroll(Control parent)
+    {
+        var scroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+        };
+        var contents = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        contents.AddThemeConstantOverride("separation", 10);
+        parent.AddChild(scroll);
+        scroll.AddChild(contents);
+        return contents;
+    }
+
     internal const int SizePageTitle = 30;
     internal const int SizeSectionHeader = 22;
     internal const int SizeActionButton = 20;
@@ -751,7 +769,10 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
         _dotPlot.Visible = !multiple && stats.Wins > 0;
         if (_dotPlot.Visible)
             _dotPlot.SetData(scored.Where(s => s.IsWin).ToList(), stats.MedianNetHpDelta,
-                realOverlay is { IsWin: true } ? realOverlay : null, highlightedTrial);
+                realOverlay is { IsReal: true, IsWin: true } && scored.All(s =>
+                    TrialComparison.Matches(s, realOverlay.EncounterId, realOverlay.EffectiveStateId,
+                        realOverlay.StartHp, realOverlay.StartMaxHp, realOverlay.StartGold)) ? realOverlay : null,
+                highlightedTrial);
     }
 
     private static Label CreateKpiLabel(bool expand, int fontSize, bool bold)
@@ -1270,7 +1291,6 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
     internal NTrialHistoryTable(
         bool showCandidateColumn,
         bool showSourceColumn = false,
-        bool embedWithoutInnerScroll = false,
         string name = "TrainModeTrialHistoryTable",
         Action<SandboxRunSummary, bool>? onToggleCancelled = null)
     {
@@ -1280,7 +1300,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         _onToggleCancelled = onToggleCancelled;
         Name = name;
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        SizeFlagsVertical = embedWithoutInnerScroll ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
+        SizeFlagsVertical = SizeFlags.ShrinkBegin;
         Visible = false;
         AddThemeConstantOverride("separation", 5);
 
@@ -1302,22 +1322,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         };
         _rowsBox.AddThemeConstantOverride("separation", 3);
 
-        if (embedWithoutInnerScroll)
-        {
-            AddChild(_rowsBox);
-        }
-        else
-        {
-            var scroll = new ScrollContainer
-            {
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                SizeFlagsVertical = SizeFlags.ExpandFill,
-                HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            };
-            AddChild(scroll);
-            scroll.AddChild(_rowsBox);
-        }
-
+        AddChild(_rowsBox);
         RebuildHeaders();
     }
 

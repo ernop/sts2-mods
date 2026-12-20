@@ -128,7 +128,7 @@ internal static class RefightController
     internal static void CapturePreCombatSnapshot(
         RunManager rm,
         CombatRoom room,
-        IReadOnlyList<SandboxRunSummary>? stagedTrials)
+        AltSeedSession? staged)
     {
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
@@ -150,10 +150,11 @@ internal static class RefightController
             var altSeeds = new AltSeedSession(state.Rng.StringSeed);
             EncounterModel canonicalEnc = room.Encounter.CanonicalInstance;
             string encId = canonicalEnc.Id.Entry;
-            if (stagedTrials is { Count: > 0 })
+            if (staged != null)
             {
+                altSeeds.SelectedHpMultiplierIndex = staged.SelectedHpMultiplierIndex;
                 StateSnapshot start = RunStateRecorder.BuildStateSnapshot(state, me);
-                foreach (var trial in TrialComparison.ForState(stagedTrials, encId, start))
+                foreach (var trial in TrialComparison.ForStateAcrossMultipliers(staged.History, encId, start))
                     altSeeds.RecordSummary(trial);
             }
             string encName = GuideResolver.SafeLocText(canonicalEnc.Title, encId);
@@ -222,30 +223,26 @@ internal static class RefightController
     internal static async Task<SandboxRunSummary> RunRefightAsync(
         RefightSessionSnapshot snapshot,
         bool sameSeed,
-        decimal hpMultiplier = 1m)
+        decimal hpMultiplier)
     {
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled ||
             !ReferenceEquals(snapshot, _activeSnapshot) || !HasActiveSnapshot)
             throw new InvalidOperationException("This fight is no longer available for practice.");
 
-        decimal effectiveMult = hpMultiplier > 1m ? hpMultiplier : 1m;
         string seed = sameSeed ? snapshot.RealSeed : snapshot.AltSeeds.NextFreshSeed();
         string baseLabel = sameSeed ? "Refight (Same Seed)" : "Refight (Alt Seed)";
-        string candidateLabel = effectiveMult > 1m
-            ? $"{baseLabel} · {SpecialFightLogic.FormatMultiplier(effectiveMult)} HP"
+        string candidateLabel = hpMultiplier > 1m
+            ? $"{baseLabel} · {SpecialFightLogic.FormatMultiplier(hpMultiplier)} HP"
             : baseLabel;
 
         var scenario = new SandboxScenario
         {
             RoomKind = SandboxRoomKind.Combat,
             CanonicalEncounter = snapshot.CanonicalEncounter,
-            EnemyHpMultiplier = effectiveMult,
-            EncounterIdOverride = effectiveMult > 1m
-                ? SpecialFightLogic.BuildEncounterKey(new[] { snapshot.EncounterId }, effectiveMult)
-                : null,
+            EnemyHpMultiplier = hpMultiplier,
             AltSeed = seed,
             CandidateLabel = candidateLabel,
-            TargetName = SpecialFightLogic.FormatTargetName(new[] { snapshot.EncounterName }, effectiveMult),
+            TargetName = SpecialFightLogic.FormatTargetName(new[] { snapshot.EncounterName }, hpMultiplier),
             IsWhatIf = false,
             OriginFloor = snapshot.Floor,
             BaseSaveJsonOverride = snapshot.PreCombatSaveJson,

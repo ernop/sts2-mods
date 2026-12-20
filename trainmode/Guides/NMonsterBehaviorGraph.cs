@@ -49,6 +49,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
     private readonly VBoxContainer _sectionsRoot;
     private object? _ownerTag;
     private Control? _lastAnchor;
+    private Viewport? _trackedViewport;
     private bool _lastIsCombatHover;
     private readonly List<PendingSectionRender> _pendingSections = new();
 
@@ -105,6 +106,24 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         };
         _sectionsRoot.AddThemeConstantOverride("separation", 12);
         AddChild(_sectionsRoot);
+        // The graph is owned by the overlay. Follow viewport changes while it is open.
+        TreeEntered += () =>
+        {
+            Viewport? vp = GetViewport();
+            if (vp != null && !ReferenceEquals(_trackedViewport, vp))
+            {
+                if (_trackedViewport != null && GodotObject.IsInstanceValid(_trackedViewport))
+                    _trackedViewport.SizeChanged -= RepositionAfterLayout;
+                _trackedViewport = vp;
+                _trackedViewport.SizeChanged += RepositionAfterLayout;
+            }
+        };
+        TreeExiting += () =>
+        {
+            if (_trackedViewport != null && GodotObject.IsInstanceValid(_trackedViewport))
+                _trackedViewport.SizeChanged -= RepositionAfterLayout;
+            _trackedViewport = null;
+        };
     }
 
     internal void ShowForGuide(
@@ -117,28 +136,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         IReadOnlyList<string>? livePowers = null,
         bool isCombatHover = false)
     {
-        ShowForGuides(
-            anchorControl,
-            new[] { guide },
-            ownerTag,
-            currentStateId,
-            liveHp,
-            liveMaxHp,
-            livePowers,
-            isCombatHover);
-    }
-
-    internal void ShowForGuides(
-        Control anchorControl,
-        IReadOnlyList<MonsterGuide> guides,
-        object? ownerTag = null,
-        string? currentStateId = null,
-        int? liveHp = null,
-        int? liveMaxHp = null,
-        IReadOnlyList<string>? livePowers = null,
-        bool isCombatHover = false)
-    {
-        if (guides.Count == 0 || !GodotObject.IsInstanceValid(anchorControl))
+        if (!GodotObject.IsInstanceValid(anchorControl))
         {
             HideGraph();
             return;
@@ -155,38 +153,11 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         }
         _pendingSections.Clear();
 
-        int maxSections = guides.Count > 1 ? 2 : 1;
-        int shown = Math.Min(maxSections, guides.Count);
-        float maxCanvasW = 360f;
-        float estTotalH = 24f;
-
-        for (int s = 0; s < shown; s++)
-        {
-            MonsterGuide guide = guides[s];
-            string? sectionStateId = s == 0 ? currentStateId : null;
-            int? sectionHp = s == 0 ? liveHp : null;
-            int? sectionMaxHp = s == 0 ? liveMaxHp : null;
-            IReadOnlyList<string>? sectionPowers = s == 0 ? livePowers : null;
-            int extraCount = (s == 0 && guides.Count > maxSections) ? (guides.Count - maxSections) : 0;
-
-            (BehaviorGraphNodeInput[] nodes, BehaviorGraphEdgeInput[] edges) = BuildGraphInputs(guide, sectionStateId);
-            BehaviorGraphLayout layout = MonsterBehaviorGraphLogic.BuildLayout(nodes, edges, guide.StateLog);
-
-            maxCanvasW = Math.Max(maxCanvasW, layout.TotalWidth);
-            estTotalH += 40f + layout.TotalHeight + (s > 0 ? 12f : 0f);
-
-            var sectionBox = BuildMonsterSection(
-                guide,
-                layout,
-                sectionHp,
-                sectionMaxHp,
-                sectionPowers,
-                extraCount,
-                s);
-            _sectionsRoot.AddChild(sectionBox);
-        }
-
-        float estW = maxCanvasW + 28f;
+        (BehaviorGraphNodeInput[] nodes, BehaviorGraphEdgeInput[] edges) = BuildGraphInputs(guide, currentStateId);
+        BehaviorGraphLayout layout = MonsterBehaviorGraphLogic.BuildLayout(nodes, edges, guide.StateLog);
+        _sectionsRoot.AddChild(BuildMonsterSection(guide, layout, liveHp, liveMaxHp, livePowers));
+        float estW = Math.Max(360f, layout.TotalWidth) + 28f;
+        float estTotalH = 64f + layout.TotalHeight;
         Size = new Vector2(estW, estTotalH);
         PositionSmartly(anchorControl, estW, estTotalH, isCombatHover);
         Visible = true;
@@ -211,7 +182,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
 
     private void RepositionAfterLayout()
     {
-        if (!Visible || _lastAnchor == null || !GodotObject.IsInstanceValid(_lastAnchor))
+        if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || !Visible || _lastAnchor == null || !GodotObject.IsInstanceValid(_lastAnchor))
             return;
         Vector2 targetSize = GetCombinedMinimumSize();
         Size = targetSize;
@@ -228,9 +199,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         BehaviorGraphLayout layout,
         int? liveHp,
         int? liveMaxHp,
-        IReadOnlyList<string>? livePowers,
-        int extraMonstersHidden,
-        int sectionIndex)
+        IReadOnlyList<string>? livePowers)
     {
         var section = new VBoxContainer
         {
@@ -239,11 +208,11 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         };
         section.AddThemeConstantOverride("separation", 6);
 
-        section.AddChild(BuildHeaderBar(guide, layout, liveHp, liveMaxHp, livePowers, extraMonstersHidden));
+        section.AddChild(BuildHeaderBar(guide, layout, liveHp, liveMaxHp, livePowers));
 
         var diagram = new Control
         {
-            Name = sectionIndex == 0 ? "TrainModeGraphDiagram" : $"TrainModeGraphDiagram_{sectionIndex}",
+            Name = "TrainModeGraphDiagram",
             CustomMinimumSize = new Vector2(layout.TotalWidth, layout.TotalHeight),
             Size = new Vector2(layout.TotalWidth, layout.TotalHeight),
             MouseFilter = MouseFilterEnum.Ignore,
@@ -265,7 +234,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         // Layer 2: Edge Canvas connected via SignalName.Draw (sits above nodes so arrowheads & edge pills never get clipped)
         var edgeCanvas = new Control
         {
-            Name = sectionIndex == 0 ? "TrainModeGraphEdgeCanvas" : $"TrainModeGraphEdgeCanvas_{sectionIndex}",
+            Name = "TrainModeGraphEdgeCanvas",
             Position = Vector2.Zero,
             CustomMinimumSize = new Vector2(layout.TotalWidth, layout.TotalHeight),
             Size = new Vector2(layout.TotalWidth, layout.TotalHeight),
@@ -285,8 +254,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         BehaviorGraphLayout layout,
         int? liveHp,
         int? liveMaxHp,
-        IReadOnlyList<string>? livePowers,
-        int extraMonstersHidden)
+        IReadOnlyList<string>? livePowers)
     {
         var header = new HBoxContainer
         {
@@ -332,17 +300,6 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
                 fontSize: TrainModeStyle.SizeMicro,
                 bold: false));
             shownPowers++;
-        }
-
-        if (extraMonstersHidden > 0)
-        {
-            header.AddChild(TrainModeStyle.MakeBadgePill(
-                $"+{extraMonstersHidden} more",
-                new Color("14232C"),
-                TrainModeStyle.CardBorder,
-                TrainModeStyle.MutedGray,
-                fontSize: TrainModeStyle.SizeMicro,
-                bold: false));
         }
 
         var spacer = new Control
@@ -1040,6 +997,13 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         float minY = isCombatHover ? CombatTopClearance : ScreenEdgeMargin;
         float maxYBottom = isCombatHover ? (vp.Y - CombatBottomHandClearance) : (vp.Y - ScreenEdgeMargin);
 
+        float fit = Math.Min(1f, Math.Min(
+            Math.Max(1f, vp.X - 2 * ScreenEdgeMargin) / panelW,
+            Math.Max(1f, maxYBottom - minY) / panelH));
+        Scale = Vector2.One * fit;
+        panelW *= fit;
+        panelH *= fit;
+        float lastY = Math.Max(minY, maxYBottom - panelH);
         Rect2 anchorRect = anchorControl.GetGlobalRect();
         if (isCombatHover)
         {
@@ -1062,8 +1026,8 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
             // Prefer open upper-battlefield left / upper-center zone first, then beside anchor, never obscuring tips/enemy.
             candidates.Add(new Vector2(28f, minY));
             candidates.Add(new Vector2(Math.Max(28f, (vp.X - panelW) * 0.36f), minY));
-            candidates.Add(new Vector2(anchorRect.Position.X - panelW - 18f, Math.Clamp(anchorRect.Position.Y, minY, maxYBottom - panelH)));
-            candidates.Add(new Vector2(anchorRect.End.X + 18f, Math.Clamp(anchorRect.Position.Y, minY, maxYBottom - panelH)));
+            candidates.Add(new Vector2(anchorRect.Position.X - panelW - 18f, Math.Clamp(anchorRect.Position.Y, minY, lastY)));
+            candidates.Add(new Vector2(anchorRect.End.X + 18f, Math.Clamp(anchorRect.Position.Y, minY, lastY)));
             candidates.Add(new Vector2(28f, Math.Max(minY, maxYBottom - panelH)));
             candidates.Add(new Vector2(vp.X - panelW - 28f, minY));
             // Also scan every visible hovertip left/bottom edges to find exact zero-overlap slots.
@@ -1089,7 +1053,7 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         foreach (Vector2 raw in candidates)
         {
             float cx = Math.Clamp(raw.X, ScreenEdgeMargin, Math.Max(ScreenEdgeMargin, vp.X - panelW - ScreenEdgeMargin));
-            float cy = Math.Clamp(raw.Y, minY, Math.Max(minY, maxYBottom - panelH));
+            float cy = Math.Clamp(raw.Y, minY, lastY);
             var box = new Rect2(cx, cy, panelW, panelH);
 
             float overlapArea = 0f;

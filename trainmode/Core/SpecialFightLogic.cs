@@ -19,6 +19,8 @@ internal sealed record ParsedEncounterKey(
 
 internal readonly record struct LayoutPoint(float X, float Y);
 
+internal sealed record MultiEliteLayout(Dictionary<string, LayoutPoint> Positions, float CameraScale);
+
 internal sealed record MultiEliteMemberInput(
     string SlotName,
     float Width,
@@ -49,12 +51,18 @@ internal static class SpecialFightLogic
     public static readonly IReadOnlyList<decimal> HpMultipliers = new[] { 1m, 1.5m, 2m, 3m, 5m };
 
     public static decimal GetMultiplierAt(int index) =>
-        (uint)index < (uint)HpMultipliers.Count ? HpMultipliers[index] : 1m;
+        HpMultipliers[index];
+
+    private static void ValidateMultiplier(decimal multiplier)
+    {
+        if (!HpMultipliers.Contains(multiplier))
+            throw new ArgumentOutOfRangeException(nameof(multiplier), multiplier, "Unsupported enemy HP multiplier.");
+    }
 
     public static string FormatMultiplier(decimal multiplier)
     {
-        decimal clamped = multiplier <= 0m ? 1m : multiplier;
-        return clamped.ToString("0.##", CultureInfo.InvariantCulture) + "×";
+        ValidateMultiplier(multiplier);
+        return multiplier.ToString("0.##", CultureInfo.InvariantCulture) + "×";
     }
 
     public static string FormatMultiplierOptionLabel(decimal multiplier) =>
@@ -62,7 +70,8 @@ internal static class SpecialFightLogic
 
     public static int ScaleHp(int baseHp, decimal multiplier)
     {
-        if (baseHp <= 0 || multiplier <= 1m)
+        ValidateMultiplier(multiplier);
+        if (baseHp <= 0 || multiplier == 1m)
             return baseHp;
         return Math.Max(1, (int)Math.Round(baseHp * multiplier, MidpointRounding.AwayFromZero));
     }
@@ -82,12 +91,10 @@ internal static class SpecialFightLogic
         if (componentEncounterIds == null || componentEncounterIds.Count == 0)
             throw new ArgumentException("At least one encounter ID is required.", nameof(componentEncounterIds));
 
-        List<string> ids = componentEncounterIds
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .Select(id => id.Trim())
-            .ToList();
-        if (ids.Count == 0)
-            throw new ArgumentException("At least one non-empty encounter ID is required.", nameof(componentEncounterIds));
+        ValidateMultiplier(hpMultiplier);
+        var ids = componentEncounterIds.ToList();
+        if (!AreValidComponentIds(ids))
+            throw new ArgumentException("Expected distinct, unmodified encounter IDs.", nameof(componentEncounterIds));
 
         string basePart;
         if (ids.Count == 1)
@@ -107,52 +114,45 @@ internal static class SpecialFightLogic
         return $"{basePart}{HpKeyMarker}{token}X";
     }
 
+    private static bool AreValidComponentIds(IReadOnlyList<string> ids) =>
+        ids.Count > 0 &&
+        !ids.Any(id => string.IsNullOrWhiteSpace(id) || id != id.Trim() ||
+            id.Contains('+') || id.Contains(HpKeyMarker, StringComparison.Ordinal) ||
+            id.StartsWith(MultiEliteKeyPrefix, StringComparison.Ordinal)) &&
+        ids.Distinct(StringComparer.Ordinal).Count() == ids.Count;
+
     public static ParsedEncounterKey ParseEncounterKey(string? key)
     {
-        if (string.IsNullOrWhiteSpace(key))
-            return new ParsedEncounterKey(Array.Empty<string>(), 1m, IsMultiElite: false);
-
-        string body = key.Trim();
-        decimal mult = 1m;
-
-        int markerIdx = body.LastIndexOf(HpKeyMarker, StringComparison.Ordinal);
-        if (markerIdx > 0 && body.EndsWith("X", StringComparison.Ordinal))
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        int marker = key.IndexOf(HpKeyMarker, StringComparison.Ordinal);
+        string body = marker < 0 ? key : key[..marker];
+        bool multi = body.StartsWith(MultiEliteKeyPrefix, StringComparison.Ordinal);
+        string[] ids = multi ? body[MultiEliteKeyPrefix.Length..].Split('+') : new[] { body };
+        if (!AreValidComponentIds(ids))
+            throw new FormatException($"Invalid practice encounter key: {key}");
+        foreach (decimal multiplier in HpMultipliers)
         {
-            string rawToken = body[(markerIdx + HpKeyMarker.Length)..^1].Replace('_', '.');
-            if (decimal.TryParse(rawToken, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed) && parsed > 0m)
-            {
-                mult = parsed;
-                body = body[..markerIdx];
-            }
+            if (BuildEncounterKey(ids, multiplier) == key)
+                return new ParsedEncounterKey(ids, multiplier, multi);
         }
-
-        if (body.StartsWith(MultiEliteKeyPrefix, StringComparison.Ordinal))
-        {
-            string[] parts = body[MultiEliteKeyPrefix.Length..]
-                .Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            return new ParsedEncounterKey(parts, mult, IsMultiElite: parts.Length > 1);
-        }
-
-        return new ParsedEncounterKey(new[] { body }, mult, IsMultiElite: false);
+        throw new FormatException($"Invalid practice encounter key: {key}");
     }
 
     public static string FormatTargetName(IReadOnlyList<string> componentDisplayNames, decimal hpMultiplier)
     {
-        string joined = string.Join(" + ", componentDisplayNames
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Select(n => n.Trim()));
-        if (string.IsNullOrEmpty(joined))
-            joined = "Fight";
+        ValidateMultiplier(hpMultiplier);
+        if (componentDisplayNames.Count == 0 || componentDisplayNames.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Every opponent needs a display name.", nameof(componentDisplayNames));
+        string joined = string.Join(" + ", componentDisplayNames.Select(name => name.Trim()));
         return hpMultiplier > 1m ? $"{joined} ({FormatMultiplier(hpMultiplier)} HP)" : joined;
     }
 
     public static IReadOnlyList<MultiEliteTargetSpec> BuildMultiEliteSpecs(IReadOnlyList<EliteEntrySpec> actElites)
     {
-        if (actElites == null || actElites.Count < 2)
-            return Array.Empty<MultiEliteTargetSpec>();
+        if (actElites.Any(e => string.IsNullOrWhiteSpace(e.Id) || string.IsNullOrWhiteSpace(e.DisplayName)))
+            throw new ArgumentException("Each elite needs an ID and display name.", nameof(actElites));
 
         var ordered = actElites
-            .Where(e => !string.IsNullOrWhiteSpace(e.Id))
             .GroupBy(e => e.Id, StringComparer.Ordinal)
             .Select(g => g.First())
             .OrderBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -188,161 +188,53 @@ internal static class SpecialFightLogic
         return result;
     }
 
-    public static Dictionary<string, LayoutPoint> ComputeMultiEliteLayout(
+    public static MultiEliteLayout ComputeMultiEliteLayout(
         IReadOnlyList<MultiEliteLayoutGroupInput> groups,
         float cameraScaling,
         float baseY = 200f)
     {
+        if (groups.Count < 2 || !float.IsFinite(cameraScaling) || cameraScaling <= 0)
+            throw new ArgumentException("A multi-elite layout requires multiple groups and a positive camera scale.");
+
+        // Slots use the same origin as EnemyContainer (the center of a 1920x1080 scene).
+        // Keep vanilla formations intact, including the space needed after a summon.
+        const float rightEdge = 960f - 15f;
+        const float centerClearance = 120f;
+        const float gap = 36f;
         var positions = new Dictionary<string, LayoutPoint>(StringComparer.Ordinal);
-        if (groups == null || groups.Count == 0)
-            return positions;
-
-        var normalizedGroups = new List<(
-            MultiEliteLayoutGroupInput Input,
-            List<(string SlotName, float LocalX, float LocalY, float Width)> Members,
-            float Width)>(groups.Count);
-
-        foreach (MultiEliteLayoutGroupInput g in groups)
+        float cursor = 0f;
+        foreach (MultiEliteLayoutGroupInput group in groups)
         {
-            if (g.Members.Count == 0)
-                continue;
+            if (group.Members.Count == 0 || group.Members.Any(m => !float.IsFinite(m.Width) || m.Width <= 0f) ||
+                (group.Members.Count > 1 && group.Members.Any(m => !m.HasTemplatePos)))
+                throw new ArgumentException($"Incomplete elite formation: {group.GroupId}");
 
-            var localMembers = new List<(string SlotName, float LocalX, float LocalY, float Width)>(g.Members.Count);
-            float groupWidth;
-
-            if (g.Members.Count == 1)
+            var anchor = group.Members[0];
+            float left = group.Members.Min(m => m.TemplateRelX - m.Width / 2f);
+            float right = group.Members.Max(m => m.TemplateRelX + m.Width / 2f);
+            foreach (var extra in group.ExtraSlots)
             {
-                float w = Math.Max(120f, g.Members[0].Width);
-                localMembers.Add((g.Members[0].SlotName, w * 0.5f, 0f, w));
-                groupWidth = w;
-            }
-            else if (g.Members.All(m => m.HasTemplatePos))
-            {
-                float minLeft = float.MaxValue;
-                float maxRight = float.MinValue;
-                float sumY = 0f;
-                foreach (MultiEliteMemberInput m in g.Members)
-                {
-                    float halfW = Math.Max(70f, m.Width) * 0.5f;
-                    minLeft = Math.Min(minLeft, m.TemplateRelX - halfW);
-                    maxRight = Math.Max(maxRight, m.TemplateRelX + halfW);
-                    sumY += m.TemplateRelY;
-                }
-                float meanY = sumY / g.Members.Count;
-                foreach (MultiEliteMemberInput m in g.Members)
-                {
-                    float w = Math.Max(70f, m.Width);
-                    localMembers.Add((m.SlotName, m.TemplateRelX - minLeft, m.TemplateRelY - meanY, w));
-                }
-                groupWidth = Math.Max(120f, maxRight - minLeft);
-            }
-            else
-            {
-                const float intraGap = 28f;
-                float x = 0f;
-                for (int i = 0; i < g.Members.Count; i++)
-                {
-                    float w = Math.Max(100f, g.Members[i].Width);
-                    float yOff = (i % 2 != 0) ? -36f : 0f;
-                    localMembers.Add((g.Members[i].SlotName, x + w * 0.5f, yOff, w));
-                    x += w + intraGap;
-                }
-                groupWidth = Math.Max(120f, x - intraGap);
+                float x = anchor.TemplateRelX + extra.TemplateOffsetFromAnchorX;
+                left = Math.Min(left, x - anchor.Width / 2f);
+                right = Math.Max(right, x + anchor.Width / 2f);
             }
 
-            normalizedGroups.Add((g, localMembers, groupWidth));
+            float dx = cursor - left;
+            float dy = baseY - group.Members.Average(m => m.TemplateRelY);
+            foreach (var m in group.Members)
+                positions.Add(m.SlotName, new LayoutPoint(dx + m.TemplateRelX, dy + m.TemplateRelY));
+            foreach (var extra in group.ExtraSlots)
+                positions.Add(extra.SlotName, new LayoutPoint(
+                    dx + anchor.TemplateRelX + extra.TemplateOffsetFromAnchorX,
+                    dy + anchor.TemplateRelY + extra.TemplateOffsetFromAnchorY));
+            cursor += right - left + gap;
         }
 
-        if (normalizedGroups.Count == 0)
-            return positions;
-
-        float safeScale = Math.Clamp(cameraScaling, 0.5f, 1.25f);
-        float availRight = 960f / safeScale;
-        const float minStartX = 120f;
-        const float preferredGap = 52f;
-        const float minGap = 18f;
-
-        float sumWidths = normalizedGroups.Sum(ng => ng.Width);
-        float gap = preferredGap;
-        if (normalizedGroups.Count > 1 && minStartX + sumWidths + (normalizedGroups.Count - 1) * gap > availRight)
-        {
-            gap = Math.Clamp(
-                (availRight - minStartX - sumWidths) / (normalizedGroups.Count - 1),
-                minGap,
-                preferredGap);
-        }
-
-        float totalWidth = sumWidths + Math.Max(0, normalizedGroups.Count - 1) * gap;
-        float curX = Math.Max(minStartX, (availRight - totalWidth) * 0.5f);
-
-        for (int gIdx = 0; gIdx < normalizedGroups.Count; gIdx++)
-        {
-            var (input, members, width) = normalizedGroups[gIdx];
-            float groupYOffset = normalizedGroups.Count switch
-            {
-                <= 1 => 0f,
-                2 => gIdx == 1 ? -22f : 0f,
-                _ => (gIdx % 3) switch
-                {
-                    1 => -34f,
-                    2 => 8f,
-                    _ => 0f,
-                },
-            };
-
-            float groupLeft = curX;
-            float groupRight = curX + width;
-
-            for (int mIdx = 0; mIdx < members.Count; mIdx++)
-            {
-                var (slotName, localX, localY, _) = members[mIdx];
-                positions[slotName] = new LayoutPoint(curX + localX, baseY + groupYOffset + localY);
-            }
-
-            if (input.ExtraSlots.Count > 0)
-            {
-                LayoutPoint anchor = positions[members[0].SlotName];
-                PlaceExtraSlots(positions, input.ExtraSlots, anchor, groupLeft, groupRight, availRight);
-            }
-
-            curX += width + gap;
-        }
-
-        return positions;
-    }
-
-    private static void PlaceExtraSlots(
-        Dictionary<string, LayoutPoint> positions,
-        IReadOnlyList<MultiEliteExtraSlotInput> extraSlots,
-        LayoutPoint anchor,
-        float groupLeft,
-        float groupRight,
-        float availRight)
-    {
-        float minOffX = extraSlots.Min(e => e.TemplateOffsetFromAnchorX);
-        float maxOffX = extraSlots.Max(e => e.TemplateOffsetFromAnchorX);
-        float rawSpan = maxOffX - minOffX;
-        const float maxAllowedSpan = 360f;
-        float xScale = rawSpan > maxAllowedSpan ? maxAllowedSpan / rawSpan : 1f;
-
-        var raw = new List<(string SlotName, float X, float Y)>(extraSlots.Count);
-        foreach (MultiEliteExtraSlotInput es in extraSlots)
-        {
-            raw.Add((es.SlotName, anchor.X + es.TemplateOffsetFromAnchorX * xScale, anchor.Y + es.TemplateOffsetFromAnchorY));
-        }
-
-        float minX = raw.Min(r => r.X);
-        float maxX = raw.Max(r => r.X);
-        float lowerBound = Math.Max(110f, groupLeft - 40f);
-        float upperBound = Math.Max(groupRight + 120f, availRight - 80f);
-
-        float shiftX = 0f;
-        if (minX < lowerBound)
-            shiftX = lowerBound - minX;
-        else if (maxX > upperBound)
-            shiftX = Math.Max(lowerBound - minX, upperBound - maxX);
-
-        foreach (var (slotName, x, y) in raw)
-            positions[slotName] = new LayoutPoint(x + shiftX, y);
+        float width = cursor - gap;
+        float scale = Math.Min(cameraScaling, rightEdge / (width + centerClearance));
+        float start = Math.Max(centerClearance, (rightEdge / scale - width) / 2f);
+        foreach (string slot in positions.Keys)
+            positions[slot] = positions[slot] with { X = start + positions[slot].X };
+        return new MultiEliteLayout(positions, scale);
     }
 }

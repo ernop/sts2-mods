@@ -162,6 +162,7 @@ internal static class RunContextSwapper
         }
 
         RestorePart(SandboxSession.CancelVfxWaits);
+        RestorePart(Guides.CombatMonsterHoverHost.HideAll);
         if (saved.ManagersTouched)
         {
             RunManager rm = RunManager.Instance;

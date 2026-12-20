@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Encounters;
 using MegaCrit.Sts2.Core.Models.Monsters;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
@@ -45,7 +46,7 @@ internal static class TrainSpecialFightsChecks
 
         string baseline = LiveVerifyContext.SnapshotGameStateJson(rm);
 
-        await VerifyWhatIfUiAsync(ctx, state, trainModeAsm);
+        await VerifyWhatIfUiAsync(ctx, state, trainModeAsm, isSandbox);
         await VerifyScaledSingleEliteAsync(ctx, rm, trainModeAsm, isSandbox);
         await VerifyScaledBossesAsync(ctx, rm, trainModeAsm, isSandbox);
         await VerifyActAll3SpawnAsync(
@@ -86,10 +87,34 @@ internal static class TrainSpecialFightsChecks
             expectedInitialCount: 5,
             screenshotName: "special_glory_all3");
 
+        AssertCleared(ctx, trainModeAsm, "Special fights checks");
         ctx.AssertGameStateUnchanged(rm, baseline, "Special fights checks");
     }
 
-    private static async Task VerifyWhatIfUiAsync(LiveVerifyContext ctx, RunState state, Assembly trainModeAsm)
+    internal static void AssertCleared(LiveVerifyContext ctx, Assembly mod, string phase)
+    {
+        Type session = mod.GetType("TrainMode.Sandbox.SpecialFightSession", true)!;
+        object? Read(string key) => session.GetProperty(key, AllStatic)!.GetValue(null);
+        ctx.Assert(Read("ActiveEncounter") == null && Read("ScaledCombat") == null &&
+            Read("ActiveEnemyHpMultiplier") is 1m && Read("LayoutScale") is 1f &&
+            Read("SlotNames") is IReadOnlyList<string> { Count: 0 } &&
+            Read("ActiveMultiEncounterGroups") is System.Collections.IEnumerable groups && !groups.Cast<object>().Any(),
+            $"{phase} left special fight modifiers active");
+    }
+
+    internal static void SelectHp(LiveVerifyContext ctx, Control screen, string name, int index)
+    {
+        var select = LiveVerifyContext.FindControlByName(screen, name) as OptionButton;
+        if (select == null)
+        {
+            ctx.Fail($"Missing {name}");
+            return;
+        }
+        select.Select(index);
+        select.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
+    }
+
+    private static async Task VerifyWhatIfUiAsync(LiveVerifyContext ctx, RunState state, Assembly trainModeAsm, Func<bool> isSandbox)
     {
         ctx.LogInfo("SpecialFights 1/5: NWhatIfPanel special target dropdown & HP multiplier selector");
         Type altSeedType = trainModeAsm.GetType("TrainMode.Core.AltSeedSession", true)!;
@@ -119,6 +144,7 @@ internal static class TrainSpecialFightsChecks
         try
         {
             await LiveVerifyContext.AwaitFrames(panel, 2);
+            ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Special fight picker");
             var targetSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetSelect") as OptionButton;
             var hpSelect = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfEnemyHpSelect") as OptionButton;
 
@@ -150,7 +176,9 @@ internal static class TrainSpecialFightsChecks
                 int all3Idx = items.FindIndex(t => t.StartsWith("Multi-Elite (All 3): ", StringComparison.Ordinal));
 
                 ctx.Assert(bossIdx >= 0, "Missing 'Act Boss: ...' target in What-If dropdown");
-                ctx.Assert(eliteCount >= 3, $"Expected >=3 single elites in What-If dropdown, got {eliteCount}");
+                ctx.Assert(items.Count(t => t.StartsWith("2nd Boss: ", StringComparison.Ordinal)) ==
+                    (state.Act.SecondBossEncounter == null ? 0 : 1), "Second boss picker mismatch");
+                ctx.Assert(eliteCount == 3, $"Expected 3 single elites in What-If dropdown, got {eliteCount}");
                 ctx.Assert(pairCount == 3, $"Expected 3 multi-elite pairs for 3-elite act, got {pairCount}");
                 ctx.Assert(all3Idx >= 0, "Missing 'Multi-Elite (All 3): ...' target in What-If dropdown");
 
@@ -177,6 +205,26 @@ internal static class TrainSpecialFightsChecks
                     Button? simBtn = LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimFresh");
                     ctx.Assert(simBtn != null && simBtn.GetGlobalRect().End.X <= panel.GetGlobalRect().End.X + 1f,
                         $"Long Multi-Elite All-3 label pushed TrainModeWhatIfSimFresh outside panel ({simBtn?.GetGlobalRect().End.X:F1} > {panel.GetGlobalRect().End.X:F1})");
+                    ctx.Assert(portrait?.GetChildCount() == 1 && portrait.GetChild(0).GetChildCount() == 3 &&
+                        portrait.GetChild(0).GetChildren().All(slot => slot.GetChildCount() == 1),
+                        "Expected exactly one portrait per component after multiple target changes");
+                    if (portrait != null)
+                    {
+                        portrait.EmitSignal(Control.SignalName.MouseEntered);
+                        await LiveVerifyContext.AwaitFrames(panel, 2);
+                        var graph = LiveVerifyContext.FindControlByName(panel, "TrainModeMonsterBehaviorGraph");
+                        ctx.Assert(graph?.Visible == true && graph.GetViewportRect().Encloses(graph.GetGlobalRect()),
+                            "All-3 portrait graph missing or clipped");
+                        portrait.EmitSignal(Control.SignalName.GuiInput,
+                            new InputEventKey { Keycode = Key.Right, Pressed = true });
+                        await LiveVerifyContext.AwaitFrames(panel, 1);
+                        ctx.Assert(graph?.FindChildren("*", "Label", true, false).OfType<Label>()
+                            .Any(l => l.Text.StartsWith("2/", StringComparison.Ordinal)) == true,
+                            "Next monster guide unavailable on a multi-elite portrait");
+                        portrait.EmitSignal(Control.SignalName.MouseExited);
+                    }
+                    if (simBtn != null)
+                        await VerifyPickerReplayAsync(ctx, panel, simBtn, trainModeAsm, isSandbox);
                 }
             }
 
@@ -188,6 +236,50 @@ internal static class TrainSpecialFightsChecks
             ctx.ClickButton(closeBtn, "TrainModeWhatIfClose (special fights check)");
             await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
         }
+    }
+
+    private static async Task VerifyPickerReplayAsync(
+        LiveVerifyContext ctx, Control panel, Button fresh, Assembly mod, Func<bool> isSandbox)
+    {
+        string before = LiveVerifyContext.SnapshotGameStateJson(RunManager.Instance);
+        string? practiceSeed = null;
+        int[]? rolls = null;
+        foreach (bool replay in new[] { false, true })
+        {
+            if (replay)
+                SelectHp(ctx, panel, "TrainModeWhatIfEnemyHpSelect", 1);
+            Button? button = replay ? LiveVerifyContext.FindVisibleButtonByName(panel, "TrainModeWhatIfSimReplay") : fresh;
+            if (!ctx.ClickButton(button, replay ? "Reuse last seed at 1.5x" : "Fresh triple at 5x"))
+                return;
+            if (!await ctx.WaitUntilAsync(() => isSandbox() && CombatManager.Instance.IsInProgress,
+                    14000, "multi-elite picker combat"))
+                return;
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+            var state = RunManager.Instance.DebugOnlyGetState()!;
+            var cs = ((CombatRoom)state.CurrentRoom!).CombatState;
+            VerifyEnemyNodesOnScreen(ctx, cs, "Picker triple");
+            var baseHp = cs.Enemies.Select(e => e.MonsterMaxHpBeforeModification!.Value).ToArray();
+            if (replay)
+                ctx.Assert(practiceSeed == state.Rng.StringSeed && rolls!.SequenceEqual(baseHp),
+                    "Reusing a seed across HP settings changed the base monster rolls");
+            practiceSeed = state.Rng.StringSeed;
+            rolls = baseHp;
+            decimal mult = replay ? 1.5m : 5m;
+            ctx.Assert(cs.Enemies.All(e => e.Monster is DecimillipedeSegment ||
+                e.MaxHp == Math.Round(e.MonsterMaxHpBeforeModification!.Value * mult, MidpointRounding.AwayFromZero)),
+                "Picker multiplier was not applied exactly once");
+            string stop = replay ? "TrainModeCancelSandboxButton" : "TrainModeEndSandboxButton";
+            ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, stop), stop);
+            if (!await ctx.WaitUntilAsync(() => !isSandbox() && panel.IsVisibleInTree() && !fresh.Disabled,
+                    10000, "return to special fight picker"))
+                return;
+            await LiveVerifyContext.AwaitFrames(panel, 2);
+            ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Restored special fight picker");
+            ctx.AssertGameStateUnchanged(RunManager.Instance, before, stop);
+            AssertCleared(ctx, mod, stop);
+        }
+        ctx.Assert(LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSection_1") != null,
+            "Fresh and reused seed across HP settings must occupy separate target sections");
     }
 
     private static async Task VerifyScaledSingleEliteAsync(
@@ -206,7 +298,7 @@ internal static class TrainSpecialFightsChecks
             new[] { effigyEnc },
             hpMultiplier: 3m,
             altSeed: "SPEC3XEFFIGY",
-            encounterIdOverride: "BYGONE_EFFIGY_ELITE@HP_3X",
+            expectedKey: "BYGONE_EFFIGY_ELITE@HP_3X",
             targetName: "Bygone Effigy (3× HP)");
 
         Task task = LaunchScenario(trainModeAsm, scenario);
@@ -227,8 +319,8 @@ internal static class TrainSpecialFightsChecks
                 $"Expected banner to mention '3× HP', got '{banner?.Text ?? "<null>"}'");
 
             ctx.SaveDebugScreenshot(NRun.Instance!, "special_3x_elite");
-            ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
-                "TrainModeEndSandboxButton (3x elite)");
+            await CreatureCmd.Kill(enemy!, force: true);
+            await CombatManager.Instance.CheckWinCondition();
         }
         else
         {
@@ -236,7 +328,7 @@ internal static class TrainSpecialFightsChecks
         }
 
         if (await ctx.WaitUntilAsync(() => task.IsCompleted, 10000, "3x HP elite sandbox teardown"))
-            await task;
+            await AssertOutcomeAsync(ctx, trainModeAsm, task, "Victory");
     }
 
     private static async Task VerifyScaledBossesAsync(
@@ -254,7 +346,7 @@ internal static class TrainSpecialFightsChecks
             new[] { vantomEnc },
             hpMultiplier: 5m,
             altSeed: "SPEC5XVANTOM",
-            encounterIdOverride: "VANTOM_BOSS@HP_5X",
+            expectedKey: "VANTOM_BOSS@HP_5X",
             targetName: "Vantom (5× HP)");
 
         Task vantomTask = LaunchScenario(trainModeAsm, vantomScenario);
@@ -274,8 +366,7 @@ internal static class TrainSpecialFightsChecks
                     $"Expected Boss banner to mention '5× HP', got '{banner?.Text ?? "<null>"}'");
 
                 ctx.SaveDebugScreenshot(NRun.Instance!, "special_5x_boss");
-                ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
-                    "TrainModeEndSandboxButton (5x Vantom boss)");
+                await CreatureCmd.Kill(cs!.PlayerCreatures.Single(), force: true);
             }
             else
             {
@@ -283,10 +374,10 @@ internal static class TrainSpecialFightsChecks
             }
 
             if (await ctx.WaitUntilAsync(() => vantomTask.IsCompleted, 10000, "5x HP Vantom boss teardown"))
-                await vantomTask;
+                await AssertOutcomeAsync(ctx, trainModeAsm, vantomTask, "Defeat");
         }
 
-        ctx.LogInfo("SpecialFights Boss B: 2x HP multi-phase Boss (Test Subject Phase 1 -> Phase 2 revive)");
+        ctx.LogInfo("SpecialFights Boss B: 2x HP multi-phase Boss (Test Subject phases 1, 2 and 3)");
         EncounterModel tsEnc = ModelDb.Encounter<TestSubjectBoss>().CanonicalInstance;
         TestSubject canonicalTs = (TestSubject)ModelDb.Monster<TestSubject>().CanonicalInstance;
         int expectedPhase1 = canonicalTs.FirstFormHp * 2;
@@ -297,7 +388,7 @@ internal static class TrainSpecialFightsChecks
             new[] { tsEnc },
             hpMultiplier: 2m,
             altSeed: "SPEC2XTESTSUBJ",
-            encounterIdOverride: "TEST_SUBJECT_BOSS@HP_2X",
+            expectedKey: "TEST_SUBJECT_BOSS@HP_2X",
             targetName: "Test Subject (2× HP)");
 
         Task tsTask = LaunchScenario(trainModeAsm, tsScenario);
@@ -314,13 +405,16 @@ internal static class TrainSpecialFightsChecks
 
                 if (ts?.Monster is TestSubject liveTs && cs != null)
                 {
-                    await CreatureCmd.Kill(ts);
-                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
-                    if (liveTs.NextMove != null)
-                        await liveTs.NextMove.PerformMove(cs.PlayerCreatures);
-                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
-                    ctx.Assert(ts.IsAlive && ts.MaxHp == expectedPhase2 && ts.CurrentHp == expectedPhase2,
-                        $"2x HP Test Subject Phase 2 revive expected {expectedPhase2}/{expectedPhase2}, got {ts.CurrentHp}/{ts.MaxHp} (alive={ts.IsAlive})");
+                    foreach (int expected in new[] { expectedPhase2, canonicalTs.ThirdFormHp * 2 })
+                    {
+                        await CreatureCmd.Kill(ts);
+                        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                        if (liveTs.NextMove != null)
+                            await liveTs.NextMove.PerformMove(cs.PlayerCreatures);
+                        await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                        ctx.Assert(ts.IsAlive && ts.MaxHp == expected && ts.CurrentHp == expected,
+                            $"2x Test Subject revive expected {expected}, got {ts.CurrentHp}/{ts.MaxHp}");
+                    }
                 }
 
                 ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
@@ -355,7 +449,7 @@ internal static class TrainSpecialFightsChecks
             encs,
             hpMultiplier: 1.5m,
             altSeed: "SPECOVER3",
-            encounterIdOverride: "MULTI_ELITE:BYGONE_EFFIGY_ELITE+BYRDONIS_ELITE+PHROG_PARASITE_ELITE@HP_1_5X",
+            expectedKey: "MULTI_ELITE:BYGONE_EFFIGY_ELITE+BYRDONIS_ELITE+PHROG_PARASITE_ELITE@HP_1_5X",
             targetName: "Bygone Effigy + Byrdonis + Phrog Parasite (1.5× HP)");
 
         Task task = LaunchScenario(trainModeAsm, scenario);
@@ -393,16 +487,18 @@ internal static class TrainSpecialFightsChecks
                 {
                     await CreatureCmd.Kill(phrog);
                     bool wrigglersReady = await ctx.WaitUntilAsync(
-                        () => cs.Enemies.Count(e => e.Monster is Wriggler && e.IsAlive) == 4,
+                        () => cs.Enemies.Count(e => e.Monster is Wriggler && e.IsAlive &&
+                            NCombatRoom.Instance?.GetCreatureNode(e)?.IsVisibleInTree() == true) == 4,
                         6000,
                         "PhrogParasite death to summon 4 Wrigglers in multi-elite fight");
                     if (wrigglersReady)
                     {
                         await LiveVerifyContext.AwaitFrames(NRun.Instance!, 4);
                         var wrigglers = cs.Enemies.Where(e => e.Monster is Wriggler && e.IsAlive).ToList();
-                        int minWrigglerScaled = (int)Math.Round(ModelDb.Monster<Wriggler>().MinInitialHp * 1.5m, MidpointRounding.AwayFromZero);
-                        ctx.Assert(wrigglers.All(w => w.MaxHp >= minWrigglerScaled),
-                            $"Summoned Wrigglers in 1.5x fight should have >= {minWrigglerScaled} HP (got {string.Join(", ", wrigglers.Select(w => w.MaxHp))})");
+                        VerifyEnemyNodesOnScreen(ctx, cs, "Wriggler reveal");
+                        ctx.Assert(wrigglers.Select(w => w.MaxHp).Distinct().Count() == 4 &&
+                            wrigglers.All(w => w.MaxHp == Math.Round(w.MonsterMaxHpBeforeModification!.Value * 1.5m,
+                                MidpointRounding.AwayFromZero)), "Wrigglers lost distinct base rolls or 1.5x scaling");
                         ctx.Assert(effigy != null && effigy.IsAlive && byrdonis != null && byrdonis.IsAlive,
                             "BygoneEffigy and Byrdonis should remain alive after PhrogParasite summons Wrigglers");
                         ctx.Assert(wrigglers.All(w => NCombatRoom.Instance?.GetCreatureNode(w) != null),
@@ -443,7 +539,7 @@ internal static class TrainSpecialFightsChecks
             encs,
             hpMultiplier: 2m,
             altSeed: "SPECHIVE3",
-            encounterIdOverride: "MULTI_ELITE:DECIMILLIPEDE_ELITE+ENTOMANCER_ELITE+INFESTED_PRISMS_ELITE@HP_2X",
+            expectedKey: "MULTI_ELITE:DECIMILLIPEDE_ELITE+ENTOMANCER_ELITE+INFESTED_PRISMS_ELITE@HP_2X",
             targetName: "Decimillipede + Entomancer + Infested Prism (2× HP)");
 
         Task task = LaunchScenario(trainModeAsm, scenario);
@@ -469,6 +565,9 @@ internal static class TrainSpecialFightsChecks
                     "Hive All-3 missing Decimillipede segments, Entomancer, or InfestedPrism");
 
                 int minSeg2x = ModelDb.Monster<DecimillipedeSegmentFront>().MinInitialHp * 2;
+                ctx.Assert(segments.Select(s => s.MaxHp).Distinct().Count() == 3 && segments.All(s =>
+                    s.MaxHp % 4 == 0 && s.GetPower<ReattachPower>()?.Amount == 50),
+                    "2x segments must retain distinct normalized HP and a 50 HP reattach");
                 ctx.Assert(segments.All(s => s.MaxHp >= minSeg2x),
                     $"2x Decimillipede segments should stay >= {minSeg2x} HP after AfterAddedToRoom (got {string.Join(", ", segments.Select(s => s.MaxHp))})");
                 if (entomancer != null)
@@ -523,7 +622,7 @@ internal static class TrainSpecialFightsChecks
             encounters,
             hpMultiplier: 1m,
             altSeed: seed,
-            encounterIdOverride: "MULTI_ELITE:" + string.Join("+", encounters.Select(e => e.CanonicalInstance.Id.Entry).OrderBy(x => x, StringComparer.Ordinal)),
+            expectedKey: "MULTI_ELITE:" + string.Join("+", encounters.Select(e => e.CanonicalInstance.Id.Entry).OrderBy(x => x, StringComparer.Ordinal)),
             targetName: label);
 
         Task task = LaunchScenario(trainModeAsm, scenario);
@@ -556,6 +655,18 @@ internal static class TrainSpecialFightsChecks
     private static void VerifyEnemyNodesOnScreen(LiveVerifyContext ctx, CombatState cs, string label)
     {
         Vector2 vp = NRun.Instance!.GetViewportRect().Size;
+        ctx.AssertActiveScreen(s => ReferenceEquals(s, NCombatRoom.Instance), label);
+        ctx.AssertNotOccludedAt(vp * 0.5f, NRun.Instance!, label);
+        var slots = cs.Encounter!.Slots;
+        ctx.Assert(slots.Distinct().Count() == slots.Count &&
+            slots.Where(slot => cs.Enemies.Any(e => e.SlotName == slot)).SequenceEqual(cs.Enemies.Select(e => e.SlotName)),
+            $"{label}: combined slot order differs from enemy order");
+        Control? root = LiveVerifyContext.FindControlByName(NCombatRoom.Instance, "TrainModeMultiEliteSlots");
+        ctx.Assert(root != null && root.GetChildCount() == slots.Count, $"{label}: missing slot markers");
+        ctx.Assert(root != null && slots.All(name => root.GetNodeOrNull<Marker2D>(name) is { } marker &&
+            NRun.Instance!.GetViewportRect().HasPoint(marker.GlobalPosition)), $"{label}: off-screen spawn marker");
+        ctx.Assert(NCombatRoom.Instance!.SceneContainer.Scale.X > 0 &&
+            NCombatRoom.Instance.SceneContainer.Scale.X <= 1f, $"{label}: invalid scene scale");
         var positions = new List<(string Name, Vector2 Pos)>();
         foreach (Creature enemy in cs.Enemies)
         {
@@ -564,7 +675,13 @@ internal static class TrainSpecialFightsChecks
                 $"{label}: missing NCreature node for {enemy.Name}");
             if (node == null) continue;
             Vector2 gp = node.GlobalPosition;
-            ctx.Assert(gp.X > 100f && gp.X < vp.X + 40f && gp.Y > 80f && gp.Y < vp.Y + 40f,
+            Marker2D? marker = root?.GetNodeOrNull<Marker2D>(enemy.SlotName!);
+            ctx.Assert(marker != null && marker.GlobalPosition.DistanceTo(gp) < 1f,
+                $"{label}: {enemy.Name} lost its slot position");
+            Rect2 hitbox = node.Hitbox.GetGlobalRect();
+            ctx.Assert(hitbox.Size.X > 0 && hitbox.Position.X >= 0 && hitbox.End.X <= vp.X + 1f &&
+                hitbox.Position.Y >= 0 && hitbox.End.Y <= vp.Y + 1f, $"{label}: {enemy.Name} hitbox outside viewport");
+            ctx.Assert(gp.X > 0 && gp.X < vp.X && gp.Y > 0 && gp.Y < vp.Y,
                 $"{label}: {enemy.Name} GlobalPosition {gp} outside viewport {vp}");
             positions.Add((enemy.Name, gp));
         }
@@ -584,7 +701,7 @@ internal static class TrainSpecialFightsChecks
         EncounterModel[] encounters,
         decimal hpMultiplier,
         string altSeed,
-        string encounterIdOverride,
+        string expectedKey,
         string targetName)
     {
         Type scenarioType = trainModeAsm.GetType("TrainMode.Sandbox.SandboxScenario", true)!;
@@ -593,12 +710,23 @@ internal static class TrainSpecialFightsChecks
         Set("CanonicalEncounter", encounters[0].CanonicalInstance);
         Set("AdditionalCanonicalEncounters", encounters.Skip(1).Select(e => e.CanonicalInstance).ToArray());
         Set("EnemyHpMultiplier", hpMultiplier);
-        Set("EncounterIdOverride", encounterIdOverride);
+        string? computedKey = (string?)scenarioType.GetProperty("EffectiveEncounterId")!.GetValue(scenario);
+        if (computedKey != expectedKey)
+            throw new InvalidOperationException($"Expected {expectedKey}, got {computedKey}");
         Set("AltSeed", altSeed);
         Set("IsWhatIf", true);
         Set("CandidateLabel", "Current Deck");
         Set("TargetName", targetName);
         return scenario;
+    }
+
+    private static async Task AssertOutcomeAsync(LiveVerifyContext ctx, Assembly mod, Task task, string outcome)
+    {
+        await task;
+        object result = task.GetType().GetProperty("Result")!.GetValue(task)!;
+        ctx.Assert(result.GetType().GetProperty("Outcome")!.GetValue(result)?.ToString() == outcome,
+            $"Expected {outcome} on special fight teardown");
+        AssertCleared(ctx, mod, outcome);
     }
 
     private static Task LaunchScenario(Assembly trainModeAsm, object scenario)

@@ -138,6 +138,7 @@ internal static class TrainModeLiveScenario
 
             // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
             await VerifyReturnToMainMenuFromSandboxAsync(ctx, rm, state, IsSandbox);
+            TrainSpecialFightsChecks.AssertCleared(ctx, trainModeAsm, "Main menu abort");
         }
         finally
         {
@@ -181,7 +182,7 @@ internal static class TrainModeLiveScenario
         int encounterCount = 0;
         foreach (EncounterModel enc in ModelDb.AllEncounters)
         {
-            object? guide = buildCombat.Invoke(null, new object?[] { enc.CanonicalInstance, state });
+            object? guide = buildCombat.Invoke(null, new object?[] { enc.CanonicalInstance, state, 1m });
             string? text = guide?.GetType().GetMethod("FormatRichSummary", AllInst)?.Invoke(guide, null) as string;
             ctx.Assert(!string.IsNullOrWhiteSpace(text), $"BuildCombatGuide returned empty summary for {enc.Id.Entry}");
             encounterCount++;
@@ -607,7 +608,9 @@ internal static class TrainModeLiveScenario
         scenarioType.GetProperty("TargetName")!.SetValue(scenario, "Relic Cmd Test");
         scenarioType.GetProperty("Mutations")!.SetValue(scenario, mutArray);
 
+        scenarioType.GetProperty("EnemyHpMultiplier")!.SetValue(scenario, 3m);
         await TrainModeIsolationChecks.VerifyAsync(ctx, trainModeAsm, scenario);
+        scenarioType.GetProperty("EnemyHpMultiplier")!.SetValue(scenario, 1m);
         var runTask = (Task)runSandboxAsync.Invoke(null, new[] { scenario })!;
         bool enteredRelicCombat = await ctx.WaitUntilAsync(
             () => isSandbox() && CombatManager.Instance.IsInProgress,
@@ -966,6 +969,41 @@ internal static class TrainModeLiveScenario
             await LiveVerifyContext.AwaitFrames(stagingScreen, 1);
             ctx.Assert(hoverGraph == null || !hoverGraph.Visible, "MouseExited on Staging hero portrait did not hide TrainModeMonsterBehaviorGraph");
         }
+        // Exercise both directions of the shared HP setting and carry a scaled trial into Refight.
+        const string stagingHp = "TrainModeStagingEnemyHpSelect";
+        const string pickerHp = "TrainModeWhatIfEnemyHpSelect";
+        TrainSpecialFightsChecks.SelectHp(ctx, stagingScreen, stagingHp, 1);
+        ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingOtherFightsBtn"), "Other Fights");
+        if (await ctx.WaitUntilAsync(() => NOverlayStack.Instance?.Peek() is Control c && c.Name == "TrainModeWhatIfPanel",
+                4000, "Other Fights panel"))
+        {
+            var other = (Control)NOverlayStack.Instance!.Peek()!;
+            await LiveVerifyContext.AwaitFrames(other, 2);
+            ctx.AssertActiveScreen(s => ReferenceEquals(s, other), "Other Fights");
+            ctx.Assert(LiveVerifyContext.FindControlByName(other, pickerHp) is OptionButton { Selected: 1 },
+                "Other Fights lost the staging multiplier");
+            var targets = (OptionButton)LiveVerifyContext.FindControlByName(other, "TrainModeWhatIfTargetSelect")!;
+            ctx.Assert(targets.Selected == 0 && targets.GetItemText(0).StartsWith("This Staged Fight:", StringComparison.Ordinal),
+                "Other Fights did not pin the staged opponent");
+            TrainSpecialFightsChecks.SelectHp(ctx, other, pickerHp, 2);
+            ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(other, "TrainModeWhatIfSimFresh"), "2x staged target");
+            if (await ctx.WaitUntilAsync(() => isSandbox() && CombatManager.Instance.IsInProgress,
+                    12000, "2x staged target combat"))
+            {
+                ctx.Assert(CombatManager.Instance.DebugOnlyGetState()?.Encounter?.Id.Entry == firstWeak.Id.Entry,
+                    "Pinned staged target changed on launch");
+                ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"), "Stop 2x staged target");
+                await ctx.WaitUntilAsync(() => !isSandbox() && other.IsVisibleInTree(), 10000, "Restored Other Fights");
+                await LiveVerifyContext.AwaitFrames(other, 2);
+            }
+            ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(other, "TrainModeWhatIfClose"), "Close Other Fights");
+            await LiveVerifyContext.AwaitFrames(stagingScreen, 3);
+            ctx.Assert(LiveVerifyContext.FindControlByName(stagingScreen, stagingHp) is OptionButton { Selected: 2 } &&
+                LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeMonsterChip_0")?.GetChild<Label>(0).Text
+                    .Contains("2×", StringComparison.Ordinal) == true, "Staging HP and chips did not follow Other Fights");
+            ctx.AssertGameStateUnchanged(rm, stagingBaselineJson, "Other Fights");
+        }
+        TrainSpecialFightsChecks.SelectHp(ctx, stagingScreen, stagingHp, 0);
         ctx.SaveDebugScreenshot(stagingScreen, "staging_screen");
         ctx.LogInfo("4/4: Staging screen opened & validated");
 
@@ -1172,6 +1210,7 @@ internal static class TrainModeLiveScenario
                 await ctx.WaitUntilAsync(() => OpeningCards().Length > 0 && rm.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase,
                     6000, "real opening hand");
                 string[] realOpening = OpeningCards();
+                int[] realEnemyHp = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Select(e => e.MaxHp).ToArray();
                 List<Creature> enemiesToKill = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Where(e => e.IsAlive).ToList();
 
                 // Verify live-combat enemy hover monster behavior graph + auto-hide on card targeting & unfocus
@@ -1375,11 +1414,19 @@ internal static class TrainModeLiveScenario
                                     $"NRefightOverlay TrialRows expected 3 rows (real, stopped staging and stopped refight), got {rfRows?.GetChildCount() ?? -1}");
 
                                 ctx.AssertGameStateUnchanged(rm, beforeRefight, "Fresh refight");
+                                const string refightHp = "TrainModeRefightEnemyHpSelect";
+                                TrainSpecialFightsChecks.SelectHp(ctx, refightOverlay, refightHp, 2);
+                                await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                ctx.Assert(rfRows?.GetChildCount() == 1,
+                                    "2x refight should show only the stopped 2x staged fight");
                                 var same = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightSameSeedBtn");
                                 ctx.ClickButton(same, "TrainModeRefightSameSeedBtn");
                                 if (await ctx.WaitUntilAsync(() => isSandbox() && CombatManager.Instance.IsInProgress &&
                                     rm.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase && OpeningCards().Length > 0, 12000, "original seed opening hand"))
                                 {
+                                    ctx.Assert(CombatManager.Instance.DebugOnlyGetState()!.Enemies.Select(e => e.MaxHp)
+                                        .SequenceEqual(realEnemyHp.Select(hp => hp * 2)),
+                                        "2x original seed did not reproduce the real monster rolls");
                                     ctx.Assert(rm.DebugOnlyGetState()?.Rng.StringSeed == state.Rng.StringSeed &&
                                         realOpening.Length != 0 && realOpening.SequenceEqual(OpeningCards()),
                                         $"Opening hand differed after replay (original {realOpening.Length}, replay {OpeningCards().Length})");
@@ -1387,6 +1434,11 @@ internal static class TrainModeLiveScenario
                                         "End original seed replay");
                                     await ctx.WaitUntilAsync(() => !isSandbox() && refightOverlay.Visible, 10000, "return from original seed");
                                     ctx.AssertGameStateUnchanged(rm, beforeRefight, "Original seed refight");
+                                    await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                    ctx.Assert(rfRows?.GetChildCount() == 2, "2x original seed missing from scaled history");
+                                    TrainSpecialFightsChecks.SelectHp(ctx, refightOverlay, refightHp, 0);
+                                    await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                    ctx.Assert(rfRows?.GetChildCount() == 3, "Scaled original seed leaked into 1x history");
                                 }
 
                                 Button? rfClose = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightCloseBtn");
@@ -1681,6 +1733,7 @@ internal static class TrainModeLiveScenario
 
         await LiveVerifyContext.AwaitFrames(stagingScreen, 2);
         Button? practiceBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingPracticeBtn");
+        TrainSpecialFightsChecks.SelectHp(ctx, stagingScreen, "TrainModeStagingEnemyHpSelect", 4);
         if (!ctx.ClickButton(practiceBtn, "TrainModeStagingPracticeBtn (ReturnToMainMenu test)"))
         {
             StagingControllerConfirmIfStuck(enterTask);

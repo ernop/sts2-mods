@@ -18,6 +18,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Audio;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
@@ -240,13 +241,18 @@ internal static class HookCatalog
         PropertyGetter(typeof(EncounterModel), "HasScene", missing);
         Method(typeof(EncounterModel), "CreateScene", missing, Type.EmptyTypes);
         Method(typeof(EncounterModel), "GetAssetPaths", missing, new[] { typeof(IRunState) });
-        Method(typeof(Creature), "ScaleMonsterHpForMultiplayer", missing, new[] { typeof(EncounterModel), typeof(int), typeof(int) });
+        PropertyGetter(typeof(EncounterModel), "Slots", missing);
+        Method(typeof(Hook), "BeforeCombatStart", missing, new[] { typeof(IRunState), typeof(ICombatState) });
+        Method(typeof(CombatState), "CreateCreature", missing, new[] { typeof(MonsterModel), typeof(CombatSide), typeof(string) });
+        Method(typeof(Creature), "SetUniqueMonsterHpValue", missing, new[] { typeof(IReadOnlyList<Creature>), typeof(MegaCrit.Sts2.Core.Random.Rng) });
+        Method(typeof(InfestedPower), "RevealWrigglersAfterDeathAnim", missing, new[] { typeof(List<Creature>), typeof(float) });
+        Method(typeof(NRunMusicController), "UpdateMusicParameter", missing, new[] { typeof(string), typeof(float) });
+        Method(typeof(NRunMusicController), "TriggerEliteSecondPhase", missing, Type.EmptyTypes);
         Method(typeof(Creature), "ScaleHpForMultiplayer", missing, new[] { typeof(decimal), typeof(EncounterModel), typeof(int), typeof(int) });
         Method(typeof(NCombatRoom), "CreateEnemyNodes", missing, Type.EmptyTypes);
         Method(typeof(NCombatRoom), "_Ready", missing, Type.EmptyTypes);
         Method(typeof(NCombatRoom), "AdjustCreatureScaleForAspectRatio", missing, Type.EmptyTypes);
         PropertyGetter(typeof(NCombatRoom), "EncounterSlots", missing);
-        Field(typeof(NCombatRoom), "_creatureNodes", missing);
         Field(typeof(NCombatRoom), "_visuals", missing);
         Method(typeof(ReattachPower), "DoFadeOutOnAllSegments", missing, Type.EmptyTypes);
 

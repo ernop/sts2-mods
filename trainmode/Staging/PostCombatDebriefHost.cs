@@ -73,7 +73,8 @@ internal static class PostCombatDebriefHost
     {
         _active = null;
         FreeCard();
-        if (stagedSims.Count == 0 || string.IsNullOrEmpty(encounterId))
+        if (string.IsNullOrEmpty(encounterId) ||
+            !stagedSims.Any(s => string.Equals(s.EncounterId, encounterId, StringComparison.Ordinal)))
         {
             _armed = null;
             return;
@@ -401,6 +402,7 @@ internal static class PostCombatDebriefHost
             var title = new Label
             {
                 Text = $"Post-Combat Debrief — Floor {floor}: {encounterName}",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -449,15 +451,16 @@ internal static class PostCombatDebriefHost
                 metrics.MatchingSims,
                 AltSeedSession.ComputeOutcomeRangeStats(metrics.MatchingSims),
                 realOverlay: realSummary);
-            root.AddChild(strip);
+            var results = TrainModeStyle.AddResultsScroll(root);
+            results.AddChild(strip);
 
             var compTable = new NComparisonSummaryTable();
             compTable.UpdateGroups(metrics.AllWithReal);
-            root.AddChild(compTable);
+            results.AddChild(compTable);
 
             var table = new NTrialHistoryTable(showCandidateColumn: true, showSourceColumn: true);
             table.SetHistory(metrics.AllWithReal);
-            root.AddChild(table);
+            results.AddChild(table);
         }
 
         private void CloseSelf()

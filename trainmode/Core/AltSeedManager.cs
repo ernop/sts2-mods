@@ -99,16 +99,39 @@ internal static class TrialComparison
         IEnumerable<SandboxRunSummary> trials, string encounterId, StateSnapshot state) =>
         trials.Where(s => Matches(s, encounterId, state.StateId, state.CurrentHp, state.MaxHp, state.Gold)).ToList();
 
+    public static List<SandboxRunSummary> ForStateAcrossMultipliers(
+        IEnumerable<SandboxRunSummary> trials, string encounterId, StateSnapshot state)
+    {
+        var keys = SpecialFightLogic.HpMultipliers
+            .Select(mult => SpecialFightLogic.BuildEncounterKey(new[] { encounterId }, mult))
+            .ToHashSet(StringComparer.Ordinal);
+        return trials.Where(s => s.EncounterId != null && keys.Contains(s.EncounterId) &&
+            Matches(s, s.EncounterId, state.StateId, state.CurrentHp, state.MaxHp, state.Gold)).ToList();
+    }
+
     public static bool Matches(SandboxRunSummary s, string? encounterId, string? stateId, int hp, int maxHp, int? gold) =>
         !string.IsNullOrEmpty(encounterId) && !string.IsNullOrEmpty(stateId) &&
         s.EncounterId == encounterId && s.EffectiveStateId == stateId &&
         s.StartHp == hp && s.StartMaxHp == maxHp && s.StartGold == gold;
 
     public static List<SandboxRunSummary> ForDecision(
-        IEnumerable<SandboxRunSummary> trials, StateSnapshot origin, int beforeChoiceHp) =>
-        trials.Where(s => s.OriginStateId == origin.StateId && s.OriginGold == origin.Gold &&
+        IEnumerable<SandboxRunSummary> trials, StateSnapshot origin, int beforeChoiceHp, bool currentDeckOnly = false)
+    {
+        var candidates = trials.Where(s => s.OriginStateId == origin.StateId && s.OriginGold == origin.Gold &&
             s.BeforeChoiceHp == beforeChoiceHp && !string.IsNullOrEmpty(s.EffectiveStateId) &&
-            !string.IsNullOrEmpty(s.EncounterId)).ToList();
+            !string.IsNullOrEmpty(s.EncounterId));
+        if (!currentDeckOnly)
+            return candidates.ToList();
+
+        StateSnapshot baseline = beforeChoiceHp == origin.CurrentHp
+            ? origin : StateSnapshotHasher.PreviewMutatedState(origin, overrideHp: beforeChoiceHp);
+        return candidates.Where(s => Matches(s, s.EncounterId, baseline.StateId,
+            baseline.CurrentHp, baseline.MaxHp, baseline.Gold)).ToList();
+    }
+
+    public static SandboxRunSummary? LastPractice(IEnumerable<SandboxRunSummary> trials) =>
+        trials.LastOrDefault(s => !s.IsReal && !s.IsSameSeedReplay &&
+            s.SourceKind != TrialSourceKind.PostFightSameSeed && !string.IsNullOrEmpty(s.AltSeed));
 
     // A stopped or discarded first attempt still exposed the draw. Its retry cannot
     // become a fresh observation, even if the player changed the candidate.
@@ -166,7 +189,8 @@ internal sealed class AltSeedSession
     private readonly HashSet<string> _recordedSeeds = new(StringComparer.Ordinal);
     private readonly List<SandboxRunSummary> _history = new();
 
-    public string? LastAltSeed { get; private set; }
+    public int SelectedHpMultiplierIndex { get; set; }
+    public string? LastAltSeed => TrialComparison.LastPractice(_history)?.AltSeed;
     public IReadOnlyList<SandboxRunSummary> History => _history;
     public SandboxRunSummary? LastSummary => _history.Count > 0 ? _history[^1] : null;
 
@@ -211,7 +235,6 @@ internal sealed class AltSeedSession
             _usedSeeds.Add(seed);
             if (!_recordedSeeds.Add(seed))
                 summary = summary with { ReusePracticeSeed = true };
-            LastAltSeed = summary.AltSeed;
         }
         _history.Add(summary);
     }

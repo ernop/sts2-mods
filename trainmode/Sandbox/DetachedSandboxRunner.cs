@@ -160,10 +160,10 @@ internal static class DetachedSandboxRunner
         RunContextSwapper.SavedContext saved = active.Saved;
         // A menu exit can complete this session from another callback before an await resumes.
         if (!ReferenceEquals(_active, active) || saved.Restoring || saved.Restored) return;
+        SpecialFightSession.Clear();
         if (saved.SandboxNRun != null)
             CombatManager.Instance.CombatWon -= active.OnCombatWon;
         RunContextSwapper.Restore(saved);
-        SpecialFightSession.Clear();
         SandboxSession.CompleteAndEnd(SandboxOutcome.Cancelled);
         _active = null;
         RunContextSwapper.RefreshRestoredUi(saved);
@@ -224,9 +224,11 @@ internal static class DetachedSandboxRunner
         {
             Name = SandboxBannerLabelName,
             Text = scenario.BuildBannerText(),
+            ClipText = true,
             VerticalAlignment = VerticalAlignment.Center,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
+        banner.TooltipText = label.Text;
         TrainModeStyle.ApplyLabelStyle(label, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         hbox.AddChild(label);
 
@@ -314,12 +316,7 @@ internal static class DetachedSandboxRunner
         if (turns == 0 && room is CombatRoom cr)
             turns = Math.Max(0, cr.CombatState.RoundNumber);
 
-        string? encounterId = !string.IsNullOrEmpty(scenario.EncounterIdOverride)
-            ? scenario.EncounterIdOverride
-            : ((room as CombatRoom)?.Encounter.Id.Entry
-                ?? scenario.CanonicalEncounter?.Id.Entry
-                ?? scenario.CanonicalEvent?.Id.Entry);
-
+        string encounterId = scenario.EffectiveEncounterId;
         int sourceFloor = scenario.OriginFloor > 0 ? scenario.OriginFloor : prep.SandboxState.TotalFloor;
 
         return CombatDiffHelper.BuildOutcomeSummary(

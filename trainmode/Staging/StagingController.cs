@@ -148,7 +148,7 @@ internal static class StagingController
         rm.ActionExecutor.Pause();
         if (room is CombatRoom cr)
         {
-            PrepareRealCombat(rm, cr, altSeeds.History);
+            PrepareRealCombat(rm, cr, altSeeds);
         }
         else
         {
@@ -158,7 +158,7 @@ internal static class StagingController
         await ApproveAndEnter(rm, room, isRestoringRoomStackBase);
     }
 
-    internal static void PrepareRealCombat(RunManager rm, CombatRoom room, IReadOnlyList<SandboxRunSummary>? staged)
+    internal static void PrepareRealCombat(RunManager rm, CombatRoom room, AltSeedSession? staged)
     {
         if (SandboxSession.IsInSandbox)
             return;
@@ -285,18 +285,16 @@ internal static class StagingController
     {
         EncounterModel canonical = cr.Encounter.CanonicalInstance;
         string baseName = GuideResolver.SafeLocText(canonical.Title, canonical.Id.Entry);
-        decimal effectiveMult = hpMultiplier > 1m ? hpMultiplier : 1m;
         return new SandboxScenario
         {
             RoomKind = SandboxRoomKind.Combat,
             CanonicalEncounter = canonical,
-            EnemyHpMultiplier = effectiveMult,
-            EncounterIdOverride = effectiveMult > 1m
-                ? SpecialFightLogic.BuildEncounterKey(new[] { canonical.Id.Entry }, effectiveMult)
-                : null,
+            EnemyHpMultiplier = hpMultiplier,
+            ParentEventIdOverride = cr.ParentEventId,
+            ShouldResumeParentEventOverride = cr.ShouldResumeParentEventAfterCombat,
             AltSeed = altSeed,
             CandidateLabel = "Current State",
-            TargetName = SpecialFightLogic.FormatTargetName(new[] { baseName }, effectiveMult),
+            TargetName = SpecialFightLogic.FormatTargetName(new[] { baseName }, hpMultiplier),
             IsWhatIf = false,
             OriginFloor = state.TotalFloor,
         };

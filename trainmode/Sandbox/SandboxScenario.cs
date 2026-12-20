@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using MegaCrit.Sts2.Core.Models;
 using TrainMode.Core;
 
@@ -55,14 +56,17 @@ internal sealed class SandboxScenario
     public bool ShouldResumeParentEventOverride { get; init; } = true;
     public IReadOnlyList<EncounterModel> AdditionalCanonicalEncounters { get; init; } = System.Array.Empty<EncounterModel>();
     public decimal EnemyHpMultiplier { get; init; } = 1m;
-    public string? EncounterIdOverride { get; init; }
-
     public bool IsMultiEncounter => AdditionalCanonicalEncounters.Count > 0;
 
-    public string EffectiveEncounterId =>
-        !string.IsNullOrEmpty(EncounterIdOverride)
-            ? EncounterIdOverride!
-            : (CanonicalEncounter?.Id.Entry ?? CanonicalEvent?.Id.Entry ?? TargetName);
+    public string EffectiveEncounterId => RoomKind switch
+    {
+        SandboxRoomKind.Combat when CanonicalEncounter != null && CanonicalEvent == null => SpecialFightLogic.BuildEncounterKey(
+            AdditionalCanonicalEncounters.Select(e => e.Id.Entry).Prepend(CanonicalEncounter.Id.Entry).ToArray(),
+            EnemyHpMultiplier),
+        SandboxRoomKind.Event when CanonicalEvent != null && CanonicalEncounter == null && !IsMultiEncounter && EnemyHpMultiplier == 1m =>
+            CanonicalEvent.Id.Entry,
+        _ => throw new System.InvalidOperationException("Missing or inconsistent practice target."),
+    };
 
     public string BuildBannerText()
     {
