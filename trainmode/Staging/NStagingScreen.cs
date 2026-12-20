@@ -65,7 +65,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
     private readonly string? _encounterId;
     private readonly LastCardChoiceContext? _lastCardChoice;
     private readonly string? _lastChoiceUnavailable;
-    private readonly List<(PanelContainer Chip, int MonsterIndex)> _monsterHpChips = new();
 
     private CombatGuide? _activeCombatGuide;
     private OptionButton? _enemyHpSelect;
@@ -196,7 +195,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                 borderColor: TrainModeStyle.FrameBorder,
                 radius: 8,
                 mouseFilter: MouseFilterEnum.Stop);
-            heroFrame.TooltipText = "Hover to view monster move behavior graph";
+            heroFrame.TooltipText = "Hover to view enemy moves and HP";
             topHbox.AddChild(heroFrame);
             MonsterPortraitHelper.PopulateWhenInTree(
                 heroFrame,
@@ -214,14 +213,14 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
                 _runState);
         }
 
-        // Middle condensed room info & odds strip
+        // Middle room title & classification
         var infoCol = new VBoxContainer
         {
-            CustomMinimumSize = new Vector2(320f, 0f),
+            CustomMinimumSize = new Vector2(280f, 0f),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
-        infoCol.AddThemeConstantOverride("separation", 6);
+        infoCol.AddThemeConstantOverride("separation", 4);
         topHbox.AddChild(infoCol);
 
         var headerRow = new HFlowContainer
@@ -232,13 +231,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         };
         headerRow.AddThemeConstantOverride("h_separation", 10);
         infoCol.AddChild(headerRow);
-
-        headerRow.AddChild(TrainModeStyle.MakeBadgePill(
-            $"FLOOR {_runState.TotalFloor.ToString(CultureInfo.InvariantCulture)}",
-            bg: new Color("162632"),
-            border: TrainModeStyle.Gold,
-            fg: TrainModeStyle.Gold,
-            fontSize: TrainModeStyle.SizeCaption));
 
         var titleLbl = new Label
         {
@@ -256,100 +248,45 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             {
                 RoomType.Boss => TrainModeStyle.LossRed,
                 RoomType.Elite => TrainModeStyle.WarnAmber,
-                _ => TrainModeStyle.FrameBorder,
+                _ => TrainModeStyle.CardBorder,
             };
             Color poolFg = _room.RoomType switch
             {
                 RoomType.Boss => TrainModeStyle.LossCoral,
                 RoomType.Elite => TrainModeStyle.WarnAmber,
-                _ => TrainModeStyle.HealAqua,
+                _ => TrainModeStyle.MutedGray,
             };
             headerRow.AddChild(TrainModeStyle.MakeBadgePill(
                 _combatGuide.RoomTypeLabel,
                 bg: TrainModeStyle.CardBg,
                 border: poolBorder,
                 fg: poolFg,
-                fontSize: TrainModeStyle.SizeCaption));
-
-            for (int i = 0; i < _combatGuide.Monsters.Count; i++)
-            {
-                int monsterIdx = i;
-                MonsterGuide mg = _combatGuide.Monsters[i];
-                string hpText = SpecialFightLogic.FormatHpRange(mg.MinHp, mg.MaxHp, ActiveHpMultiplier);
-                string chipText = _combatGuide.Monsters.Count > 1 ? $"{mg.Name}: {hpText}" : hpText;
-                PanelContainer chip = TrainModeStyle.MakeBadgePill(
-                    chipText,
-                    bg: new Color("261318"),
-                    border: TrainModeStyle.LossRed,
-                    fg: new Color("FFAEB7"),
-                    fontSize: TrainModeStyle.SizeCaption);
-                chip.Name = $"TrainModeMonsterChip_{i}";
-                chip.MouseFilter = MouseFilterEnum.Stop;
-                chip.TooltipText = $"Hover to view {mg.Name} move behavior graph";
-                MonsterGuide GetCurrentGuide() => _activeCombatGuide!.Monsters[monsterIdx];
-                chip.Connect(Control.SignalName.MouseEntered, Callable.From(() =>
-                    CombatMonsterHoverHost.ShowOnOverlay(this, chip, GetCurrentGuide())));
-                chip.Connect(Control.SignalName.MouseExited, Callable.From(() =>
-                    CombatMonsterHoverHost.HideOverlayFor(chip)));
-                if (TrainModeConfig.MonsterHoverGraphEnabled)
-                {
-                    chip.FocusMode = FocusModeEnum.All;
-                    chip.FocusEntered += () => CombatMonsterHoverHost.ShowOnOverlay(this, chip, GetCurrentGuide());
-                    chip.FocusExited += () => CombatMonsterHoverHost.HideOverlayFor(chip);
-                }
-                headerRow.AddChild(chip);
-                _monsterHpChips.Add((chip, monsterIdx));
-            }
+                fontSize: TrainModeStyle.SizeMicro,
+                bold: _room.RoomType is RoomType.Boss or RoomType.Elite));
         }
         else if (_eventGuide != null)
         {
             headerRow.AddChild(TrainModeStyle.MakeBadgePill(
                 "Event",
                 bg: TrainModeStyle.CardBg,
-                border: TrainModeStyle.FrameBorder,
-                fg: TrainModeStyle.HealAqua,
-                fontSize: TrainModeStyle.SizeCaption));
+                border: TrainModeStyle.CardBorder,
+                fg: TrainModeStyle.MutedGray,
+                fontSize: TrainModeStyle.SizeMicro,
+                bold: false));
         }
 
-        // Compact single-line odds / context row under the room title
-        if (activeCombat != null)
+        if (activeCombat?.HasVariableComposition == true)
         {
-            var oddsRow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            oddsRow.AddThemeConstantOverride("h_separation", 18);
-            infoCol.AddChild(oddsRow);
-
-            oddsRow.AddChild(MakeOddsChip("Gold", activeCombat.GoldRangeText, TrainModeStyle.Gold,
-                tooltip: "Combat gold reward range."));
-
-            string potVal = activeCombat.PotionPercent.HasValue
-                ? PublicDistributionMath.FormatPercent(activeCombat.PotionPercent.Value)
-                : "N/A";
-            oddsRow.AddChild(MakeOddsChip("Potion", potVal, TrainModeStyle.PotionBlue,
-                tooltip: $"Potion drop chance: {activeCombat.PotionChanceText}"));
-
-            if (activeCombat.RarePercent.HasValue && activeCombat.UncommonPercent.HasValue && activeCombat.CommonPercent.HasValue)
+            var varLbl = new Label
             {
-                string raritySummary =
-                    $"R {PublicDistributionMath.FormatPercent(activeCombat.RarePercent.Value)} · " +
-                    $"U {PublicDistributionMath.FormatPercent(activeCombat.UncommonPercent.Value)} · " +
-                    $"C {PublicDistributionMath.FormatPercent(activeCombat.CommonPercent.Value)}";
-                oddsRow.AddChild(MakeOddsChip("Next card", raritySummary, TrainModeStyle.LightSlate,
-                    tooltip: activeCombat.CardRarityOddsText));
-            }
-
-            if (activeCombat.HasVariableComposition)
-            {
-                var varLbl = new Label
-                {
-                    Text = "Variable encounter (rolls on entry)",
-                    MouseFilter = MouseFilterEnum.Ignore,
-                };
-                TrainModeStyle.ApplyLabelStyle(varLbl, TrainModeStyle.SizeMicro, TrainModeStyle.WarnAmber, bold: true);
-                oddsRow.AddChild(varLbl);
-            }
+                Text = "Variable encounter (composition rolls on entry)",
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            TrainModeStyle.ApplyLabelStyle(varLbl, TrainModeStyle.SizeMicro, TrainModeStyle.WarnAmber, bold: true);
+            infoCol.AddChild(varLbl);
         }
 
-        // Right-aligned universal two-button control pair: LEFT SafeTest | RIGHT RealCommit
+        // Right-aligned control pair: Practice HP + SafeTest | RealCommit
         bool isCombat = _room is CombatRoom;
         var actionRow = new HBoxContainer
         {
@@ -360,10 +297,19 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
         if (isCombat)
         {
+            var hpLbl = new Label
+            {
+                Text = "Practice HP",
+                VerticalAlignment = VerticalAlignment.Center,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            TrainModeStyle.ApplyLabelStyle(hpLbl, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
+            actionRow.AddChild(hpLbl);
+
             _enemyHpSelect = new OptionButton
             {
                 Name = "TrainModeStagingEnemyHpSelect",
-                TooltipText = "Practice enemy starting HP multiplier (1×, 1.5×, 2×, 3×, 5×). Live fight is unaffected.",
+                TooltipText = "Practice enemy starting HP multiplier (1×, 1.5×, 2×, 3×, 5×). Live fight always stays at 1×.",
                 CustomMinimumSize = new Vector2(106f, 52f),
                 FocusMode = FocusModeEnum.All,
             };
@@ -378,9 +324,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _practiceBtn = new Button
         {
             Name = "TrainModeStagingPracticeBtn",
-            Text = isCombat ? "Practice Fight" : "Practice Event",
+            Text = isCombat ? "Simulate (fresh seed)" : "Practice Event (fresh seed)",
             TooltipText = "Practice on a fresh seed.",
-            CustomMinimumSize = new Vector2(246f, 52f),
+            CustomMinimumSize = new Vector2(232f, 52f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_practiceBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
@@ -390,8 +336,8 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         _enterRealBtn = new Button
         {
             Name = "TrainModeStagingEnterRealBtn",
-            Text = isCombat ? "Fight for Real" : "Enter Live Event",
-            TooltipText = "Enter the real room.",
+            Text = FormatEnterRealLabel(),
+            TooltipText = "Enter the real room at normal 1× HP.",
             CustomMinimumSize = new Vector2(218f, 52f),
             FocusMode = FocusModeEnum.All,
         };
@@ -494,18 +440,9 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         resultsPanel.AddChild(resultsBox);
 
         bool isCombat = _room is CombatRoom;
-        var summaryHeaderRow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        summaryHeaderRow.AddThemeConstantOverride("h_separation", 12);
+        var summaryHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        summaryHeaderRow.AddThemeConstantOverride("separation", 10);
         resultsBox.AddChild(summaryHeaderRow);
-
-        var summaryTitle = new Label
-        {
-            Text = isCombat ? "This fight · current loadout" : "Event practice",
-            VerticalAlignment = VerticalAlignment.Center,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-        };
-        TrainModeStyle.ApplyLabelStyle(summaryTitle, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
-        summaryHeaderRow.AddChild(summaryTitle);
 
         if (TrainModeConfig.WhatIfSimEnabled && isCombat)
         {
@@ -537,7 +474,13 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             summaryHeaderRow.AddChild(_lastChoiceBtn);
         }
 
-        _scopeBar = new NMatchScopeBar(compact: false);
+        summaryHeaderRow.AddChild(new Control
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        });
+
+        _scopeBar = new NMatchScopeBar(compact: true);
         _scopeBar.ScopeChanged += scope =>
         {
             _activeScope = scope;
@@ -557,10 +500,10 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         resultsBox.AddChild(_emptyHintLabel);
 
         var results = TrainModeStyle.AddResultsScroll(resultsBox);
-        _comparisonTable = new NComparisonSummaryTable();
+        _comparisonTable = new NComparisonSummaryTable(TablePresentationContext.Staging);
         results.AddChild(_comparisonTable);
 
-        _rangeStrip = new NOutcomeRangeStrip();
+        _rangeStrip = new NOutcomeRangeStrip(context: TablePresentationContext.Staging);
         results.AddChild(_rangeStrip);
 
         _historyTable = new NTrialHistoryTable(
@@ -635,21 +578,17 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         if (_room is CombatRoom cr)
             _activeCombatGuide = GuideResolver.BuildCombatGuide(cr.Encounter, _runState, mult);
 
-        if (_combatGuide != null)
-        {
-            foreach (var (chip, monsterIdx) in _monsterHpChips)
-            {
-                if (!GodotObject.IsInstanceValid(chip) || monsterIdx >= _combatGuide.Monsters.Count)
-                    continue;
-                MonsterGuide baseMg = _combatGuide.Monsters[monsterIdx];
-                string hpText = SpecialFightLogic.FormatHpRange(baseMg.MinHp, baseMg.MaxHp, mult);
-                string chipText = _combatGuide.Monsters.Count > 1 ? $"{baseMg.Name}: {hpText}" : hpText;
-                if (chip.GetChildOrNull<Label>(0) is { } lbl)
-                    lbl.Text = chipText;
-            }
-        }
+        if (GodotObject.IsInstanceValid(_enterRealBtn))
+            _enterRealBtn.Text = FormatEnterRealLabel();
 
         RefreshSummary();
+    }
+
+    private string FormatEnterRealLabel()
+    {
+        if (_room is not CombatRoom)
+            return "Enter Live Event";
+        return ActiveHpMultiplier > 1m ? "Fight for Real (1×)" : "Fight for Real";
     }
 
     private WhatIfTarget StagedTarget(CombatRoom cr) => new(
@@ -677,7 +616,7 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         int hp = me!.Creature.CurrentHp;
 
         var session = new WhatIfDecisionSession(
-            $"Current Deck (Floor {_runState.TotalFloor.ToString(CultureInfo.InvariantCulture)})",
+            $"Fight Simulator · Floor {_runState.TotalFloor.ToString(CultureInfo.InvariantCulture)}",
             _altSeeds,
             new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Current loadout") },
             hp,
@@ -708,12 +647,12 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         int hp = me!.Creature.CurrentHp;
 
         var session = new WhatIfDecisionSession(
-            $"Last Card Choice (Floor {_lastCardChoice.Floor})",
+            $"Last Card Choice Simulator · Floor {_lastCardChoice.Floor}",
             _altSeeds,
             _lastCardChoice.Candidates,
             hp,
             pinnedPrimaryTarget: StagedTarget(cr),
-            onClosedCallback: OnSimulatorClosed);
+            onClosedCallback: OnSimulatorClosed) { CardChoices = true };
 
         try
         {
@@ -780,26 +719,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             _otherFightsBtn.Disabled = busy;
         if (GodotObject.IsInstanceValid(_enterRealBtn))
             _enterRealBtn.Disabled = busy;
-    }
-
-    private static Control MakeOddsChip(string key, string value, Color valueColor, string? tooltip = null)
-    {
-        var row = new HBoxContainer
-        {
-            MouseFilter = tooltip != null ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore,
-            SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
-            TooltipText = tooltip ?? "",
-        };
-        row.AddThemeConstantOverride("separation", 5);
-
-        var kLbl = new Label { Text = key + ":", MouseFilter = MouseFilterEnum.Ignore };
-        TrainModeStyle.ApplyLabelStyle(kLbl, TrainModeStyle.SizeCaption, TrainModeStyle.MutedGray);
-        row.AddChild(kLbl);
-
-        var vLbl = new Label { Text = value, MouseFilter = MouseFilterEnum.Ignore };
-        TrainModeStyle.ApplyLabelStyle(vLbl, TrainModeStyle.SizeCaption, valueColor, bold: true);
-        row.AddChild(vLbl);
-        return row;
     }
 
     private static string GetRoomTitle(AbstractRoom room) => room switch

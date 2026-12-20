@@ -80,7 +80,7 @@ internal static class PostCombatDebriefLogic
         {
             IsReal = true,
             IsCrossRun = false,
-            CandidateLabel = "Live fight",
+            CandidateLabel = "Real fight",
             SourceKind = TrialSourceKind.RealCombat,
         };
         List<SandboxRunSummary> matching = TrialComparison.Scored(stagedSims.Where(s =>
@@ -89,26 +89,31 @@ internal static class PostCombatDebriefLogic
             real.EncounterId == encounterId &&
             TrialComparison.Matches(s, encounterId, real.EffectiveStateId, real.StartHp, real.StartMaxHp, real.StartGold)));
 
-        string potions = TrialTableLogic.FormatPotionDelta(real);
-        string potSeg = potions == "—" ? "" : $" · {potions}";
-        string stolen = real.HasStolenCards ? $" · Stolen: {string.Join(", ", real.StolenCards)}" : "";
+        string turnsText = real.TurnsTaken == 1 ? "1 turn" : $"{real.TurnsTaken.ToString(CultureInfo.InvariantCulture)} turns";
         string realHeadline =
-            $"REAL: {TrialTableLogic.FormatOutcome(real)} · {TrialTableLogic.FormatHpDelta(real)} HP " +
-            $"({real.StartHp}→{real.EndHpFinal}/{real.EndMaxHp}) · {real.TurnsTaken} turns{potSeg}{stolen}";
+            $"RESULT: {TrialTableLogic.FormatOutcome(real)} · {TrialTableLogic.FormatHpDelta(real)} HP · {turnsText}";
 
         OutcomeRangeStats stats = AltSeedSession.ComputeOutcomeRangeStats(matching);
-        string comparison = stats.Trials switch
+        string comparison;
+        if (stats.Trials == 0)
         {
-            0 => "No completed fresh practice with this starting state.",
-            1 => $"One fresh practice · {TrialTableLogic.FormatOutcome(matching[0])} · " +
-                $"{TrialTableLogic.FormatHpDelta(matching[0])} HP · {matching[0].PotionsUsed.Count} potions used",
-            _ => $"{stats.Wins}/{stats.Trials} practice wins" +
-                 (stats.Wins > 0 ? $" · median HP change on wins {stats.MedianNetHpDelta.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)}" : "") +
-                 (stats.TrialsWithStolenCards > 0 ? $" · {stats.TrialsWithStolenCards} with cards stolen" : ""),
-        };
+            comparison = "";
+        }
+        else if (stats.Wins > 0)
+        {
+            string avgStr = TrialTableLogic.FormatSignedOneDecimal(stats.AvgNetHpDelta);
+            comparison = stats.Defeats > 0
+                ? $"{stats.Wins}/{stats.Trials} practice wins · {stats.Defeats} deaths · average HP change on wins: {avgStr} HP"
+                : $"{stats.Wins}/{stats.Trials} practice wins · average HP change: {avgStr} HP";
+        }
+        else
+        {
+            comparison = $"{stats.Wins}/{stats.Trials} practice wins · {stats.Defeats} deaths";
+        }
 
-        var allWithReal = new List<SandboxRunSummary>(1 + matching.Count) { real };
+        var allWithReal = new List<SandboxRunSummary>(matching.Count + 1);
         allWithReal.AddRange(matching);
+        allWithReal.Add(real);
         return new DebriefMetrics(realHeadline, comparison, matching, allWithReal);
     }
 }
@@ -614,7 +619,7 @@ internal static class MonsterBehaviorGraphLogic
 
     public static float EstimateMoveNodeHeight(BehaviorGraphNodeInput node, float width)
     {
-        float h = 72f;
+        float h = node.IsCurrent ? 88f : 72f;
         if (!string.IsNullOrEmpty(node.DetailText))
         {
             int charsPerLine = Math.Max(14, (int)MathF.Floor((width - 24f) / 8.2f));

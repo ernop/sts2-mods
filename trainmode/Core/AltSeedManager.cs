@@ -73,7 +73,8 @@ internal sealed record SandboxRunSummary(
     int? BeforeChoiceHp = null,
     string? OriginStateId = null,
     int? OriginGold = null,
-    string? ParentTrialId = null)
+    string? ParentTrialId = null,
+    string TestPotionKey = "")
 {
     public bool IsReplay => IsSameSeedReplay || SourceKind == TrialSourceKind.PostFightSameSeed || ReusePracticeSeed;
     public bool IsWin => Outcome is SandboxOutcome.Victory or SandboxOutcome.Completed;
@@ -87,13 +88,13 @@ internal sealed record SandboxRunSummary(
 // The encounter and the measured result of applying the choice define the experiment.
 // Labels are localizable and two choices with the same text can leave different states.
 internal readonly record struct ComparisonKey(
-    string EncounterId, string StateId, int StartHp, int MaxHp, int? Gold, bool Real, bool Replay, bool AfterFight);
+    string EncounterId, string StateId, int StartHp, int MaxHp, int? Gold, bool Real, bool Replay, string TestPotionKey);
 
 internal static class TrialComparison
 {
     public static ComparisonKey Key(SandboxRunSummary s) =>
         new(s.EncounterId ?? "", s.EffectiveStateId ?? "", s.StartHp, s.StartMaxHp, s.StartGold,
-            s.IsReal, s.IsReplay, s.SourceKind is TrialSourceKind.PostFightRefight or TrialSourceKind.PostFightSameSeed);
+            s.IsReal, s.IsReplay, s.TestPotionKey);
 
     public static List<SandboxRunSummary> ForState(
         IEnumerable<SandboxRunSummary> trials, string encounterId, StateSnapshot state) =>
@@ -114,13 +115,19 @@ internal static class TrialComparison
         s.EncounterId == encounterId && s.EffectiveStateId == stateId &&
         s.StartHp == hp && s.StartMaxHp == maxHp && s.StartGold == gold;
 
+    // Procurement order and multiplicity are part of the intervention, even if an obtain
+    // hook consumes a potion and the measured belt matches an unadjusted loadout.
+    public static string PotionKey(IEnumerable<string> ids) =>
+        string.Concat(ids.Select(id => $"{id.Length}:{id}"));
+
     public static List<SandboxRunSummary> ForDecision(
-        IEnumerable<SandboxRunSummary> trials, StateSnapshot origin, int beforeChoiceHp, bool currentDeckOnly = false)
+        IEnumerable<SandboxRunSummary> trials, StateSnapshot origin, int beforeChoiceHp, bool currentDeckOnly = false,
+        string testPotionKey = "")
     {
         var candidates = trials.Where(s => s.OriginStateId == origin.StateId && s.OriginGold == origin.Gold &&
-            s.BeforeChoiceHp == beforeChoiceHp && !string.IsNullOrEmpty(s.EffectiveStateId) &&
+            s.BeforeChoiceHp == beforeChoiceHp && s.TestPotionKey == testPotionKey && !string.IsNullOrEmpty(s.EffectiveStateId) &&
             !string.IsNullOrEmpty(s.EncounterId));
-        if (!currentDeckOnly)
+        if (!currentDeckOnly || testPotionKey.Length != 0)
             return candidates.ToList();
 
         StateSnapshot baseline = beforeChoiceHp == origin.CurrentHp
@@ -346,14 +353,26 @@ internal static class TrialTableLogic
         _ => true,
     };
 
+    public static List<IndexedTrial> AssignChronologicalNumbers(IReadOnlyList<SandboxRunSummary> history)
+    {
+        var ordered = history
+            .Select((summary, index) => (Summary: summary, InputIndex: index))
+            .OrderBy(x => string.IsNullOrEmpty(x.Summary.RecordedAtUtc) ? 1 : 0)
+            .ThenBy(x => x.Summary.RecordedAtUtc ?? "", StringComparer.Ordinal)
+            .ThenBy(x => x.InputIndex)
+            .ToList();
+        var list = new List<IndexedTrial>(ordered.Count);
+        for (int i = 0; i < ordered.Count; i++)
+            list.Add(new IndexedTrial(i + 1, ordered[i].Summary));
+        return list;
+    }
+
     public static List<IndexedTrial> Sort(
         IReadOnlyList<SandboxRunSummary> history,
         TrialSortColumn column,
         bool descending)
     {
-        var list = new List<IndexedTrial>(history.Count);
-        for (int i = 0; i < history.Count; i++)
-            list.Add(new IndexedTrial(i + 1, history[i]));
+        List<IndexedTrial> list = AssignChronologicalNumbers(history);
 
         list.Sort((a, b) =>
         {
@@ -403,9 +422,12 @@ internal static class TrialTableLogic
 
     public static string FormatSourceBadge(SandboxRunSummary s)
     {
-        string source = s.IsReal ? "Real" : s.IsReplay ? "Replay" :
-            s.SourceKind == TrialSourceKind.PostFightRefight ? "Refight" : "Sim";
-        return s.IsCrossRun ? $"Past {source}" : source;
+        string source = s.IsReal ? "Real"
+            : (s.IsSameSeedReplay || s.SourceKind == TrialSourceKind.PostFightSameSeed) ? "Same seed"
+            : s.ReusePracticeSeed ? "Replay"
+            : s.SourceKind == TrialSourceKind.PostFightRefight ? "Refight"
+            : "Practice";
+        return s.IsCrossRun ? $"Past {source.ToLowerInvariant()}" : source;
     }
 
     public static string FormatOutcome(SandboxOutcome outcome) => outcome switch
@@ -509,6 +531,28 @@ internal static class TrialTableLogic
         return (text, "");
     }
 
+    public static string FormatSignedOneDecimal(double value)
+    {
+        double rounded = Math.Round(value, 1, MidpointRounding.AwayFromZero);
+        if (Math.Abs(rounded) < 0.05)
+            return "0.0";
+        return rounded > 0
+            ? "+" + rounded.ToString("0.0", CultureInfo.InvariantCulture)
+            : rounded.ToString("0.0", CultureInfo.InvariantCulture);
+    }
+
+    public static string FormatAllChanges(SandboxRunSummary s)
+    {
+        var parts = new List<string>();
+        string potions = FormatPotionDelta(s);
+        if (potions != "—")
+            parts.Add(potions);
+        string other = FormatOtherChanges(s);
+        if (other != "—")
+            parts.Add(other);
+        return parts.Count > 0 ? string.Join(" · ", parts) : "—";
+    }
+
     public static string FormatOtherChanges(SandboxRunSummary s)
     {
         var parts = new List<string>();
@@ -526,10 +570,10 @@ internal static class TrialTableLogic
     public static string BuildRowTooltip(int trialNumber, SandboxRunSummary s, bool isLatest = false)
     {
         var sb = new StringBuilder();
-        string originLabel = s.IsReal ? "Live fight" : s.IsSameSeedReplay ? "Original seed replay" :
+        string originLabel = s.IsReal ? "Real fight" : s.IsSameSeedReplay ? "Same-seed replay" :
             s.ReusePracticeSeed ? "Repeated practice seed" : s.SourceKind switch
             {
-                TrialSourceKind.PostFightRefight => "Fresh refight",
+                TrialSourceKind.PostFightRefight => "Post-fight refight",
                 TrialSourceKind.WhatIfSim => "Choice test",
                 _ => "Practice",
             };

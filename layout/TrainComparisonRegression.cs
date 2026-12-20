@@ -41,6 +41,10 @@ internal static class TrainComparisonRegression
         var replay = win with { AltSeed = "ALTD", ReusePracticeSeed = true };
         var original = win with { AltSeed = "LIVE", SourceKind = TrialSourceKind.PostFightSameSeed };
         var after = win with { AltSeed = "ALTE", SourceKind = TrialSourceKind.PostFightRefight };
+        expect(TrialComparison.Key(win) == TrialComparison.Key(after) &&
+               TrialComparison.Key(win) != TrialComparison.Key(original) &&
+               TrialComparison.Key(win) != TrialComparison.Key(replay),
+            "Pre-fight practice and post-fight new-seed refight share one pool while replays stay separate");
         var death = win with { AltSeed = "ALTF", Outcome = SandboxOutcome.Defeat, EndHpFinal = 0 };
         var heal = win with { AltSeed = "ALTG", EndHpFinal = 7 };
         var cancelled = win with { AltSeed = "ALTH", IsCancelled = true };
@@ -58,11 +62,12 @@ internal static class TrainComparisonRegression
             metrics.ComparisonHeadline.Contains("2/3", StringComparison.Ordinal),
             "Plot, table and headline use the same pre-fight practice sample");
         var single = PostCombatDebriefLogic.Build(live, new[] { stopped, win }, enc);
-        expect(single.MatchingSims.Count == 1 && single.ComparisonHeadline.StartsWith("One fresh", StringComparison.Ordinal),
-            "One completed attempt is reported directly");
+        expect(single.MatchingSims.Count == 1 && single.ComparisonHeadline == "1/1 practice wins · average HP change: 0.0 HP",
+            $"One completed attempt reports average HP change cleanly: '{single.ComparisonHeadline}'");
         var none = PostCombatDebriefLogic.Build(live, new[] { stopped, replay, changedDeck }, enc);
-        expect(none.MatchingSims.Count == 0 && none.AllWithReal.SequenceEqual(new[] { live with { CandidateLabel = "Live fight" } }),
-            "A live result stands alone when no completed practice matches");
+        expect(none.MatchingSims.Count == 0 && none.ComparisonHeadline == "" &&
+               none.AllWithReal.SequenceEqual(new[] { live with { CandidateLabel = "Real fight" } }),
+            "A live result has zero matching practice when no completed attempt matches");
         var session = new AltSeedSession("LIVE");
         session.RecordSummary(win);
         session.RecordSummary(original with { IsSameSeedReplay = true });

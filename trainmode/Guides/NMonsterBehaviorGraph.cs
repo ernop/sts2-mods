@@ -30,8 +30,8 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
     private static readonly Color PoolActiveBorderColor = new("45E0B5");
     private static readonly Color PoolIdleBorderColor = new("2B5368");
     private static readonly Color CardBgDefault = new("11202AB8");
-    private static readonly Color CardBgCurrent = new("1A3342F2");
-    private static readonly Color CardBgNext = new("102B27EE");
+    private static readonly Color CardBgCurrent = new("1E3D4FF5");
+    private static readonly Color CardBgNext = new("102227CC");
     private static readonly Color CardBgBlocked = new("0B1318C8");
     private static readonly Color BranchBgColor = new("142A38EB");
 
@@ -309,35 +309,13 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         };
         header.AddChild(spacer);
 
-        BehaviorGraphNodeLayout? nextMove = layout.Nodes.FirstOrDefault(n => n.Input.IsNext && !n.Input.IsBlockedNextTurn && n.Input.PoolGroupId == null);
-        BehaviorPoolGroupLayout? nextPool = layout.Pools.FirstOrDefault(p => p.IsActiveNext);
         BehaviorGraphNodeLayout? nowMove = layout.Nodes.FirstOrDefault(n => n.Input.IsCurrent);
 
-        if (nextMove != null)
+        if (nowMove != null)
         {
             header.AddChild(TrainModeStyle.MakeBadgePill(
-                $"Next: {nextMove.Input.Title}",
-                new Color("102B24"),
-                TrainModeStyle.HealAqua,
-                TrainModeStyle.WinGreen,
-                fontSize: TrainModeStyle.SizeMicro,
-                bold: true));
-        }
-        else if (nextPool != null)
-        {
-            header.AddChild(TrainModeStyle.MakeBadgePill(
-                "Next: Random Pool",
-                new Color("102B24"),
-                TrainModeStyle.HealAqua,
-                TrainModeStyle.HealAqua,
-                fontSize: TrainModeStyle.SizeMicro,
-                bold: true));
-        }
-        else if (nowMove != null)
-        {
-            header.AddChild(TrainModeStyle.MakeBadgePill(
-                $"Now: {nowMove.Input.Title}",
-                new Color("2B2413"),
+                $"NOW: {nowMove.Input.Title}",
+                new Color("3D2F10"),
                 TrainModeStyle.Gold,
                 TrainModeStyle.Gold,
                 fontSize: TrainModeStyle.SizeMicro,
@@ -498,17 +476,17 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         Color outerBorder = node.IsCurrent
             ? TrainModeStyle.Gold
             : (node.IsNext && !node.IsBlockedNextTurn
-                ? TrainModeStyle.WinGreen
+                ? new Color("3C7F70")
                 : new Color("254252"));
 
         var style = new StyleBoxFlat
         {
             BgColor = bg,
             BorderColor = outerBorder,
-            BorderWidthLeft = 4,
-            BorderWidthTop = node.IsCurrent || (node.IsNext && !node.IsBlockedNextTurn) ? 2 : 1,
-            BorderWidthRight = node.IsCurrent || (node.IsNext && !node.IsBlockedNextTurn) ? 2 : 1,
-            BorderWidthBottom = node.IsCurrent || (node.IsNext && !node.IsBlockedNextTurn) ? 2 : 1,
+            BorderWidthLeft = node.IsCurrent ? 5 : 4,
+            BorderWidthTop = node.IsCurrent ? 3 : 1,
+            BorderWidthRight = node.IsCurrent ? 3 : 1,
+            BorderWidthBottom = node.IsCurrent ? 3 : 1,
             CornerRadiusBottomLeft = 8,
             CornerRadiusBottomRight = 8,
             CornerRadiusTopLeft = 8,
@@ -520,8 +498,8 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         };
         if (!node.IsCurrent && !(node.IsNext && !node.IsBlockedNextTurn))
         {
-            // Give subtle intent tint border on non-active cards; draw thick left bar overlay via custom StyleBox trick:
-            style.BorderColor = accent with { A = node.IsBlockedNextTurn ? 0.35f : 0.78f };
+            // Give subtle intent tint border on non-active cards.
+            style.BorderColor = accent with { A = node.IsBlockedNextTurn ? 0.35f : 0.72f };
         }
         card.AddThemeStyleboxOverride("panel", style);
 
@@ -549,14 +527,14 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
             for (int k = 0; k < iconLimit; k++)
             {
                 BehaviorIntentSpec spec = node.Intents[k];
-                int dmg = spec.LiveDamage >= 0 ? spec.LiveDamage : spec.BaseDamage;
+                int dmg = (spec.LiveDamage >= 0 ? spec.LiveDamage : spec.BaseDamage) * Math.Max(1, spec.Repeats);
                 Texture2D? tex = TryLoadIntentTexture(spec.IntentTypeInt, dmg);
                 if (tex != null)
                 {
                     var rect = new TextureRect
                     {
                         Texture = tex,
-                        CustomMinimumSize = new Vector2(22f, 22f),
+                        CustomMinimumSize = new Vector2(node.IsCurrent ? 24f : 20f, node.IsCurrent ? 24f : 20f),
                         ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                         StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
                         MouseFilter = MouseFilterEnum.Ignore,
@@ -590,8 +568,8 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         };
         TrainModeStyle.ApplyLabelStyle(
             moveTitle,
-            16,
-            node.IsBlockedNextTurn ? TrainModeStyle.MutedGray : TrainModeStyle.Cream,
+            node.IsCurrent ? 17 : 15,
+            node.IsBlockedNextTurn ? TrainModeStyle.MutedGray : (node.IsCurrent ? TrainModeStyle.Gold : TrainModeStyle.Cream),
             bold: true);
         titleRow.AddChild(moveTitle);
 
@@ -599,21 +577,21 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         {
             titleRow.AddChild(TrainModeStyle.MakeBadgePill(
                 "NOW",
-                new Color("382B11"),
+                new Color("4A3812"),
                 TrainModeStyle.Gold,
                 TrainModeStyle.Gold,
-                fontSize: 12,
+                fontSize: 13,
                 bold: true));
         }
         else if (node.IsNext && !node.IsBlockedNextTurn)
         {
             titleRow.AddChild(TrainModeStyle.MakeBadgePill(
                 "NEXT",
-                new Color("0E3229"),
-                TrainModeStyle.WinGreen,
-                TrainModeStyle.WinGreen,
-                fontSize: 12,
-                bold: true));
+                new Color("0E2524"),
+                new Color("3C7F70"),
+                new Color("7CCBB5"),
+                fontSize: 11,
+                bold: false));
         }
         else if (node.IsInitial)
         {
@@ -637,8 +615,11 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         }
         body.AddChild(titleRow);
 
-        // Row 2: Intent Headline (live damage, repeat hits, buff/debuff/block)
-        string headlineText = FormatIntentHeadline(node);
+        // Row 2: Intent Headline (prominent live damage for NOW; clean live values without base clutter)
+        string detail = MonsterPatternLogic.FormatCombatEffect(node.DetailText, ascensionLevel);
+        string headlineText = FormatIntentHeadline(node, detail);
+        bool isCurrentAttack = node.IsCurrent && (node.Intents?.Any(s => s.IsAttack) ?? false);
+        int headlineSize = isCurrentAttack ? 26 : (node.IsCurrent ? 19 : 16);
         var headlineLbl = new Label
         {
             Text = headlineText,
@@ -647,12 +628,19 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
             ClipText = true,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
         };
-        Color headlineColor = node.IsBlockedNextTurn ? TrainModeStyle.MutedGray : accent;
-        TrainModeStyle.ApplyLabelStyle(headlineLbl, 15, headlineColor, bold: true);
+        Color headlineColor = node.IsBlockedNextTurn
+            ? TrainModeStyle.MutedGray
+            : (isCurrentAttack ? new Color("FF7E67") : accent);
+        TrainModeStyle.ApplyLabelStyle(
+            headlineLbl,
+            headlineSize,
+            headlineColor,
+            bold: true,
+            outlineSize: isCurrentAttack ? 2 : 0,
+            outlineColor: isCurrentAttack ? new Color("1D0A08") : null);
         body.AddChild(headlineLbl);
 
         // Row 3: Cleaned effect detail
-        string detail = MonsterPatternLogic.FormatCombatEffect(node.DetailText, ascensionLevel);
         if (!string.IsNullOrEmpty(detail))
         {
             var detailLbl = new Label
@@ -722,27 +710,35 @@ internal sealed partial class NMonsterBehaviorGraph : PanelContainer
         return card;
     }
 
-    private static string FormatIntentHeadline(BehaviorGraphNodeInput node)
+    private static string FormatIntentHeadline(BehaviorGraphNodeInput node, string detail)
     {
         if (node.Intents != null && node.Intents.Count > 0)
         {
+            bool hasAttack = node.Intents.Any(s => s.IsAttack);
+            bool detailHasBlock = !string.IsNullOrEmpty(detail) &&
+                detail.Contains("Block", StringComparison.OrdinalIgnoreCase);
             var parts = new List<string>(node.Intents.Count);
             foreach (BehaviorIntentSpec spec in node.Intents)
             {
                 if (spec.IsAttack && spec.LiveDamage >= 0)
                 {
-                    string rep = spec.Repeats > 1 ? $"×{spec.Repeats}" : "";
-                    string mod = spec.BaseDamage >= 0 && spec.LiveDamage != spec.BaseDamage
-                        ? $" (base {spec.BaseDamage})"
-                        : "";
-                    parts.Add($"Attack {spec.LiveDamage}{rep}{mod}");
+                    string dmg = spec.Repeats > 1
+                        ? $"{spec.LiveDamage} × {spec.Repeats} = {spec.LiveDamage * spec.Repeats} damage"
+                        : $"{spec.LiveDamage} damage";
+                    parts.Add(dmg);
+                }
+                else if (hasAttack && spec.IntentTypeInt == 4 && detailHasBlock)
+                {
+                    // Block amount is already shown directly underneath; skip duplicate "+ Block".
+                    continue;
                 }
                 else
                 {
                     parts.Add(spec.Label);
                 }
             }
-            return string.Join(" + ", parts);
+            if (parts.Count > 0)
+                return string.Join(" + ", parts);
         }
 
         return string.IsNullOrEmpty(node.IntentBadge) ? "Special" : node.IntentBadge;

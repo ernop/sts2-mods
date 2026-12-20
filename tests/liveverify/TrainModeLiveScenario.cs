@@ -1001,8 +1001,8 @@ internal static class TrainModeLiveScenario
             ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(other, "TrainModeWhatIfClose"), "Close Other Fights");
             await LiveVerifyContext.AwaitFrames(stagingScreen, 3);
             ctx.Assert(LiveVerifyContext.FindControlByName(stagingScreen, stagingHp) is OptionButton { Selected: 2 } &&
-                LiveVerifyContext.FindControlByName(stagingScreen, "TrainModeMonsterChip_0")?.GetChild<Label>(0).Text
-                    .Contains("2×", StringComparison.Ordinal) == true, "Staging HP and chips did not follow Other Fights");
+                LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn")?.Text == "Fight for Real (1×)",
+                "Staging HP selector and Fight for Real (1×) label did not follow Other Fights");
             ctx.AssertGameStateUnchanged(rm, stagingBaselineJson, "Other Fights");
         }
         TrainSpecialFightsChecks.SelectHp(ctx, stagingScreen, stagingHp, 0);
@@ -1181,8 +1181,13 @@ internal static class TrainModeLiveScenario
                     $"NStagingScreen TrialRows expected 1 unchanged-deck row, got {stRows?.GetChildCount() ?? -1}");
             }
 
+            // Leave 2× selected immediately before clicking Fight for Real to verify zero HP-scaling leakage into real combat.
+            TrainSpecialFightsChecks.SelectHp(ctx, stagingScreen, stagingHp, 2);
+            await LiveVerifyContext.AwaitFrames(stagingScreen, 1);
             Button? enterRealBtn = LiveVerifyContext.FindVisibleButtonByName(stagingScreen, "TrainModeStagingEnterRealBtn");
-            ctx.LogInfo("4/4: Restored to NStagingScreen, clicking Enter Real");
+            ctx.Assert(enterRealBtn?.Text == "Fight for Real (1×)",
+                $"Expected 'Fight for Real (1×)' when 2× practice HP is selected, got '{enterRealBtn?.Text}'");
+            ctx.LogInfo("4/4: Restored to NStagingScreen with 2x selected, clicking Enter Real");
             ctx.ClickButton(enterRealBtn, "TrainModeStagingEnterRealBtn");
         }
 
@@ -1214,6 +1219,17 @@ internal static class TrainModeLiveScenario
                 string[] realOpening = OpeningCards();
                 int[] realEnemyHp = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Select(e => e.MaxHp).ToArray();
                 List<Creature> enemiesToKill = CombatManager.Instance.DebugOnlyGetState()!.Enemies.Where(e => e.IsAlive).ToList();
+                Type? specialSessionType = recorderType.Assembly.GetType("TrainMode.Sandbox.SpecialFightSession");
+                decimal activeRealMult = (decimal)(specialSessionType?.GetProperty("ActiveEnemyHpMultiplier", AllStatic)?.GetValue(null) ?? 1m);
+                ctx.Assert(activeRealMult == 1m, $"SpecialFightSession multiplier leaked into real combat ({activeRealMult})");
+                foreach (Creature enemy in enemiesToKill)
+                {
+                    if (enemy.Monster != null)
+                    {
+                        ctx.Assert(enemy.MaxHp >= enemy.Monster.MinInitialHp && enemy.MaxHp <= enemy.Monster.MaxInitialHp,
+                            $"Real enemy {enemy.Monster.Id.Entry} HP {enemy.MaxHp} outside vanilla 1× range [{enemy.Monster.MinInitialHp}, {enemy.Monster.MaxInitialHp}] after 2× staging selection");
+                    }
+                }
 
                 // Verify live-combat enemy hover monster behavior graph + auto-hide on card targeting & unfocus
                 var enemyNode = NCombatRoom.Instance?.GetCreatureNode(enemiesToKill[0]);
@@ -1302,47 +1318,10 @@ internal static class TrainModeLiveScenario
                 if (gotRewards)
                 {
                     await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+                    // Only stopped practice ran before this real fight, so the post-combat Review popup must stay hidden.
                     Control? debriefCard = LiveVerifyContext.FindControlByName(NRun.Instance?.GlobalUi, "TrainModePostCombatDebriefCard");
-                    ctx.Assert(debriefCard != null && debriefCard.Visible, "PostCombatDebriefCard missing or hidden on NRewardsScreen");
-                    if (debriefCard != null)
-                    {
-                        Label? realLbl = LiveVerifyContext.FindControlByName(debriefCard, "TrainModeDebriefRealHeadline") as Label;
-                        Control? dbStrip = LiveVerifyContext.FindControlByName(debriefCard, "TrainModeOutcomeRangeStrip");
-                        Control? dbComp = LiveVerifyContext.FindControlByName(debriefCard, "TrainModeWhatIfComparisonTable");
-                        ctx.Assert(realLbl != null && realLbl.Text.StartsWith("REAL:", StringComparison.Ordinal),
-                            $"Debrief real headline missing 'REAL:': '{realLbl?.Text}'");
-                        ctx.Assert(dbStrip == null || !dbStrip.Visible, "Only stopped trials exist, so the strip should be hidden");
-                        ctx.Assert(dbComp == null || !dbComp.Visible, "Debrief card exposed an empty comparison table");
-
-                        ctx.SaveDebugScreenshot(NRun.Instance!, "post_combat_debrief");
-
-                        Button? expandBtn = LiveVerifyContext.FindVisibleButtonByName(debriefCard, "TrainModeDebriefExpandBtn");
-                        ctx.ClickButton(expandBtn, "TrainModeDebriefExpandBtn");
-                        Control? debriefOverlay = null;
-                        bool ovOpened = await ctx.WaitUntilAsync(() =>
-                        {
-                            debriefOverlay = NOverlayStack.Instance?.Peek() as Control;
-                            return debriefOverlay != null && debriefOverlay.Name == "TrainModePostCombatDebriefOverlay";
-                        }, 4000, "NPostCombatDebriefOverlay to open");
-
-                        if (ovOpened && debriefOverlay != null)
-                        {
-                            await LiveVerifyContext.AwaitFrames(debriefOverlay, 2);
-                            Control? ovTable = LiveVerifyContext.FindControlByName(debriefOverlay, "TrainModeTrialHistoryTable");
-                            Node? ovRows = LiveVerifyContext.FindControlByName(ovTable, "TrialRows");
-                            ctx.Assert(ovRows != null && ovRows.GetChildCount() == 1,
-                                $"PostCombatDebriefOverlay TrialRows expected 1 completed real fight, got {ovRows?.GetChildCount() ?? -1}");
-                            List<string> ovTexts = CollectVisibleHeaderAndLabelTexts(ovTable);
-                            ctx.Assert(ovTexts.Any(t => string.Equals(t, "Real", StringComparison.Ordinal)) &&
-                                       !ovTexts.Any(t => string.Equals(t, "Sim", StringComparison.Ordinal)),
-                                $"PostCombatDebriefOverlay expected only a 'Real' row (saw: {string.Join(" | ", ovTexts)})");
-                            ctx.SaveDebugScreenshot(debriefOverlay, "post_combat_debrief_overlay");
-
-                            Button? ovClose = LiveVerifyContext.FindVisibleButtonByName(debriefOverlay, "TrainModeDebriefOverlayCloseBtn");
-                            ctx.ClickButton(ovClose, "TrainModeDebriefOverlayCloseBtn");
-                            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
-                        }
-                    }
+                    ctx.Assert(debriefCard == null || !debriefCard.Visible,
+                        "PostCombatDebriefCard must stay hidden when zero completed 1× practice fights exist");
 
                     // Verify updated UR placement & styling of "Simulate Fight..." and "Refight..." on NRewardsScreen
                     VerifyWhatIfButtonPlacement(
@@ -1378,8 +1357,27 @@ internal static class TrainModeLiveScenario
                                 "Practice must not create a button to replace the real result");
 
                             Button? rfAltBtn = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightAltSeedBtn");
-                            ctx.Assert(rfAltBtn != null && rfAltBtn.GetThemeFontSize("font_size") >= 18,
-                                $"TrainModeRefightAltSeedBtn missing or small font_size={rfAltBtn?.GetThemeFontSize("font_size") ?? -1}");
+                            Button? rfSameBtn = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightSameSeedBtn");
+                            Button? rfCloseBtnTop = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightCloseBtn");
+                            Control? rfPortrait = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightPortrait");
+                            Label? rfRealSummary = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightRealSummary") as Label;
+                            OptionButton? rfHpOpt = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightEnemyHpSelect") as OptionButton;
+                            ctx.Assert(rfHpOpt != null && rfHpOpt.Selected == 0,
+                                $"Refight should default to 1× HP even after 2× staging selection (got Selected={rfHpOpt?.Selected ?? -1})");
+                            ctx.Assert(rfRealSummary != null &&
+                                       rfRealSummary.Text.StartsWith("RESULT:", StringComparison.Ordinal) &&
+                                       !rfRealSummary.Text.Contains("→", StringComparison.Ordinal),
+                                $"Refight real summary unexpected: '{rfRealSummary?.Text}'");
+                            ctx.Assert(rfAltBtn != null && rfAltBtn.Text == "Practice: New Seed" &&
+                                       rfSameBtn != null && rfSameBtn.Text == "Practice: Same Seed" &&
+                                       rfAltBtn.GetThemeFontSize("font_size") >= 18,
+                                $"Refight buttons unexpected: alt='{rfAltBtn?.Text}', same='{rfSameBtn?.Text}'");
+                            if (rfPortrait != null && rfCloseBtnTop != null)
+                            {
+                                ctx.Assert(rfPortrait.GetGlobalRect().Position.Y >= 145f &&
+                                           rfCloseBtnTop.GetGlobalRect().Position.Y >= 145f,
+                                    $"Refight header overlaps relics/version area (portraitY={rfPortrait.GetGlobalRect().Position.Y:F1}, closeY={rfCloseBtnTop.GetGlobalRect().Position.Y:F1})");
+                            }
                             ctx.SaveDebugScreenshot(refightOverlay, "refight_overlay");
 
                             string beforeRefight = LiveVerifyContext.SnapshotGameStateJson(rm);

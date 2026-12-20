@@ -511,10 +511,16 @@ internal static class GuideResolver
                     int baseDmg = SafeEval(() => (int)(multi.DamageCalc?.Invoke() ?? 0m), -1);
                     bool hasLive = liveOwner?.CombatState != null && liveTargets.Count > 0;
                     int liveDmg = hasLive
-                        ? SafeEval(() => multi.GetSingleDamage(liveTargets, liveOwner!), baseDmg)
+                        ? SafeEval(() => multi.GetSingleDamage(liveTargets, liveOwner!), -1)
                         : baseDmg;
                     int rep = SafeEval(() => multi.Repeats, -1);
-                    if (!hasLive && liveDmg <= 0)
+                    if (hasLive && liveDmg < 0)
+                    {
+                        string unkLbl = rep > 0 ? $"? × {rep} damage" : "? damage";
+                        parts.Add(unkLbl);
+                        specs.Add(new MoveIntentIconSpec(multi.IntentType, unkLbl, -1, -1, Math.Max(1, rep), 0));
+                    }
+                    else if (!hasLive && liveDmg <= 0)
                     {
                         string dynLbl = rep > 0 ? $"?×{rep}" : "Scaling";
                         parts.Add(rep > 0 ? $"Attack ?×{rep} (scaling)" : "Multi-Attack (scaling)");
@@ -533,9 +539,16 @@ internal static class GuideResolver
                     int baseDmg = SafeEval(() => (int)(single.DamageCalc?.Invoke() ?? 0m), -1);
                     bool hasLive = liveOwner?.CombatState != null && liveTargets.Count > 0;
                     int liveDmg = hasLive
-                        ? SafeEval(() => single.GetSingleDamage(liveTargets, liveOwner!), baseDmg)
+                        ? SafeEval(() => single.GetSingleDamage(liveTargets, liveOwner!), -1)
                         : baseDmg;
-                    if (!hasLive && liveDmg <= 0)
+                    if (hasLive && liveDmg < 0)
+                    {
+                        bool isDeathBlow = single.IntentType == IntentType.DeathBlow;
+                        string unkLbl = isDeathBlow ? "Death Blow (?)" : "? damage";
+                        parts.Add(unkLbl);
+                        specs.Add(new MoveIntentIconSpec(single.IntentType, unkLbl, -1, -1, 1, 0));
+                    }
+                    else if (!hasLive && liveDmg <= 0)
                     {
                         bool isDeathBlow = single.IntentType == IntentType.DeathBlow;
                         string dynLbl = isDeathBlow ? "Death Blow (scaling)" : "Attack (scaling)";

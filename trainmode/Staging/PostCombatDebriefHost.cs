@@ -123,9 +123,29 @@ internal static class PostCombatDebriefHost
             realSummary,
             armed.StagedSims,
             armed.EncounterId);
+        if (metrics.MatchingSims.Count == 0)
+            return;
 
-        SandboxRunSummary realTagged = metrics.AllWithReal[0];
+        SandboxRunSummary realTagged = metrics.AllWithReal.First(s => s.IsReal);
         _active = new ActiveDebrief(armed.Floor, armed.EncounterId, armed.EncounterName, realTagged, metrics);
+        RebuildCard();
+        RefreshVisibility();
+    }
+
+    internal static void RefreshAfterPracticeMutation(string encounterId, IReadOnlyList<SandboxRunSummary> practiceHistory)
+    {
+        if (_active == null || !string.Equals(_active.EncounterId, encounterId, StringComparison.Ordinal))
+            return;
+
+        DebriefMetrics metrics = PostCombatDebriefLogic.Build(_active.RealSummary, practiceHistory, _active.EncounterId);
+        if (metrics.MatchingSims.Count == 0)
+        {
+            ClearActive();
+            return;
+        }
+
+        SandboxRunSummary realTagged = metrics.AllWithReal.First(s => s.IsReal);
+        _active = _active with { RealSummary = realTagged, Metrics = metrics };
         RebuildCard();
         RefreshVisibility();
     }
@@ -282,15 +302,6 @@ internal static class PostCombatDebriefHost
         TrainModeStyle.ApplyLabelStyle(cmpLbl, TrainModeStyle.SizeMicro, TrainModeStyle.Gold);
         sumVbox.AddChild(cmpLbl);
 
-        // Spread plot with cyan REAL diamond (compact for narrow floating card)
-        var strip = new NOutcomeRangeStrip(compact: true);
-        strip.UpdateHistory(
-            data.Metrics.MatchingSims,
-            AltSeedSession.ComputeOutcomeRangeStats(data.Metrics.MatchingSims),
-            realOverlay: data.RealSummary);
-        strip.Visible = data.Metrics.MatchingSims.Count > 1;
-        vbox.AddChild(strip);
-
         globalUi.AddChild(panel);
         _card = panel;
     }
@@ -401,7 +412,7 @@ internal static class PostCombatDebriefHost
 
             var title = new Label
             {
-                Text = $"Post-Combat Debrief — Floor {floor}: {encounterName}",
+                Text = $"Review · {encounterName}",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -446,7 +457,7 @@ internal static class PostCombatDebriefHost
             TrainModeStyle.ApplyLabelStyle(cmpLbl, TrainModeStyle.SizeCaption, TrainModeStyle.Gold);
             root.AddChild(cmpLbl);
 
-            var strip = new NOutcomeRangeStrip();
+            var strip = new NOutcomeRangeStrip(context: TablePresentationContext.Refight);
             strip.UpdateHistory(
                 metrics.MatchingSims,
                 AltSeedSession.ComputeOutcomeRangeStats(metrics.MatchingSims),
@@ -454,11 +465,11 @@ internal static class PostCombatDebriefHost
             var results = TrainModeStyle.AddResultsScroll(root);
             results.AddChild(strip);
 
-            var compTable = new NComparisonSummaryTable();
+            var compTable = new NComparisonSummaryTable(TablePresentationContext.Refight);
             compTable.UpdateGroups(metrics.AllWithReal);
             results.AddChild(compTable);
 
-            var table = new NTrialHistoryTable(showCandidateColumn: true, showSourceColumn: true);
+            var table = new NTrialHistoryTable(showCandidateColumn: false, showSourceColumn: true);
             table.SetHistory(metrics.AllWithReal);
             results.AddChild(table);
         }

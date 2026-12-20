@@ -20,6 +20,7 @@ internal static class TrainModeTests
         TrainComparisonRegression.RunAll(expect);
         TrainGuidesRegression.RunAll(expect);
         TrainSpecialFightsRegression.RunAll(expect);
+        TrainSimulatorRegression.RunAll(expect);
 
         // 1. Elite grab-bag exact progression: C -> 50% {A,B} -> B -> 100% A -> refill minus A -> 50% {B,C}
         var elitePool = new[] { Enc("A"), Enc("B"), Enc("C") };
@@ -395,7 +396,7 @@ internal static class TrainModeTests
             expect(merged.Count == 3, $"MergeWithMatches should dedup tr_real_1 -> 3 total, got {merged.Count}");
             expect(merged[0].TrialId == "tr_real_1" && !merged[0].IsCrossRun, "Current session entry stays non-cross-run during dedup");
             expect(TrialTableLogic.FormatSourceBadge(merged[0]) == "Real", "IsReal=true formats as 'Real'");
-            expect(TrialTableLogic.FormatSourceBadge(merged[1]) == "Past Sim", "Saved simulation is visibly distinguished from the current session");
+            expect(TrialTableLogic.FormatSourceBadge(merged[1]) == "Past practice", "Saved simulation is visibly distinguished from the current session");
 
             // GroupByTarget splits unrelated encounters cleanly
             List<MatchedTrial> bossRes = reloaded.QueryMatchingTrials(snap1, "THE_QUEEN_BOSS", StateMatchScope.ExactState);
@@ -477,15 +478,12 @@ internal static class TrainModeTests
         var realWin = simBase1 with { AltSeed = "REAL", CandidateLabel = "Real Play", IsReal = true, EndHpFinal = 42, EndHpBeforePostCombatHeals = 42, TurnsTaken = 4, PotionsUsed = new[] { "FirePotion" } };
         DebriefMetrics winMetrics = PostCombatDebriefLogic.Build(realWin, new[] { simBase1, simBase2, simBase3, simBase4, simAlt, simBossOther }, "JAW_WORM");
         expect(winMetrics.MatchingSims.Count == 4, "Debrief filters matching encounter cleanly");
-        expect(winMetrics.RealHeadline.Contains("REAL: Victory", StringComparison.Ordinal) &&
-               winMetrics.RealHeadline.Contains("-8 HP", StringComparison.Ordinal) &&
-               winMetrics.RealHeadline.Contains("-1 Fire", StringComparison.Ordinal),
+        expect(winMetrics.RealHeadline == "RESULT: Victory · -8 HP · 4 turns",
             $"RealHeadline formatted cleanly: '{winMetrics.RealHeadline}'");
-        expect(winMetrics.ComparisonHeadline.Contains("3/4 practice wins", StringComparison.Ordinal) &&
-               winMetrics.ComparisonHeadline.Contains("on wins -10", StringComparison.Ordinal),
-            $"Comparison uses only comparable completed attempts: '{winMetrics.ComparisonHeadline}'");
-        expect(winMetrics.AllWithReal.Count == 5 && winMetrics.AllWithReal[0].IsReal && winMetrics.AllWithReal[0].CandidateLabel == "Live fight",
-            "AllWithReal prepends highlighted REAL entry");
+        expect(winMetrics.ComparisonHeadline == "3/4 practice wins · 1 deaths · average HP change on wins: -10.7 HP",
+            $"Comparison uses arithmetic mean on comparable completed wins: '{winMetrics.ComparisonHeadline}'");
+        expect(winMetrics.AllWithReal.Count == 5 && winMetrics.AllWithReal[^1].IsReal && winMetrics.AllWithReal[^1].CandidateLabel == "Real fight",
+            "AllWithReal appends Real fight chronologically after pre-fight practice");
 
         DebriefMetrics defeatMetrics = PostCombatDebriefLogic.Build(
             realWin with { Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 },
@@ -493,6 +491,31 @@ internal static class TrainModeTests
             "JAW_WORM");
         expect(defeatMetrics.ComparisonHeadline == winMetrics.ComparisonHeadline,
             "The live outcome does not change the practice sample");
+
+        // Chronological numbering, source labels, merged Changes, and 1-decimal signed average formatting
+        var tPre1 = simBase1 with { TrialId = "tr_1", RecordedAtUtc = "2026-12-20T15:29:00Z" };
+        var tPre2 = simBase2 with { TrialId = "tr_2", RecordedAtUtc = "2026-12-20T15:33:00Z" };
+        var tReal = realWin with { TrialId = "tr_3", RecordedAtUtc = "2026-12-20T15:36:00Z" };
+        var tPost = simBase3 with { TrialId = "tr_4", SourceKind = TrialSourceKind.PostFightRefight, RecordedAtUtc = "2026-12-20T15:40:00Z" };
+        var tSame = simBase3 with { TrialId = "tr_5", SourceKind = TrialSourceKind.PostFightSameSeed, IsSameSeedReplay = true, RecordedAtUtc = "2026-12-20T15:42:00Z" };
+        List<IndexedTrial> chronoSorted = TrialTableLogic.Sort(new[] { tReal, tPost, tPre2, tPre1 }, TrialSortColumn.TrialNumber, descending: true);
+        expect(chronoSorted.Select(x => (x.TrialNumber, x.Summary.TrialId ?? "")).SequenceEqual(
+            new[] { (4, "tr_4"), (3, "tr_3"), (2, "tr_2"), (1, "tr_1") }),
+            "Trial numbering follows chronological timestamps regardless of input order");
+        expect(TrialTableLogic.FormatSourceBadge(tReal) == "Real" &&
+               TrialTableLogic.FormatSourceBadge(tPre1) == "Practice" &&
+               TrialTableLogic.FormatSourceBadge(tPost) == "Refight" &&
+               TrialTableLogic.FormatSourceBadge(tSame) == "Same seed" &&
+               TrialTableLogic.FormatSourceBadge(tPre1 with { IsCrossRun = true }) == "Past practice",
+            "Source badges use plain human labels");
+        expect(TrialTableLogic.FormatSignedOneDecimal(-1.5) == "-1.5" &&
+               TrialTableLogic.FormatSignedOneDecimal(-0.02) == "0.0" &&
+               TrialTableLogic.FormatSignedOneDecimal(2.0) == "+2.0",
+            "FormatSignedOneDecimal formats signed 1-decimal averages without -0.0");
+        var potionAndStolen = tReal with { CardsStolen = new[] { "Bash+" } };
+        expect(TrialTableLogic.FormatAllChanges(potionAndStolen) == "-1 Fire · Stolen: Bash+ · +12g" &&
+               TrialTableLogic.FormatAllChanges(simBase1 with { GoldDelta = 0 }) == "—",
+            $"FormatAllChanges merges potions and other changes cleanly: '{TrialTableLogic.FormatAllChanges(potionAndStolen)}'");
 
         // ShopPackageLogic
         var itemCard = new ShopCartItemSpec("c0", "Card", "Battle Trance", 60, false);
@@ -611,16 +634,15 @@ internal static class TrainModeTests
         var simCanc = tCancelled with { EncounterId = "THIEVING_HOPPER_WEAK", TargetName = "Thieving Hopper", EffectiveStateId = "current" };
         DebriefMetrics hopperDebrief = PostCombatDebriefLogic.Build(realClean, new[] { simClean, simStolen, simCanc }, "THIEVING_HOPPER_WEAK");
         expect(hopperDebrief.MatchingSims.Count == 2, "Debrief excludes cancelled sim");
-        expect(hopperDebrief.ComparisonHeadline.Contains("1 with cards stolen", StringComparison.Ordinal),
-            $"Debrief distinguishes a stolen card from HP loss: '{hopperDebrief.ComparisonHeadline}'");
+        expect(hopperDebrief.ComparisonHeadline == "2/2 practice wins · average HP change: -2.0 HP",
+            $"Debrief summary stays concise without stolen-card/potion prose: '{hopperDebrief.ComparisonHeadline}'");
 
         var realStolen = realClean with { EndHpFinal = 60, EndHpBeforePostCombatHeals = 60, CardsStolen = new[] { "Strike" } };
         DebriefMetrics realStolenDebrief = PostCombatDebriefLogic.Build(realStolen, new[] { simClean }, "THIEVING_HOPPER_WEAK");
-        expect(realStolenDebrief.RealHeadline.Contains("Win (Stolen)", StringComparison.Ordinal) &&
-               realStolenDebrief.RealHeadline.Contains("Stolen: Strike", StringComparison.Ordinal),
-            $"Real debrief headline notes stolen card: '{realStolenDebrief.RealHeadline}'");
-        expect(realStolenDebrief.ComparisonHeadline.Contains("One fresh practice", StringComparison.Ordinal),
-            $"A single practice outcome is described without ranking: '{realStolenDebrief.ComparisonHeadline}'");
+        expect(realStolenDebrief.RealHeadline == "RESULT: Win (Stolen) · 0 HP · 3 turns",
+            $"Real debrief headline notes Win (Stolen) cleanly: '{realStolenDebrief.RealHeadline}'");
+        expect(realStolenDebrief.ComparisonHeadline == "1/1 practice wins · average HP change: -4.0 HP",
+            $"Single completed practice reports average HP change cleanly: '{realStolenDebrief.ComparisonHeadline}'");
 
         // StateTrialStore persists CardsStolen and SetTrialCancelled updates across reload
         string tempCancelDir = Path.Combine(Path.GetTempPath(), $"trainmode_cancel_store_{Guid.NewGuid():N}");

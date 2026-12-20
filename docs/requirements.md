@@ -226,7 +226,7 @@ canvas:
   seed reuse and replay parent. Keep history outside game saves in `user://trainmode_store/`.
   Compare the actual fight to eligible pre-fight samples. Exclude stopped, discarded and repeated
   draws from fresh totals and chart points. Report deaths separately from net HP changes on wins.
-  Retain trial rows for inspection and support a real-only debrief.
+  Retain trial rows for inspection and show the post-combat review only when comparable completed practice exists.
 - **Public estimates.** Match map visits by both coordinates. Omit unreachable forecasts. Respect
   first-run forced rooms, route constraints and encounter exclusions. Label multi-hop sampling
   and the assumed route weights. Never inspect the live hidden encounter queue to predict a room.

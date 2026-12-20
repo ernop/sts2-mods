@@ -152,7 +152,9 @@ internal static class RefightController
             string encId = canonicalEnc.Id.Entry;
             if (staged != null)
             {
-                altSeeds.SelectedHpMultiplierIndex = staged.SelectedHpMultiplierIndex;
+                // Always open Refight at 1× so the live result is visible and comparable first;
+                // scaled practice trials remain accessible via the Practice HP selector.
+                altSeeds.SelectedHpMultiplierIndex = 0;
                 StateSnapshot start = RunStateRecorder.BuildStateSnapshot(state, me);
                 foreach (var trial in TrialComparison.ForStateAcrossMultipliers(staged.History, encId, start))
                     altSeeds.RecordSummary(trial);
@@ -203,7 +205,7 @@ internal static class RefightController
         {
             IsReal = true,
             IsCrossRun = false,
-            CandidateLabel = "REAL (Actual)",
+            CandidateLabel = "Real fight",
         };
 
         RefreshFloatingUi();
@@ -230,7 +232,7 @@ internal static class RefightController
             throw new InvalidOperationException("This fight is no longer available for practice.");
 
         string seed = sameSeed ? snapshot.RealSeed : snapshot.AltSeeds.NextFreshSeed();
-        string baseLabel = sameSeed ? "Refight (Same Seed)" : "Refight (Alt Seed)";
+        string baseLabel = sameSeed ? "Same seed" : "Practice";
         string candidateLabel = hpMultiplier > 1m
             ? $"{baseLabel} · {SpecialFightLogic.FormatMultiplier(hpMultiplier)} HP"
             : baseLabel;

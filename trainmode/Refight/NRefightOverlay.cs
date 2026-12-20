@@ -131,7 +131,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         };
         outerMargin.AddThemeConstantOverride("margin_left", 32);
         outerMargin.AddThemeConstantOverride("margin_right", 32);
-        outerMargin.AddThemeConstantOverride("margin_top", 24);
+        outerMargin.AddThemeConstantOverride("margin_top", 74);
         outerMargin.AddThemeConstantOverride("margin_bottom", 16);
         AddChild(outerMargin);
 
@@ -165,8 +165,8 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             .ToList();
         if (previewModels.Count > 0)
         {
-            const float portraitW = 104f;
-            const float portraitH = 72f;
+            const float portraitW = 112f;
+            const float portraitH = 74f;
             Panel portraitFrame = MonsterPortraitHelper.CreatePortraitFrame(
                 "TrainModeRefightPortrait",
                 width: portraitW,
@@ -175,10 +175,10 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
                 borderColor: TrainModeStyle.FrameBorder,
                 radius: 8,
                 mouseFilter: MouseFilterEnum.Stop);
-            portraitFrame.TooltipText = "Hover to view monster behavior graph";
+            portraitFrame.TooltipText = "Hover to view enemy moves and HP";
             topHbox.AddChild(portraitFrame);
             MonsterPortraitHelper.PopulateWhenInTree(
-                portraitFrame, previewModels, portraitW, portraitH, dimmed: false, maxShown: 3, pad: 4f, maxScale: 1.0f);
+                portraitFrame, previewModels, portraitW, portraitH, dimmed: false, maxShown: 3, pad: 4f, maxScale: 1.05f);
             CombatMonsterHoverHost.AttachPortraitHover(
                 portraitFrame,
                 () => _combatGuide.Monsters,
@@ -188,27 +188,20 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
         var infoCol = new VBoxContainer
         {
-            CustomMinimumSize = new Vector2(320f, 0f),
+            CustomMinimumSize = new Vector2(280f, 0f),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
-        infoCol.AddThemeConstantOverride("separation", 6);
+        infoCol.AddThemeConstantOverride("separation", 4);
         topHbox.AddChild(infoCol);
 
         var hdrRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         hdrRow.AddThemeConstantOverride("separation", 10);
         infoCol.AddChild(hdrRow);
 
-        hdrRow.AddChild(TrainModeStyle.MakeBadgePill(
-            $"FLOOR {_snapshot.Floor.ToString(CultureInfo.InvariantCulture)}",
-            new Color("162632"),
-            TrainModeStyle.Gold,
-            TrainModeStyle.Gold,
-            TrainModeStyle.SizeCaption));
-
         var titleLbl = new Label
         {
-            Text = $"Refight · {_snapshot.EncounterName}",
+            Text = _snapshot.EncounterName,
             ClipText = true,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             TooltipText = _snapshot.EncounterName,
@@ -218,7 +211,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(
             titleLbl,
             TrainModeStyle.SizePageTitle,
-            TrainModeStyle.Gold,
+            TrainModeStyle.Cream,
             bold: true,
             titleFont: true);
         hdrRow.AddChild(titleLbl);
@@ -233,13 +226,21 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
                 TrainModeStyle.SizeMicro));
         }
 
-        // Real outcome line
-        string realSummaryText = _snapshot.RealOutcome != null
-            ? $"REAL FIGHT (1×): {TrialTableLogic.FormatOutcome(_snapshot.RealOutcome)} · " +
-              $"{TrialTableLogic.FormatHpDelta(_snapshot.RealOutcome)} HP " +
-              $"({_snapshot.RealOutcome.StartHp}→{_snapshot.RealOutcome.EndHpFinal}/{_snapshot.RealOutcome.EndMaxHp}) · " +
-              $"{_snapshot.RealOutcome.TurnsTaken}t"
-            : "REAL FIGHT: recorded";
+        // Real outcome line (always visible regardless of Practice HP multiplier)
+        string realSummaryText;
+        if (_snapshot.RealOutcome != null)
+        {
+            string turnsText = _snapshot.RealOutcome.TurnsTaken == 1
+                ? "1 turn"
+                : $"{_snapshot.RealOutcome.TurnsTaken.ToString(CultureInfo.InvariantCulture)} turns";
+            realSummaryText =
+                $"RESULT: {TrialTableLogic.FormatOutcome(_snapshot.RealOutcome)} · " +
+                $"{TrialTableLogic.FormatHpDelta(_snapshot.RealOutcome)} HP · {turnsText}";
+        }
+        else
+        {
+            realSummaryText = "RESULT: recorded";
+        }
         var realLbl = new Label
         {
             Name = "TrainModeRefightRealSummary",
@@ -257,16 +258,25 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         actionRow.AddThemeConstantOverride("separation", 10);
         topHbox.AddChild(actionRow);
 
+        var hpLbl = new Label
+        {
+            Text = "Practice HP",
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        TrainModeStyle.ApplyLabelStyle(hpLbl, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
+        actionRow.AddChild(hpLbl);
+
         _enemyHpSelect = new OptionButton
         {
             Name = "TrainModeRefightEnemyHpSelect",
-            TooltipText = "Multiply enemy starting HP (1×, 1.5×, 2×, 3×, 5×).",
-            CustomMinimumSize = new Vector2(106f, 50f),
+            TooltipText = "Practice enemy starting HP multiplier (1×, 1.5×, 2×, 3×, 5×). Your real fight result is unchanged.",
+            CustomMinimumSize = new Vector2(106f, 52f),
             FocusMode = FocusModeEnum.All,
         };
         for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
             _enemyHpSelect.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
-        TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 50f);
+        TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 52f);
         _enemyHpSelect.Select(_snapshot.AltSeeds.SelectedHpMultiplierIndex);
         _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
         actionRow.AddChild(_enemyHpSelect);
@@ -274,24 +284,24 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
-            Text = "Fresh seed",
-            TooltipText = "Replay on a fresh seed.",
-            CustomMinimumSize = new Vector2(180f, 50f),
+            Text = "Practice: New Seed",
+            TooltipText = "Simulate this fight from the original pre-fight state on a new seed.",
+            CustomMinimumSize = new Vector2(210f, 52f),
             FocusMode = FocusModeEnum.All,
         };
-        TrainModeStyle.StyleActionButton(_altSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 50f);
+        TrainModeStyle.StyleActionButton(_altSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
         _altSeedBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunRefightAsync(sameSeed: false)));
         actionRow.AddChild(_altSeedBtn);
 
         _sameSeedBtn = new Button
         {
             Name = "TrainModeRefightSameSeedBtn",
-            Text = "Original seed",
-            TooltipText = "Replay on the original seed.",
-            CustomMinimumSize = new Vector2(168f, 50f),
+            Text = "Practice: Same Seed",
+            TooltipText = "Simulate this fight from the original pre-fight state using the real fight's seed.",
+            CustomMinimumSize = new Vector2(214f, 52f),
             FocusMode = FocusModeEnum.All,
         };
-        TrainModeStyle.StyleActionButton(_sameSeedBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeActionButton, minHeight: 50f);
+        TrainModeStyle.StyleActionButton(_sameSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
         _sameSeedBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => RunRefightAsync(sameSeed: true)));
         actionRow.AddChild(_sameSeedBtn);
 
@@ -300,10 +310,10 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             Name = "TrainModeRefightCloseBtn",
             Text = "Close",
             TooltipText = "Return to your run.",
-            CustomMinimumSize = new Vector2(110f, 50f),
+            CustomMinimumSize = new Vector2(110f, 52f),
             FocusMode = FocusModeEnum.All,
         };
-        TrainModeStyle.StyleActionButton(_rightBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 50f);
+        TrainModeStyle.StyleActionButton(_rightBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 52f);
         _rightBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
         {
             if (!_busy && !_closed)
@@ -347,14 +357,14 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         vbox.AddChild(_emptyHintLabel);
 
         var results = TrainModeStyle.AddResultsScroll(vbox);
-        _comparisonTable = new NComparisonSummaryTable();
+        _comparisonTable = new NComparisonSummaryTable(TablePresentationContext.Refight);
         results.AddChild(_comparisonTable);
 
-        _rangeStrip = new NOutcomeRangeStrip();
+        _rangeStrip = new NOutcomeRangeStrip(context: TablePresentationContext.Refight);
         results.AddChild(_rangeStrip);
 
         _historyTable = new NTrialHistoryTable(
-            showCandidateColumn: true,
+            showCandidateColumn: false,
             showSourceColumn: true,
             onToggleCancelled: OnToggleCancelled);
         results.AddChild(_historyTable);
@@ -365,10 +375,21 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         string encounterId = ActiveTargetEncounterId;
         var practice = _snapshot.AltSeeds.History.Where(t => t.EncounterId == encounterId).ToList();
         SandboxRunSummary? real = _snapshot.RealOutcome?.EncounterId == encounterId ? _snapshot.RealOutcome : null;
-        var allWithReal = new List<SandboxRunSummary>();
+
+        // Build in true chronological order: pre-fight practice -> real fight -> post-fight refights.
+        var allWithReal = new List<SandboxRunSummary>(practice.Count + (real != null ? 1 : 0));
+        foreach (SandboxRunSummary p in practice)
+        {
+            if (p.SourceKind is not (TrialSourceKind.PostFightRefight or TrialSourceKind.PostFightSameSeed))
+                allWithReal.Add(p);
+        }
         if (real != null)
             allWithReal.Add(real);
-        allWithReal.AddRange(practice);
+        foreach (SandboxRunSummary p in practice)
+        {
+            if (p.SourceKind is TrialSourceKind.PostFightRefight or TrialSourceKind.PostFightSameSeed)
+                allWithReal.Add(p);
+        }
 
         SandboxRunSummary? latest = practice.LastOrDefault();
         _comparisonTable.UpdateGroups(allWithReal, highlightedTrial: latest);
@@ -391,6 +412,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             return;
         _snapshot.AltSeeds.SetTrialCancelled(summary, isCancelled);
         Core.RunStateRecorder.SetTrialCancelled(summary.TrialId, isCancelled);
+        Staging.PostCombatDebriefHost.RefreshAfterPracticeMutation(_snapshot.EncounterId, _snapshot.AltSeeds.History);
         RefreshResults();
     }
 
