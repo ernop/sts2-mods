@@ -47,6 +47,7 @@ internal static class TrainSpecialFightsChecks
 
         await VerifyWhatIfUiAsync(ctx, state, trainModeAsm);
         await VerifyScaledSingleEliteAsync(ctx, rm, trainModeAsm, isSandbox);
+        await VerifyScaledBossesAsync(ctx, rm, trainModeAsm, isSandbox);
         await VerifyActAll3SpawnAsync(
             ctx, rm, trainModeAsm, isSandbox,
             label: "Overgrowth Pair (No Scene)",
@@ -143,13 +144,27 @@ internal static class TrainSpecialFightsChecks
                 List<string> items = Enumerable.Range(0, targetSelect.ItemCount)
                     .Select(i => targetSelect.GetItemText(i))
                     .ToList();
+                int bossIdx = items.FindIndex(t => t.StartsWith("Act Boss: ", StringComparison.Ordinal));
                 int eliteCount = items.Count(t => t.StartsWith("Elite: ", StringComparison.Ordinal));
                 int pairCount = items.Count(t => t.StartsWith("Multi-Elite (2): ", StringComparison.Ordinal));
                 int all3Idx = items.FindIndex(t => t.StartsWith("Multi-Elite (All 3): ", StringComparison.Ordinal));
 
+                ctx.Assert(bossIdx >= 0, "Missing 'Act Boss: ...' target in What-If dropdown");
                 ctx.Assert(eliteCount >= 3, $"Expected >=3 single elites in What-If dropdown, got {eliteCount}");
                 ctx.Assert(pairCount == 3, $"Expected 3 multi-elite pairs for 3-elite act, got {pairCount}");
                 ctx.Assert(all3Idx >= 0, "Missing 'Multi-Elite (All 3): ...' target in What-If dropdown");
+
+                if (bossIdx >= 0 && hpSelect != null && hpSelect.ItemCount == 5)
+                {
+                    targetSelect.Select(bossIdx);
+                    targetSelect.EmitSignal(OptionButton.SignalName.ItemSelected, (long)bossIdx);
+                    hpSelect.Select(4); // 5x HP
+                    hpSelect.EmitSignal(OptionButton.SignalName.ItemSelected, 4L);
+                    await LiveVerifyContext.AwaitFrames(panel, 2);
+                    Control? bossPortrait = LiveVerifyContext.FindControlByName(panel, "TrainModeWhatIfTargetPortrait");
+                    ctx.Assert(bossPortrait != null && bossPortrait.Visible,
+                        "Act Boss target at 5x HP should display visible portrait frame");
+                }
 
                 if (all3Idx >= 0)
                 {
@@ -219,6 +234,103 @@ internal static class TrainSpecialFightsChecks
 
         if (await ctx.WaitUntilAsync(() => task.IsCompleted, 10000, "3x HP elite sandbox teardown"))
             await task;
+    }
+
+    private static async Task VerifyScaledBossesAsync(
+        LiveVerifyContext ctx,
+        RunManager rm,
+        Assembly trainModeAsm,
+        Func<bool> isSandbox)
+    {
+        ctx.LogInfo("SpecialFights Boss A: 5x HP Act Boss (Vantom)");
+        EncounterModel vantomEnc = ModelDb.Encounter<VantomBoss>().CanonicalInstance;
+        int expectedVantom5x = ModelDb.Monster<Vantom>().CanonicalInstance.MinInitialHp * 5;
+
+        object vantomScenario = BuildScenario(
+            trainModeAsm,
+            new[] { vantomEnc },
+            hpMultiplier: 5m,
+            altSeed: "SPEC5XVANTOM",
+            encounterIdOverride: "VANTOM_BOSS@HP_5X",
+            targetName: "Vantom (5× HP)");
+
+        Task vantomTask = LaunchScenario(trainModeAsm, vantomScenario);
+        if (await ctx.WaitUntilAsync(() => vantomTask.IsCompleted || (isSandbox() && CombatManager.Instance.IsInProgress),
+                12000, "5x HP Vantom Boss sandbox to start"))
+        {
+            if (!vantomTask.IsCompleted)
+            {
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                CombatState? cs = (rm.DebugOnlyGetState()?.CurrentRoom as CombatRoom)?.CombatState;
+                Creature? boss = cs?.Enemies.FirstOrDefault();
+                ctx.Assert(boss != null && boss.MaxHp == expectedVantom5x && boss.CurrentHp == expectedVantom5x,
+                    $"5x HP Vantom expected {expectedVantom5x}/{expectedVantom5x}, got {boss?.CurrentHp ?? -1}/{boss?.MaxHp ?? -1}");
+
+                Label? banner = LiveVerifyContext.FindControlByName(NRun.Instance!.GlobalUi, "TrainModeSandboxBannerLabel") as Label;
+                ctx.Assert(banner != null && banner.Text.Contains("5× HP", StringComparison.Ordinal),
+                    $"Expected Boss banner to mention '5× HP', got '{banner?.Text ?? "<null>"}'");
+
+                ctx.SaveDebugScreenshot(NRun.Instance!, "special_5x_boss");
+                ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
+                    "TrainModeEndSandboxButton (5x Vantom boss)");
+            }
+            else
+            {
+                ctx.Fail("5x HP Vantom boss sandbox exited before combat started");
+            }
+
+            if (await ctx.WaitUntilAsync(() => vantomTask.IsCompleted, 10000, "5x HP Vantom boss teardown"))
+                await vantomTask;
+        }
+
+        ctx.LogInfo("SpecialFights Boss B: 2x HP multi-phase Boss (Test Subject Phase 1 -> Phase 2 revive)");
+        EncounterModel tsEnc = ModelDb.Encounter<TestSubjectBoss>().CanonicalInstance;
+        TestSubject canonicalTs = (TestSubject)ModelDb.Monster<TestSubject>().CanonicalInstance;
+        int expectedPhase1 = canonicalTs.FirstFormHp * 2;
+        int expectedPhase2 = canonicalTs.SecondFormHp * 2;
+
+        object tsScenario = BuildScenario(
+            trainModeAsm,
+            new[] { tsEnc },
+            hpMultiplier: 2m,
+            altSeed: "SPEC2XTESTSUBJ",
+            encounterIdOverride: "TEST_SUBJECT_BOSS@HP_2X",
+            targetName: "Test Subject (2× HP)");
+
+        Task tsTask = LaunchScenario(trainModeAsm, tsScenario);
+        if (await ctx.WaitUntilAsync(() => tsTask.IsCompleted || (isSandbox() && CombatManager.Instance.IsInProgress),
+                12000, "2x HP Test Subject Boss sandbox to start"))
+        {
+            if (!tsTask.IsCompleted)
+            {
+                await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                CombatState? cs = (rm.DebugOnlyGetState()?.CurrentRoom as CombatRoom)?.CombatState;
+                Creature? ts = cs?.Enemies.FirstOrDefault(e => e.Monster is TestSubject);
+                ctx.Assert(ts != null && ts.MaxHp == expectedPhase1 && ts.CurrentHp == expectedPhase1,
+                    $"2x HP Test Subject Phase 1 expected {expectedPhase1}/{expectedPhase1}, got {ts?.CurrentHp ?? -1}/{ts?.MaxHp ?? -1}");
+
+                if (ts?.Monster is TestSubject liveTs && cs != null)
+                {
+                    await CreatureCmd.Kill(ts);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                    if (liveTs.NextMove != null)
+                        await liveTs.NextMove.PerformMove(cs.PlayerCreatures);
+                    await LiveVerifyContext.AwaitFrames(NRun.Instance!, 3);
+                    ctx.Assert(ts.IsAlive && ts.MaxHp == expectedPhase2 && ts.CurrentHp == expectedPhase2,
+                        $"2x HP Test Subject Phase 2 revive expected {expectedPhase2}/{expectedPhase2}, got {ts.CurrentHp}/{ts.MaxHp} (alive={ts.IsAlive})");
+                }
+
+                ctx.ClickButton(LiveVerifyContext.FindVisibleButtonByName(NRun.Instance, "TrainModeEndSandboxButton"),
+                    "TrainModeEndSandboxButton (2x Test Subject boss)");
+            }
+            else
+            {
+                ctx.Fail("2x HP Test Subject boss sandbox exited before combat started");
+            }
+
+            if (await ctx.WaitUntilAsync(() => tsTask.IsCompleted, 10000, "2x HP Test Subject boss teardown"))
+                await tsTask;
+        }
     }
 
     private static async Task VerifyOvergrowthAll3AndWrigglersAsync(

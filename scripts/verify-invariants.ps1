@@ -712,6 +712,7 @@ $runnerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/Detache
 $specialPatchText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SpecialFightPatches.cs"))
 if ($whatIfUiText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
     $stagingUiText -notmatch 'TrainModeStagingEnemyHpSelect' -or
+    $stagingUiText -notmatch 'TrainModeStagingOtherFightsBtn' -or
     $refightUiText -notmatch 'TrainModeRefightEnemyHpSelect' -or
     $runnerText -notmatch 'SpecialFightSession\.Clear\(\)' -or
     $specialPatchText -notmatch 'ScaleMonsterHpForMultiplayer' -or
@@ -724,6 +725,12 @@ if ($whatIfUiText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
 $decimSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment"))
 if ($decimSrc -notmatch 'ScaleHpForMultiplayer\(MaxInitialHp') {
     Write-Host "FAIL  DecimillipedeSegment.AfterAddedToRoom HP clamping changed in sts2.dll — audit SpecialFightPatches"
+    $fail = 1
+    $refightOk = $false
+}
+$testSubjSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Monsters.TestSubject"))
+if ($testSubjSrc -notmatch 'ScaleHpForMultiplayer\(baseRespawnHp') {
+    Write-Host "FAIL  TestSubject.Revive HP scaling changed in sts2.dll — audit SpecialFightPatches"
     $fail = 1
     $refightOk = $false
 }

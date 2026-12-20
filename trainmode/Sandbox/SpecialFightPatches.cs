@@ -133,14 +133,21 @@ internal static class SpecialFightSession
 [HarmonyPatch(typeof(Creature), "ScaleMonsterHpForMultiplayer")]
 internal static class Creature_ScaleMonsterHpForMultiplayer_SpecialFightPatch
 {
-    private static void Postfix(Creature __instance)
+    private static void Prefix(Creature __instance, out int __state)
+    {
+        __state = __instance.MaxHp;
+    }
+
+    private static void Postfix(Creature __instance, int __state)
     {
         if (!SandboxSession.IsCurrent || SpecialFightSession.ActiveEnemyHpMultiplier <= 1m)
             return;
         if (__instance.Side != CombatSide.Enemy)
             return;
 
-        int scaled = SpecialFightLogic.ScaleHp(__instance.MaxHp, SpecialFightSession.ActiveEnemyHpMultiplier);
+        // Scale from pre-call MaxHp so a future vanilla change removing `if (playerCount != 1)`
+        // before calling ScaleHpForMultiplayer can never double-scale single-player sandbox HP.
+        int scaled = SpecialFightLogic.ScaleHp(__state, SpecialFightSession.ActiveEnemyHpMultiplier);
         __instance.SetMaxHpInternal(scaled);
         __instance.SetCurrentHpInternal(scaled);
     }

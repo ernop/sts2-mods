@@ -506,6 +506,21 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(summaryTitle, TrainModeStyle.SizeSectionHeader, TrainModeStyle.Gold, bold: true, titleFont: true);
         summaryHeaderRow.AddChild(summaryTitle);
 
+        if (TrainModeConfig.WhatIfSimEnabled && isCombat)
+        {
+            _otherFightsBtn = new Button
+            {
+                Name = "TrainModeStagingOtherFightsBtn",
+                Text = "Other Fights...",
+                TooltipText = "Simulate this deck against the act boss, elites, multi-elites, or scaled HP fights.",
+                CustomMinimumSize = new Vector2(156f, 38f),
+                FocusMode = FocusModeEnum.All,
+            };
+            TrainModeStyle.StyleActionButton(_otherFightsBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 12, padV: 4);
+            _otherFightsBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnOtherFightsPressed));
+            summaryHeaderRow.AddChild(_otherFightsBtn);
+        }
+
         if (_lastCardChoice != null && isCombat)
         {
             _lastChoiceBtn = new Button
@@ -519,20 +534,6 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
             TrainModeStyle.StyleActionButton(_lastChoiceBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 12, padV: 4);
             _lastChoiceBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnLastCardChoicePressed));
             summaryHeaderRow.AddChild(_lastChoiceBtn);
-        }
-        else if (TrainModeConfig.WhatIfSimEnabled && isCombat)
-        {
-            _otherFightsBtn = new Button
-            {
-                Name = "TrainModeStagingOtherFightsBtn",
-                Text = "Other Fights...",
-                TooltipText = "Simulate this deck against bosses, elites, multi-elites, or scaled HP fights.",
-                CustomMinimumSize = new Vector2(156f, 38f),
-                FocusMode = FocusModeEnum.All,
-            };
-            TrainModeStyle.StyleActionButton(_otherFightsBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 38f, radius: 6, padH: 12, padV: 4);
-            _otherFightsBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(OnOtherFightsPressed));
-            summaryHeaderRow.AddChild(_otherFightsBtn);
         }
 
         _scopeBar = new NMatchScopeBar(compact: false);
@@ -650,23 +651,18 @@ internal sealed partial class NStagingScreen : Control, IOverlayScreen
 
     private void OnOtherFightsPressed()
     {
-        if (_busy || _room is not CombatRoom cr)
+        if (_busy || _room is not CombatRoom)
             return;
 
         Player? me = LocalContext.GetMe(_runState);
         int hp = me?.Creature.CurrentHp ?? 1;
-        var pinned = new WhatIfTarget(
-            $"This Staged Fight: {GetRoomTitle(_room)}",
-            IsRandomWeighted: false,
-            FixedEncounterId: cr.Encounter.CanonicalInstance.Id.Entry,
-            WeightedPool: null);
 
         var session = new WhatIfDecisionSession(
             $"Current Deck (Floor {_runState.TotalFloor.ToString(CultureInfo.InvariantCulture)})",
             _altSeeds,
             new[] { new WhatIfCandidate("Current Deck", Array.Empty<HypotheticalMutation>(), "Current loadout") },
             hp,
-            pinnedPrimaryTarget: pinned,
+            pinnedPrimaryTarget: null,
             onClosedCallback: RefreshSummary)
         {
             SelectedHpMultiplierIndex = _selectedHpMultiplierIndex,
