@@ -542,7 +542,9 @@ internal static class TrainModeLiveScenario
                             List<string> labels = CollectVisibleLabelTexts(compTable);
                             labels.AddRange(CollectVisibleLabelTexts(rangeStrip));
                             labels.AddRange(CollectVisibleLabelTexts(trialTable));
-                            ctx.Assert(labels.Contains("0x") && labels.Any(t => t.Contains("1 stopped", StringComparison.Ordinal)),
+                            ctx.Assert(labels.Contains("Wins / finished") && labels.Contains("Stopped") &&
+                                labels.Any(t => t.Contains("1 stopped", StringComparison.Ordinal)) &&
+                                !labels.Any(t => t.Contains(" / 1", StringComparison.Ordinal)),
                                 $"Section {secIdx} counted a stopped fight as a completed sample ({string.Join(" | ", labels)})");
                             foreach (string? forbidden in new[] { whatIfAltSeed, whatIfAltSeed2 })
                             {
@@ -570,6 +572,7 @@ internal static class TrainModeLiveScenario
                                    scopedTexts.Any(t => string.Equals(t, "Practice", StringComparison.Ordinal)),
                             $"WhatIf Exact scope should display 'Src' header and 'Practice' badge (saw: {string.Join(" | ", scopedTexts)})");
 
+                        await TrainSimulatorChecks.VerifyResultsJumpAsync(ctx, panel);
                         ctx.SaveDebugScreenshot(panel, "whatif_multi_target");
                     }
 

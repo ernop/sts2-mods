@@ -63,7 +63,7 @@ internal sealed partial class NSimulatorResults : PanelContainer
 
         _emptyHintLabel = new Label
         {
-            Text = "No simulations logged yet.",
+            Text = "No fights with this starting HP and potion belt.",
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -130,6 +130,9 @@ internal sealed partial class NSimulatorResults : PanelContainer
         SandboxRunSummary? latestTrial = sessionHistory.LastOrDefault();
         List<(string TargetKey, string TargetName, List<SandboxRunSummary> Trials)> groups =
             TrialTableLogic.GroupByTarget(displayed);
+        // Keep the latest opponent first, even if older history was appended.
+        if (latestTrial != null)
+            groups = groups.OrderByDescending(g => g.TargetKey == TrialTableLogic.GetTargetKey(latestTrial)).ToList();
 
         for (int idx = 0; idx < groups.Count; idx++)
         {

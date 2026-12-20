@@ -10,6 +10,7 @@ using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
+using MegaCrit.Sts2.Core.Unlocks;
 using TrainMode.Core;
 
 namespace TrainMode.Sandbox;
@@ -68,8 +69,10 @@ internal static class HistoricalRunStateBuilder
         }
         sp.RelicGrabBag = preview.RelicGrabBag.ToSerializable();
         var acts = history.Acts.Select(id => ModelDb.GetById<ActModel>(id).ToMutable()).ToList();
+        // History has no map. Synthetic rooms need a starting Ancient even on a
+        // profile without the corresponding epoch. The player's unlocks stay intact.
         foreach (var act in acts)
-            act.GenerateRooms(rng.UpFront, unlocks, isMultiplayer: false, isBlitz: history.GameMode == GameMode.Blitz);
+            act.GenerateRooms(rng.UpFront, UnlockState.all, isMultiplayer: false, isBlitz: history.GameMode == GameMode.Blitz);
         var save = new SerializableRun
         {
             SchemaVersion = SaveManager.Instance.GetLatestSchemaVersion<SerializableRun>(),

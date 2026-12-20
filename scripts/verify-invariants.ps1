@@ -660,6 +660,10 @@ $portraitText = [IO.File]::ReadAllText((Join-Path $root "trainmode/UI/MonsterPor
 $adjustText = [IO.File]::ReadAllText((Join-Path $root "trainmode/WhatIf/NStateAdjustmentStrip.cs"))
 $historyText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/HistoricalRunStateBuilder.cs"))
 if ($pickerText -notmatch 'TrainModeWhatIfTargetSelect' -or $pickerText -notmatch 'view.Intersects' -or
+    $pickerText -notmatch 'frame\.IsVisibleInTree\(\)' -or
+    $portraitText -notmatch 'Resized, Callable\.From\(TryPopulate\), \(uint\)GodotObject\.ConnectFlags\.Deferred' -or
+    $swapperText -notmatch '(?s)HostScene\.Visible = false;.*?Profile\.Mount\(\)' -or
+    $swapperText -notmatch '(?s)DetachAndRescuePoolables\(sandbox\).*?sandbox\.Free\(\).*?saved\.RunManagerFields.*?saved\.Profile\.Restore\(\).*?saved\.HostScene\.Visible = saved\.RealVisible' -or
     $whatIfUiText -notmatch 'ActionButtonRole\.SafeTest' -or
     $runnerText -notmatch '(?s)EnterSandboxAsync\(saved, prep\).*?SandboxSanitizer.PrepareRoom\(prep, scenario\).*?SpecialFightSession.Activate' -or
     $whatIfUiText -notmatch '(?s)_modal.RemoveChild\(this\).*?_modal.Clear\(\).*?RunAsync\(scenario\).*?_modal.Add\(this\)' -or
@@ -677,7 +681,14 @@ if ($pickerText -notmatch 'TrainModeWhatIfTargetSelect' -or $pickerText -notmatc
 # Modal precedence, native ownership, saved inventory, and cache lifecycle relied on by Training Mode.
 $simulatorContracts = @{
     "Nodes.Screens.ScreenContext.ActiveScreenContext" = @('(?s)OpenModal.*?MainMenu.*?submenuStack.Peek\(\).*?NMapScreen.Instance.IsOpen.*?NOverlayStack.Instance.Peek\(')
-    "Nodes.Screens.Map.NMapScreen" = @('(?s)void Close\(bool animateOut.*?IsOpen = false.*?ActiveScreenContext.Instance.Update', '(?s)NMapScreen Open\(bool isOpenedFromTopBar.*?IsOpen = true.*?_targetDragPos =.*?ActiveScreenContext.Instance.Update')
+    "Nodes.Screens.Map.NMapScreen" = @(
+        '(?s)void Close\(bool animateOut.*?IsOpen = false.*?ActiveScreenContext.Instance.Update',
+        '(?s)NMapScreen Open\(bool isOpenedFromTopBar.*?IsOpen = true.*?_targetDragPos =.*?ActiveScreenContext.Instance.Update',
+        '(?s)void _Notification\(int what\).*?RunManager.Instance.MapSelectionSynchronizer.PlayerVoteChanged -=',
+        '(?s)void OnVisibilityChanged\(\).*?RunManager.Instance.InputSynchronizer.StartOverridingCursorPositioning',
+        'NAncientMapPoint.Create\(map.StartingMapPoint, this, act.Ancient, _runState\)')
+    "Nodes.Screens.MainMenu.NSubmenu" = @('(?s)void OnScreenVisibilityChange\(\).*?base.Visible.*?OnSubmenuShown\(\)')
+    "Models.ActModel" = @('_rooms.Ancient = rng.NextItem\(GetUnlockedAncients\(unlockState\)')
     "Nodes.CommonUi.NModalContainer" = @('(?s)OpenModal = \(IScreenContext\)modalToCreate.*?AddBlockingScreen', '(?s)void Clear\(\).*?GetChildren\(\).*?QueueFreeSafely\(\).*?OpenModal = null.*?RemoveBlockingScreen', 'void ClearIfOpen\(Node node\)')
     "Nodes.Screens.RunHistoryScreen.NRunHistory" = @('(?s)RefreshAndSelectRun\(int index\).*?DisplayRun\(readSaveResult.SaveData\).*?_outOfDateVisual.Visible = true', '_history = history;', '_selectedPlayerIcon = playerIcon;', 'playerIcon.Player.Character')
     "Nodes.Screens.GameOverScreen.NGameOverScreen" = @('IOverlayScreen', '(?s)void AfterOverlayShown\(\).*?base.Visible = true', '(?s)void AfterOverlayHidden\(\).*?base.Visible = false')

@@ -38,6 +38,17 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     private Button _simFreshBtn = null!;
     private Button _simReplayBtn = null!;
     private Button _closeBtn = null!;
+    private readonly ScrollContainer _scroll = new()
+    {
+        Name = "TrainModeSimulatorScroll", SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true,
+        HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+    };
+    private readonly Label _latest = new()
+    {
+        Name = "TrainModeLatestResult", ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+        SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalAlignment = VerticalAlignment.Center,
+    };
+    private Button _jump = null!;
     private Label _errorLabel = null!;
     private NShopPackageBuilder? _shopBuilder;
     private bool _busy;
@@ -148,15 +159,15 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         var centerMargin = new MarginContainer
         {
-            AnchorLeft = 0.025f,
-            AnchorTop = 0.04f,
-            AnchorRight = 0.975f,
-            AnchorBottom = 0.96f,
+            AnchorRight = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = 32f, OffsetRight = -32f,
+            OffsetTop = _modal == null ? 74f : 32f, OffsetBottom = -16f,
         };
         AddChild(centerMargin);
 
         var frame = new PanelContainer();
-        TrainModeStyle.StyleFramePanel(frame, TrainModeStyle.FrameBorder, radius: 10, padH: 20, padV: 16);
+        TrainModeStyle.StyleFramePanel(frame, TrainModeStyle.FrameBorder, radius: 10, padH: 18, padV: 12);
         centerMargin.AddChild(frame);
 
         var rootVbox = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -171,41 +182,48 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         var titleLbl = new Label
         {
             Text = _session.ScreenTitle,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            VerticalAlignment = VerticalAlignment.Center,
+            TooltipText = _session.ScreenTitle,
             ClipText = true,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         TrainModeStyle.ApplyLabelStyle(titleLbl, TrainModeStyle.SizePageTitle, TrainModeStyle.Gold, bold: true, titleFont: true);
         topRow.AddChild(titleLbl);
+        void FitTitle()
+        {
+            float textWidth = titleLbl.GetThemeFont("font").GetStringSize(titleLbl.Text,
+                HorizontalAlignment.Left, -1, titleLbl.GetThemeFontSize("font_size")).X;
+            titleLbl.CustomMinimumSize = new Vector2(Math.Min(MathF.Ceiling(textWidth) + 4f, topRow.Size.X / 3f), 0);
+        }
+        topRow.Resized += FitTitle;
+        TrainModeStyle.ApplyLabelStyle(_latest, TrainModeStyle.SizeTableCell, TrainModeStyle.Cream, bold: true);
+        topRow.AddChild(_latest);
+        _jump = NPickerPopup.Action("Results", JumpToSection, "TrainModeResultsJump");
+        _jump.CustomMinimumSize = new Vector2(116, 40);
+        topRow.AddChild(_jump);
 
         _closeBtn = new Button
         {
             Name = "TrainModeWhatIfClose",
-            Text = "Close & Return",
-            CustomMinimumSize = new Vector2(168f, 40f),
+            Text = "Close",
+            CustomMinimumSize = new Vector2(108f, 40f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_closeBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeCaption, minHeight: 40f, radius: 6, padH: 14, padV: 4);
         _closeBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!_busy) ClosePanel(); }));
         topRow.AddChild(_closeBtn);
 
-        var scroll = new ScrollContainer
-        {
-            SizeFlagsVertical = SizeFlags.ExpandFill, FollowFocus = true,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-        };
-        rootVbox.AddChild(scroll);
+        rootVbox.AddChild(_scroll);
         var content = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", 10);
-        scroll.AddChild(content);
+        _scroll.AddChild(content);
 
         bool hasShop = _session.ShopCatalog != null;
         bool hasChoiceSection = hasShop || _session.CardChoices || _session.Candidates.Count > 1;
         if (hasChoiceSection)
         {
             var choiceCard = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            TrainModeStyle.StyleCardPanel(choiceCard, TrainModeStyle.CardBorder, radius: 8, padH: 14, padV: 12);
+            TrainModeStyle.StyleCardPanel(choiceCard, TrainModeStyle.CardBorder, radius: 8, padH: 14, padV: 6);
             content.AddChild(choiceCard);
 
             var choiceVbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -254,10 +272,11 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     int idx = i;
                     WhatIfCandidate c = _session.Candidates[i];
                     Texture2D? portrait = c.PreviewCard?.Portrait;
+                    string label = TrialTableLogic.ChoiceName(c.Label);
                     var btn = new Button
                     {
                         Name = $"TrainModeWhatIfCandidateBtn_{idx}",
-                        Text = string.IsNullOrEmpty(c.DetailNote) ? c.Label : $"{c.Label} ({c.DetailNote})",
+                        Text = string.IsNullOrEmpty(c.DetailNote) ? label : $"{label} ({c.DetailNote})",
                         Icon = portrait,
                         ExpandIcon = portrait != null,
                         ToggleMode = true,
@@ -283,9 +302,6 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         var controlVbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         controlVbox.AddThemeConstantOverride("separation", 10);
         controlCard.AddChild(controlVbox);
-
-        if (hasChoiceSection)
-            controlVbox.AddChild(NPickerPopup.LabelFor("Simulate a Fight With This Choice", TrainModeStyle.Gold));
 
         var actionBar = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         actionBar.AddThemeConstantOverride("separation", 18);
@@ -326,6 +342,31 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         _results = new NSimulatorResults(this, _runState, _session);
         content.AddChild(_results);
+        var bar = _scroll.GetVScrollBar();
+        bar.ValueChanged += _ => UpdateJump();
+        bar.Changed += UpdateJump;
+        content.SortChildren += UpdateJump;
+    }
+
+    private bool AtResults
+    {
+        get
+        {
+            var bar = _scroll.GetVScrollBar();
+            return bar.Value > 0 && bar.Value + 1 >= Math.Min(_results.Position.Y, bar.MaxValue - bar.Page);
+        }
+    }
+
+    private void UpdateJump()
+    {
+        var bar = _scroll.GetVScrollBar();
+        _jump.Visible = _latest.Text.Length > 0 && bar.MaxValue > bar.Page;
+        _jump.Text = AtResults ? "Setup" : "Results";
+    }
+
+    private void JumpToSection()
+    {
+        _scroll.ScrollVertical = AtResults ? 0 : (int)Math.Ceiling(_results.Position.Y);
     }
 
     private void AdjustmentsChanged()
@@ -368,6 +409,12 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             _simReplayBtn.TooltipText = "Replay using the last practice seed (excluded from fresh stats).";
 
         _results.Refresh(sessionHistory);
+        // Keep the actual roll and choice visible even when the controls now describe the next fight.
+        var last = sessionHistory.LastOrDefault();
+        _latest.Text = last == null ? "" : TrialTableLogic.FormatLatestResult(last);
+        _latest.TooltipText = _latest.Text;
+        if (last != null) _latest.AddThemeColorOverride("font_color", TrainModeStyle.OutcomeColor(last));
+        UpdateJump();
     }
 
     private async Task<SandboxRunSummary> RunDetachedAsync(SandboxScenario scenario)
@@ -477,6 +524,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simFreshBtn.Disabled = disabled;
         _simReplayBtn.Disabled = disabled;
         _closeBtn.Disabled = disabled;
+        _jump.Disabled = disabled;
         _targets.SetDisabled(disabled);
         _cards?.SetDisabled(disabled);
         _adjustments.SetDisabled(disabled);

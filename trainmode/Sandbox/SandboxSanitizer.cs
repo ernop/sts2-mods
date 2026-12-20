@@ -109,7 +109,8 @@ internal static class SandboxSanitizer
             if (scenario.TargetAct!.Index < 0)
                 throw new InvalidOperationException($"Target act {scenario.TargetAct.Id.Entry} has no valid act index.");
             Rng actRng = new RunRngSet(altSeed).UpFront;
-            UnlockState unlocks = UnlockState.FromSerializable(save.Players[0].UnlockState);
+            // The challenge map is synthetic even when this act is still locked.
+            UnlockState unlocks = UnlockState.all;
             bool isBlitz = save.GameMode == GameMode.Blitz;
             if (save.Acts.Count <= scenario.TargetAct.Index)
             {

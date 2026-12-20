@@ -67,6 +67,34 @@ internal static class TrainSimulatorChecks
         return panel.FindChildren("TrainModeTargetRow_*", "Button", true, false).OfType<Button>().ToArray();
     }
 
+    internal static async Task VerifyResultsJumpAsync(LiveVerifyContext ctx, Control panel)
+    {
+        var latest = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeLatestResult")!;
+        var title = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSectionTitle")!;
+        var scroll = (ScrollContainer)LiveVerifyContext.FindControlByName(panel, "TrainModeSimulatorScroll")!;
+        var jump = Find(panel, "TrainModeResultsJump");
+        var start = latest.GetGlobalRect();
+        var practice = Find(panel, "TrainModeWhatIfSimFresh")!;
+        var adjustments = LiveVerifyContext.FindControlByName(panel, "TrainModeStateAdjustments")!;
+        var view = scroll.GetGlobalRect();
+        ctx.LogInfo($"Reward viewport {view.Size}, launch {practice.GetGlobalRect()}, adjustments {adjustments.GetGlobalRect()}, header result {start}");
+        ctx.Assert(view.Encloses(practice.GetGlobalRect()) && view.Encloses(adjustments.GetGlobalRect()),
+            "Reward choices displaced the fight or starting controls below the visible area");
+        ctx.Assert(latest.Text.Contains("Stopped", StringComparison.Ordinal) &&
+            latest.Text.Contains(title.Text, StringComparison.Ordinal) && start.HasArea() &&
+            panel.GetGlobalRect().Encloses(start) && start.End.Y <= scroll.GlobalPosition.Y,
+            $"Latest result missing or outside the fixed header: {latest.Text}, {start}");
+        if (scroll.GetVScrollBar().MaxValue <= scroll.GetVScrollBar().Page) return;
+        if (!ctx.ClickButton(jump, "Results from card rewards")) return;
+        await LiveVerifyContext.AwaitFrames(panel, 2);
+        ctx.Assert(scroll.GetGlobalRect().Encloses(title.GetGlobalRect()) && jump!.Text == "Setup" &&
+            latest.GetGlobalRect() == start, "Latest target was offscreen or the result moved with the cards");
+        ctx.SaveDebugScreenshot(panel, "simulator_results");
+        ctx.ClickButton(jump, "Return to setup");
+        await LiveVerifyContext.AwaitFrames(panel, 2);
+        ctx.Assert(scroll.ScrollVertical == 0 && jump!.Text == "Results", "Setup did not return to the choices");
+    }
+
     internal static void CheckPortrait(LiveVerifyContext ctx, Control frame)
     {
         ctx.Assert(frame.Size.X >= 160 && frame.Size.Y >= 104, "Selected portrait too small");
@@ -91,6 +119,15 @@ internal static class TrainSimulatorChecks
         if (!ctx.Assert(panel?.Name == "TrainModeWhatIfPanel", "Map simulator did not own the modal")) return;
         await LiveVerifyContext.AwaitFrames(panel!, 3);
         ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Map simulator above map");
+        var startingHp = (Label)LiveVerifyContext.FindControlByName(panel, "TrainModeStartingHp")!;
+        string originalHp = startingHp.Text;
+        ctx.Assert(Find(panel!, "TrainModeHpStep1")!.Disabled && Find(panel!, "TrainModeHpReset")!.Disabled,
+            "Full-health practice enabled an ineffective increase or reset");
+        ctx.ClickButton(Find(panel!, "TrainModeHpStep-1"), "Reduce practice HP by one");
+        ctx.Assert(startingHp.Text != originalHp && !Find(panel!, "TrainModeHpStep1")!.Disabled,
+            "Single HP adjustment did not affect the preview");
+        ctx.ClickButton(Find(panel!, "TrainModeHpStep1"), "Restore one HP");
+        ctx.Assert(startingHp.Text == originalHp, "Single HP adjustment did not reverse");
         ctx.ClickButton(Find(panel!, "TrainModeHpStep-5"), "Reduce practice HP");
         ctx.ClickButton(Find(panel!, "TrainModeHpReset"), "Reset practice HP");
         var potion = PotionFactory.GetPotionOptions(me).First();
@@ -101,7 +138,29 @@ internal static class TrainSimulatorChecks
         ctx.ClickButton(Find(panel!, "TrainModeAddPotion"), "Reopen potion picker");
         ctx.ClickButton(Find(panel!, option), "Restore test potion");
         var rows = OpenTargets(ctx, panel!);
+        var search = (LineEdit)LiveVerifyContext.FindControlByName(panel, "TrainModeTargetSearch")!;
+        var empty = LiveVerifyContext.FindControlByName(panel, "TrainModeTargetEmpty")!;
+        void Filter(string text)
+        {
+            search.Text = text;
+            search.EmitSignal(LineEdit.SignalName.TextChanged, text);
+        }
+        Filter("NO_SUCH_ENCOUNTER");
+        await LiveVerifyContext.AwaitFrames(panel!, 2);
+        ctx.Assert(empty.IsVisibleInTree() && rows.All(r => !r.IsVisibleInTree()) &&
+            panel!.FindChildren("TrainModeTargetImage_*", "Panel", true, false).All(p => p.GetChildCount() == 0),
+            "Empty search kept old opponents or portraits");
+        Filter("glory ALL   3");
+        await LiveVerifyContext.AwaitFrames(panel!, 3);
         var triple = rows.Last(b => b.Text.StartsWith("Multi-Elite (All 3)", StringComparison.Ordinal));
+        ctx.Assert(!empty.Visible && triple.IsVisibleInTree() && rows.Count(r => r.IsVisibleInTree()) == 1,
+            "Search failed to combine act and fight terms");
+        ctx.SaveDebugScreenshot(panel!, "simulator_target_search");
+        search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
+        ctx.Assert(!search.IsVisibleInTree() && Find(panel!, "TrainModeWhatIfTargetSelect")!.Text.Contains(triple.Text),
+            "Submitting a unique fight did not select it");
+        OpenTargets(ctx, panel!);
+        ctx.Assert(search.Text == "" && rows.All(r => r.IsVisibleInTree()), "Search persisted across picker opens");
         ctx.ClickButton(triple, "Glory triple");
         ctx.ClickButton(Find(panel!, "TrainModeWhatIfSimFresh"), "Simulate from map");
         if (!await ctx.WaitUntilAsync(() => NRun.Instance?.GlobalUi.MapScreen != map && CombatManager.Instance.IsInProgress,
@@ -132,6 +191,12 @@ internal static class TrainSimulatorChecks
         var type = mod.GetType("TrainMode.Sandbox.SandboxProfile", true)!;
         var profile = Activator.CreateInstance(type, nonPublic: true)!;
         var memory = (SaveManager)AccessTools.Field(type, "_practice").GetValue(profile)!;
+        int hostTransitions = 0;
+        void CheckHistoryProfile()
+        {
+            ctx.Assert(ReferenceEquals(SaveManager.Instance, memory), "History visibility queried the practice profile");
+            hostTransitions++;
+        }
         if (ReferenceEquals(memory, original)) throw new InvalidOperationException("History fixture requires a private profile.");
         SaveManager.MockInstanceForTesting(memory);
         try
@@ -178,6 +243,7 @@ internal static class TrainSimulatorChecks
             if (!ctx.ClickButton(Find(menu, "TrainModeWhatIfButton"), "History simulator")) return;
             var panel = (Control)NModalContainer.Instance!.OpenModal!;
             ctx.AssertActiveScreen(s => ReferenceEquals(s, panel), "Past run simulator");
+            menu.VisibilityChanged += CheckHistoryProfile;
             ctx.ClickButton(Find(panel, "TrainModeWhatIfSimFresh"), "Simulate recorded defeat");
             if (!await ctx.WaitUntilAsync(() => NRun.Instance != null && CombatManager.Instance.IsInProgress,
                     20000, "Detached past-run combat")) return;
@@ -194,6 +260,7 @@ internal static class TrainSimulatorChecks
             ctx.ClickButton(Find(NRun.Instance!, "TrainModeEndSandboxButton"), "End history trial");
             if (!await ctx.WaitUntilAsync(() => NModalContainer.Instance?.OpenModal == (IScreenContext)panel,
                     20000, "Return to history simulator")) return;
+            ctx.Assert(hostTransitions == 2, "Expected one history suspension and one restoration");
             ctx.ClickButton(Find(panel, "TrainModeWhatIfClose"), "Close history simulator");
             await LiveVerifyContext.AwaitFrames(menu, 2);
             ctx.Assert(NGame.Instance!.MainMenu == menu && ActiveScreenContext.Instance.IsCurrent(screen) &&
@@ -203,6 +270,7 @@ internal static class TrainSimulatorChecks
         }
         finally
         {
+            menu.VisibilityChanged -= CheckHistoryProfile;
             if (menu.SubmenuStack.Peek() is NRunHistory) menu.SubmenuStack.Pop();
             if (previous == null) SaveManager.ClearInstanceForTesting();
             else SaveManager.MockInstanceForTesting(previous);

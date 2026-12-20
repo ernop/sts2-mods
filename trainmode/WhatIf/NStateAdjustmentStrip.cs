@@ -23,7 +23,7 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
     private readonly Label _hp = NPickerPopup.LabelFor("", TrainModeStyle.Cream);
     private readonly Label _slots = NPickerPopup.LabelFor("", TrainModeStyle.LightSlate);
     private readonly HBoxContainer _icons = new();
-    private readonly List<Button> _hpButtons = new();
+    private readonly List<(int Step, Button Button)> _hpButtons = new();
     private readonly Button _resetBtn;
     private readonly Button _add;
     private readonly NPickerPopup _picker;
@@ -43,22 +43,20 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
         _player = player;
         _changed = changed;
         TrainModeStyle.StyleCardPanel(this, TrainModeStyle.CardBorder, radius: 8, padH: 12, padV: 6);
-        var body = new VBoxContainer();
-        AddChild(body);
-        body.AddChild(NPickerPopup.LabelFor("Starting State Adjustments", TrainModeStyle.Gold));
         var flow = new HFlowContainer();
         flow.AddThemeConstantOverride("h_separation", 28);
-        body.AddChild(flow);
+        flow.AddThemeConstantOverride("v_separation", 8);
+        AddChild(flow);
         var health = new HBoxContainer();
         health.AddThemeConstantOverride("separation", 6);
         flow.AddChild(health);
         _hp.Name = "TrainModeStartingHp";
         health.AddChild(_hp);
-        foreach (int step in new[] { -10, -5, 5, 10 })
+        foreach (int step in new[] { -10, -5, -1, 1, 5, 10 })
         {
             var stepBtn = NPickerPopup.Action(step.ToString("+0;-0"), () => Adjust(_session.HpOverride + step),
                 $"TrainModeHpStep{step}");
-            _hpButtons.Add(stepBtn);
+            _hpButtons.Add((step, stepBtn));
             health.AddChild(stepBtn);
         }
         _resetBtn = NPickerPopup.Action("Reset", () => Adjust(DefaultStartHp), "TrainModeHpReset");
@@ -132,10 +130,12 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
         if (!_session.UseHpOverride) _session.HpOverride = DefaultStartHp;
         string source = _session.Historical is { HasFloor: false } ? "Character base"
             : _session.Finished ? "Ending" : "Live";
-        _hp.Text = _session.HpOverride == OriginalHp
-            ? $"Starting HP   {source} {OriginalHp}/{MaxHp}"
-            : $"Starting HP   {source} {OriginalHp}/{MaxHp}   →   Adjusted {_session.HpOverride}/{MaxHp}";
-        foreach (Button btn in _hpButtons) btn.Disabled = _disabled;
+        bool changed = _session.HpOverride != OriginalHp;
+        _hp.Text = $"Starting HP   {_session.HpOverride}/{MaxHp}" + (changed ? $"   ({source} {OriginalHp})" : "");
+        _hp.AddThemeColorOverride("font_color", changed ? TrainModeStyle.Gold : TrainModeStyle.Cream);
+        _resetBtn.TooltipText = $"Default starting HP · {DefaultStartHp}/{MaxHp}";
+        foreach (var (step, button) in _hpButtons)
+            button.Disabled = _disabled || (step < 0 ? _session.HpOverride <= 1 : _session.HpOverride >= MaxHp);
         _resetBtn.Disabled = _disabled || _session.HpOverride == DefaultStartHp;
         foreach (Node icon in _icons.GetChildren())
         {
@@ -208,7 +208,7 @@ internal sealed partial class NStateAdjustmentStrip : PanelContainer
         }
         _search.Text = "";
         _search.EmitSignal(LineEdit.SignalName.TextChanged, "");
-        Callable.From(_search.GrabFocus).CallDeferred();
+        _search.GrabFocus();
     }
 
     internal WhatIfCandidate Apply(WhatIfCandidate choice)

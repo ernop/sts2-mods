@@ -820,12 +820,11 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 ? $"{stats.Wins}/{stats.Trials} wins · {stats.Defeats} deaths"
                 : $"{stats.Wins}/{stats.Trials} wins");
         _recordLabel.Text = multiple
-            ? "Compare each choice above"
+            ? "Multiple starting states"
             : (stats.Trials == 0 ? "No completed practice fights yet" : record);
         _recordLabel.AddThemeColorOverride("font_color",
             stats.Defeats > 0 || stats.Trials == 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.Cream);
         var detail = new List<string>();
-        if (extras.Length > 0) detail.Add(extras);
         if (!multiple && stats.Trials > 0 && stats.Wins > 0)
         {
             string avgStr = TrialTableLogic.FormatSignedOneDecimal(stats.AvgNetHpDelta);
@@ -833,6 +832,7 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 ? $"average HP change on wins: {avgStr} HP"
                 : $"average HP change: {avgStr} HP");
         }
+        if (extras.Length > 0) detail.Add(extras);
         _hpRangeLabel.Text = string.Join(" · ", detail);
         _hpRangeLabel.TooltipText = _hpRangeLabel.Text;
         _dotPlot.Visible = !multiple && stats.Wins > 0;
@@ -900,8 +900,9 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
             _wins = wins;
             _avg = average;
             _real = real;
-            TooltipText = "Signed net HP change on completed practice wins (green = 0 HP, red = loss, gold line = average" +
-                (real != null ? ", cyan diamond = real fight" : "") + ").";
+            TooltipText = "HP change on practice wins\n" + string.Join("\n",
+                wins.GroupBy(w => w.NetHpDelta).OrderBy(g => g.Key)
+                    .Select(g => $"{TrainModeStyle.FormatSignedInt(g.Key)} HP  × {g.Count()}"));
             CustomMinimumSize = new Vector2(0f, _compact ? 64f : 74f);
             QueueRedraw();
         }
@@ -952,47 +953,49 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
                 TextAt(X(tick), Size.Y - 3f, $"{TrainModeStyle.FormatSignedInt(tick)} HP", tickColor);
             }
 
-            // Practice win dots on the axis
+            // Place annotations by measured width. Identical results often share
+            // one coordinate with both the mean and the real fight.
+            var labels = new List<(float X, string Text, Color Color)>();
+            float meanX = X(_avg);
+            DrawLine(new Vector2(meanX, y - 14f), new Vector2(meanX, y + 12f), TrainModeStyle.Gold, 3f);
+            labels.Add((meanX, $"Avg {TrialTableLogic.FormatSignedOneDecimal(_avg)}", TrainModeStyle.Gold));
+            if (_real != null)
+            {
+                float rx = X(_real.NetHpDelta);
+                float ry = y - 21f;
+                DrawLine(new Vector2(rx, ry), new Vector2(rx, y), TrainModeStyle.HealAqua, 1.5f);
+                DrawColoredPolygon(new Vector2[] { new(rx, ry - 7), new(rx + 7, ry), new(rx, ry + 7), new(rx - 7, ry) },
+                    TrainModeStyle.HealAqua);
+                labels.Add((rx, $"Real {TrainModeStyle.FormatSignedInt(_real.NetHpDelta)}", TrainModeStyle.HealAqua));
+            }
             foreach (var group in _wins.GroupBy(s => s.NetHpDelta))
             {
                 int n = group.Count();
                 float x = X(group.Key);
-                Vector2 position = new(x, y);
                 float radius = Math.Min(10f, 5f + MathF.Sqrt(n));
-                Color dotColor = TrainModeStyle.PlotColorForNetHp(group.Key, group.First().StartHp);
-                DrawCircle(position, radius + 1.5f, TrainModeStyle.HeaderBg);
-                DrawCircle(position, radius, dotColor);
-                if (n > 1)
-                    TextAt(x, y - 14f, $"×{n}", TrainModeStyle.Cream);
+                DrawCircle(new Vector2(x, y), radius + 1.5f, TrainModeStyle.HeaderBg);
+                DrawCircle(new Vector2(x, y), radius, TrainModeStyle.PlotColorForNetHp(group.Key, group.First().StartHp));
+                if (n > 1) labels.Add((x, $"×{n}", TrainModeStyle.Cream));
             }
 
-            // Gold vertical average tick + direct label
-            float avgX = X(_avg);
-            DrawLine(new Vector2(avgX, y - 12f), new Vector2(avgX, y + 12f), TrainModeStyle.Gold, 3f);
-            string avgLabel = $"Avg {TrialTableLogic.FormatSignedOneDecimal(_avg)}";
-            float avgW = MeasureWidth(avgLabel);
-            float avgLeft = ClampedLeft(avgX, avgW);
-            float avgBaseline = y - 17f;
-            DrawString(font, new Vector2(avgLeft, avgBaseline), avgLabel, HorizontalAlignment.Left, -1, fs, TrainModeStyle.Gold);
-
-            // Real fight diamond anchored directly on the axis at its exact HP change
-            if (_real != null)
+            float lineHeight = font.GetHeight(fs) + 2f;
+            float gap = _real == null ? 19f : 34f;
+            var lanes = new List<float>();
+            foreach (var label in labels.OrderBy(l => l.X))
             {
-                float rx = X(_real.NetHpDelta);
-                Vector2[] outer = { new(rx, y - 9.5f), new(rx + 9.5f, y), new(rx, y + 9.5f), new(rx - 9.5f, y) };
-                Vector2[] inner = { new(rx, y - 7.5f), new(rx + 7.5f, y), new(rx, y + 7.5f), new(rx - 7.5f, y) };
-                DrawColoredPolygon(outer, TrainModeStyle.HeaderBg);
-                DrawColoredPolygon(inner, TrainModeStyle.HealAqua);
-
-                string realLabel = $"Real ({TrainModeStyle.FormatSignedInt(_real.NetHpDelta)})";
-                float realW = MeasureWidth(realLabel);
-                float realLeft = ClampedLeft(rx, realW);
-                bool overlapsAvg = realLeft < avgLeft + avgW + 8f && avgLeft < realLeft + realW + 8f;
-                float realBaseline = overlapsAvg ? y - 34f : y - 17f;
-                if (overlapsAvg && (rx < avgLeft - 4f || rx > avgLeft + avgW + 4f))
-                    DrawLine(new Vector2(rx, y - 10f), new Vector2(rx, realBaseline + 3f), TrainModeStyle.HealAqua with { A = 0.65f }, 1.5f);
-                DrawString(font, new Vector2(realLeft, realBaseline), realLabel, HorizontalAlignment.Left, -1, fs, TrainModeStyle.HealAqua);
+                float width = MeasureWidth(label.Text);
+                float left = ClampedLeft(label.X, width);
+                int lane = lanes.FindIndex(end => end + 8f <= left);
+                if (lane < 0)
+                {
+                    lane = lanes.Count;
+                    lanes.Add(0);
+                }
+                lanes[lane] = left + width;
+                TextAt(label.X, y - gap - lane * lineHeight, label.Text, label.Color);
             }
+            float required = 26f + gap + lanes.Count * lineHeight;
+            if (CustomMinimumSize.Y != required) CustomMinimumSize = new Vector2(0, required);
         }
     }
 }
@@ -1231,8 +1234,8 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
     private readonly bool _showRangeColumn;
     private readonly int _fontSize;
     private readonly float _choiceW;
-    private readonly float _nW;
-    private readonly float _wlW;
+    private readonly float _stoppedW;
+    private readonly float _winsW;
     private readonly float _avgIntW;
     private readonly float _avgTailW;
     private readonly float _rangeW;
@@ -1247,12 +1250,12 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
         _showRangeColumn = context == TablePresentationContext.WhatIf;
         _fontSize = TrainModeStyle.SizeTableCell;
         _choiceW = 200f;
-        _nW = 56f;
-        _wlW = 110f;
-        _avgIntW = 96f;
+        _stoppedW = 108f;
+        _winsW = 164f;
+        _avgIntW = 186f;
         _avgTailW = 34f;
-        _rangeW = 118f;
-        _turnsIntW = 80f;
+        _rangeW = 154f;
+        _turnsIntW = 100f;
         _turnsTailW = 28f;
         _rowH = 34f;
 
@@ -1280,9 +1283,9 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
         header.AddThemeConstantOverride("separation", 10);
         string firstColTitle = _context == TablePresentationContext.WhatIf ? "Choice" : "Attempts";
         header.AddChild(TrainModeStyle.MakeCellLabel(firstColTitle, _choiceW, true, HorizontalAlignment.Left, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
-        header.AddChild(TrainModeStyle.MakeCellLabel("N", _nW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
-        header.AddChild(TrainModeStyle.MakeCellLabel("W/L", _wlW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
-        header.AddChild(TrainModeStyle.MakeCellLabel("Avg HP change", _avgIntW + _avgTailW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Stopped", _stoppedW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Wins / finished", _winsW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
+        header.AddChild(TrainModeStyle.MakeCellLabel("Avg HP change on wins", _avgIntW + _avgTailW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
         if (_showRangeColumn)
             header.AddChild(TrainModeStyle.MakeCellLabel("Win range", _rangeW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
         header.AddChild(TrainModeStyle.MakeCellLabel("Avg turns", _turnsIntW + _turnsTailW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, hdrSize, bold: true, minHeight: _rowH));
@@ -1333,10 +1336,7 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             }
             else
             {
-                string baseName = string.Equals(info.ShortLabel, "Current State", StringComparison.Ordinal)
-                    ? "Unchanged deck"
-                    : info.ShortLabel;
-                var parts = new List<string> { g.Key.Real ? "Real fight" : baseName };
+                var parts = new List<string> { g.Key.Real ? "Real fight" : info.ShortLabel };
                 if (g.Key.Replay)
                     parts.Add("Replay");
                 if (hpDiffers)
@@ -1351,10 +1351,8 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             bool isLatestGroup = highlightedTrial != null && items.Any(x => TrialTableLogic.IsSameTrial(x, highlightedTrial));
             string badgePrefix = !string.IsNullOrEmpty(info.BadgeTag) ? $"[{info.BadgeTag}] " : "";
             string latestNote = isLatestGroup ? " (includes latest run)" : "";
-            string cancTipPart = st.Cancelled > 0 ? $", {st.Cancelled} cancelled" : "";
-            string rowTip = st.Trials > 0
-                ? $"{badgePrefix}{displayText}{latestNote}\n{st.Trials} completed attempt(s){cancTipPart}"
-                : $"{badgePrefix}{displayText}{latestNote}\n{st.Replays} replay(s), {st.EndedEarly} stopped{cancTipPart}";
+            string counts = $"{st.Trials} scored · {st.EndedEarly} stopped · {st.Replays} replayed · {st.Cancelled} excluded";
+            string rowTip = $"{badgePrefix}{displayText}{latestNote}\n{counts}";
             var rowPanel = new PanelContainer
             {
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -1381,40 +1379,22 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             hbox.AddThemeConstantOverride("separation", 10);
             rowPanel.AddChild(hbox);
 
-            if (st.Trials == 0)
-            {
-                int shownCount = g.Key.Replay ? items.Count(x => !x.IsCancelledEffective) : 0;
-                string nText = shownCount > 0 ? $"{shownCount}x" : "0x";
-                string wlEmpty = g.Key.Replay && shownCount > 0
-                    ? $"{items.Count(x => !x.IsCancelledEffective && x.IsWin)}/{items.Count(x => !x.IsCancelledEffective && x.Outcome == SandboxOutcome.Defeat)}"
-                    : "—";
-                string avgEmpty = g.Key.Replay && shownCount > 0 ? "excluded" : "—";
-                hbox.AddChild(TrainModeStyle.MakeCandidateCell(info, _choiceW, true, dimmed: true, showColorMarker: showColorMarkers, fontSize: _fontSize));
-                hbox.AddChild(TrainModeStyle.MakeCellLabel(nText, _nW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
-                hbox.AddChild(TrainModeStyle.MakeCellLabel(wlEmpty, _wlW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
-                hbox.AddChild(TrainModeStyle.MakeCellLabel(avgEmpty, _avgIntW + _avgTailW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
-                if (_showRangeColumn)
-                    hbox.AddChild(TrainModeStyle.MakeCellLabel("—", _rangeW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
-                hbox.AddChild(TrainModeStyle.MakeCellLabel("—", _turnsIntW + _turnsTailW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
-                _rowsBox.AddChild(rowPanel);
-                continue;
-            }
-
-            string avgStr = st.Wins > 0 ? TrialTableLogic.FormatSignedOneDecimal(st.AvgNetHpDelta) : "—";
+            bool scored = st.Trials > 0;
+            string avgStr = st.Wins > 0 ? TrialTableLogic.FormatSignedOneDecimal(st.AvgNetHpDelta)
+                : g.Key.Replay && st.Replays > 0 ? "excluded" : "—";
             Color avgColor = st.Wins > 0 ? TrainModeStyle.AverageChangeColor(st.AvgNetHpDelta) : TrainModeStyle.MutedGray;
             string rangeStr = st.Wins == 0 ? "—" : st.BestNetHpDelta == st.WorstNetHpDelta
                 ? TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)
-                : $"{TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)}..{TrainModeStyle.FormatSignedInt(st.WorstNetHpDelta)}";
-            string wlText = $"{st.Wins}/{st.Defeats}";
-            Color wlColor = st.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen;
-
-            hbox.AddChild(TrainModeStyle.MakeCandidateCell(info, _choiceW, true, dimmed: false, showColorMarker: showColorMarkers, fontSize: _fontSize));
-            hbox.AddChild(TrainModeStyle.MakeCellLabel($"{st.Trials}x", _nW, false, HorizontalAlignment.Right, TrainModeStyle.Gold, _fontSize, bold: true, minHeight: _rowH));
-            hbox.AddChild(TrainModeStyle.MakeCellLabel(wlText, _wlW, false, HorizontalAlignment.Right, wlColor, _fontSize, minHeight: _rowH));
+                : $"{TrainModeStyle.FormatSignedInt(st.WorstNetHpDelta)} to {TrainModeStyle.FormatSignedInt(st.BestNetHpDelta)}";
+            Color winColor = !scored ? TrainModeStyle.MutedGray : st.Defeats > 0 ? TrainModeStyle.WarnAmber : TrainModeStyle.WinGreen;
+            string stopped = st.EndedEarly > 0 ? st.EndedEarly.ToString(CultureInfo.InvariantCulture) : "—";
+            hbox.AddChild(TrainModeStyle.MakeCandidateCell(info, _choiceW, true, dimmed: !scored, showColorMarker: showColorMarkers, fontSize: _fontSize));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(stopped, _stoppedW, false, HorizontalAlignment.Right, TrainModeStyle.MutedGray, _fontSize, minHeight: _rowH));
+            hbox.AddChild(TrainModeStyle.MakeCellLabel(TrialTableLogic.FormatWinRecord(items, st), _winsW, false, HorizontalAlignment.Right, winColor, _fontSize, bold: true, minHeight: _rowH));
             hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(avgStr, _avgIntW, _avgTailW, avgColor, _fontSize, _rowH));
             if (_showRangeColumn)
                 hbox.AddChild(TrainModeStyle.MakeCellLabel(rangeStr, _rangeW, false, HorizontalAlignment.Right, TrainModeStyle.LightSlate, _fontSize, minHeight: _rowH));
-            hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(st.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture), _turnsIntW, _turnsTailW, TrainModeStyle.LightSlate, _fontSize, _rowH));
+            hbox.AddChild(TrainModeStyle.MakeDecimalAlignedCell(scored ? st.AvgTurns.ToString("0.0", CultureInfo.InvariantCulture) : "—", _turnsIntW, _turnsTailW, TrainModeStyle.LightSlate, _fontSize, _rowH));
             _rowsBox.AddChild(rowPanel);
         }
     }
@@ -1591,7 +1571,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
             list.Add(new(TrialSortColumn.Candidate, "Choice", 180f, true, HorizontalAlignment.Left));
             list.Add(new(TrialSortColumn.Result, "Result", 126f, false, HorizontalAlignment.Left));
             list.Add(new(TrialSortColumn.HpLost, "HP", 220f, false, HorizontalAlignment.Left));
-            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 104f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 198f, false, HorizontalAlignment.Right));
             list.Add(new(TrialSortColumn.Turns, "Turns", 68f, false, HorizontalAlignment.Right));
             list.Add(new(null, "Changes", 180f, true, HorizontalAlignment.Left));
         }
@@ -1599,7 +1579,7 @@ internal sealed partial class NTrialHistoryTable : VBoxContainer
         {
             list.Add(new(TrialSortColumn.Result, "Result", 136f, false, HorizontalAlignment.Left));
             list.Add(new(TrialSortColumn.HpLost, "HP", 232f, false, HorizontalAlignment.Left));
-            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 110f, false, HorizontalAlignment.Right));
+            list.Add(new(TrialSortColumn.EnemyHp, "Enemy HP", 228f, false, HorizontalAlignment.Right));
             list.Add(new(TrialSortColumn.Turns, "Turns", 72f, false, HorizontalAlignment.Right));
             list.Add(new(null, "Changes", 220f, true, HorizontalAlignment.Left));
         }

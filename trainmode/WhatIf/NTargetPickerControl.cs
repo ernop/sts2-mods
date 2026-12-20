@@ -18,6 +18,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
         TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
     };
     private readonly Panel _portrait = MonsterPortraitHelper.CreatePortraitFrame("TrainModeWhatIfTargetPortrait", 192, 118);
+    private readonly Label _odds = NPickerPopup.LabelFor("Fight target", TrainModeStyle.LightSlate);
     private readonly OptionButton _hp = new()
     {
         Name = "TrainModeWhatIfEnemyHpSelect", SizeFlagsVertical = SizeFlags.ShrinkCenter,
@@ -42,7 +43,10 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
         AddChild(_portrait);
         CombatMonsterHoverHost.AttachPortraitHover(_portrait, () => Guides(Selected), panel, state);
         var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkCenter };
-        column.AddChild(NPickerPopup.LabelFor("Fight target", TrainModeStyle.MutedGray));
+        _odds.Name = "TrainModeTargetOdds";
+        _odds.ClipText = true;
+        _odds.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        column.AddChild(_odds);
         TrainModeStyle.StyleActionButton(_select, ActionButtonRole.Neutral, TrainModeStyle.SizeTableCell);
         column.AddChild(_select);
         AddChild(column);
@@ -68,7 +72,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
     private static string BuildPortraitTooltip(WhatIfTarget target)
     {
         if (!target.IsRandomWeighted || target.WeightedPool is not { Count: > 0 } pool)
-            return "Hover for monster behavior graph";
+            return "Monster moves and probabilities";
         var lines = pool.Select(p => $"• {p.DisplayName} ({PublicDistributionMath.FormatPercent(p.Probability)})");
         return $"Random roll from {pool.Count} legal encounters:\n{string.Join("\n", lines)}";
     }
@@ -77,7 +81,11 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
     {
         _session.SelectedTargetIndex = index;
         var target = Selected;
-        _select.TooltipText = (target.Fantasy ? target.Section + " · " : "") + target.Label +
+        _odds.Text = target.WeightedPool is { } pool
+            ? TargetCatalogBuilder.DescribeRoll(pool)
+            : target.Fantasy ? $"Challenge · {target.Section}" : target.Section;
+        _odds.TooltipText = _odds.Text;
+        _select.TooltipText = target.Label +
             (target.Chance is { } chance ? $"  {PublicDistributionMath.FormatPercent(chance)}" : "");
         _select.Text = _select.TooltipText + "   ▾";
         _portrait.TooltipText = BuildPortraitTooltip(target);
@@ -111,7 +119,13 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
     private sealed partial class TargetList : NPickerPopup
     {
         private readonly NTargetPickerControl _owner;
-        private readonly List<(Panel Frame, Button Button)> _rows = new();
+        private readonly List<(HBoxContainer Row, Panel Frame, Button Button, Label Heading, string Search)> _rows = new();
+        private readonly LineEdit _search = new()
+        {
+            Name = "TrainModeTargetSearch", PlaceholderText = "Fight, act or enemy name", ClearButtonEnabled = true,
+        };
+        private readonly Label _empty = LabelFor("No matching fights", TrainModeStyle.MutedGray);
+        private readonly Label _challenge = LabelFor("Fantasy & Challenge Fights", TrainModeStyle.Gold);
         private readonly Queue<int> _pending = new();
         private bool _scheduled;
 
@@ -119,21 +133,23 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
         {
             _owner = owner;
             Name = "TrainModeTargetList";
-            string section = "";
+            Body.AddChild(_search);
+            Body.MoveChild(_search, 1);
+            Label? heading = null;
             bool fantasy = false;
             for (int i = 0; i < owner._targets.Count; i++)
             {
                 var target = owner._targets[i];
                 if (target.Fantasy && !fantasy)
                 {
-                    Rows.AddChild(new HSeparator());
-                    Rows.AddChild(LabelFor("Fantasy & Challenge Fights", TrainModeStyle.Gold));
+                    Rows.AddChild(_challenge);
                     fantasy = true;
+                    heading = null;
                 }
-                if (section != target.Section)
+                if (heading?.Text != target.Section)
                 {
-                    section = target.Section;
-                    Rows.AddChild(LabelFor(section, fantasy ? TrainModeStyle.LightSlate : TrainModeStyle.Gold));
+                    heading = LabelFor(target.Section, fantasy ? TrainModeStyle.LightSlate : TrainModeStyle.Gold);
+                    Rows.AddChild(heading);
                 }
                 int index = i;
                 var row = new HBoxContainer();
@@ -141,11 +157,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
                 frame.TooltipText = BuildPortraitTooltip(target);
                 row.AddChild(frame);
                 CombatMonsterHoverHost.AttachPortraitHover(frame, () => owner.Guides(target), owner._panel, owner._state);
-                var button = Action(target.Label, () =>
-                {
-                    owner.Select(index);
-                    Close();
-                }, $"TrainModeTargetRow_{i}");
+                var button = Action(target.Label, () => Pick(index), $"TrainModeTargetRow_{i}");
                 button.Alignment = HorizontalAlignment.Left;
                 button.SizeFlagsHorizontal = button.SizeFlagsVertical = SizeFlags.ExpandFill;
                 button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -158,21 +170,64 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
                     row.AddChild(badge);
                 }
                 Rows.AddChild(row);
-                _rows.Add((frame, button));
+                var enemyNames = TargetCatalog.Resolve(target).SelectMany(e => e.CanonicalInstance.AllPossibleMonsters)
+                    .DistinctBy(m => m.Id).Select(m => GuideResolver.SafeLocText(m.CanonicalInstance.Title, m.Id.Entry));
+                string search = $"{target.Section} {target.Label} {string.Join(" ", enemyNames)}";
+                _rows.Add((row, frame, button, heading, search));
             }
+            _empty.Name = "TrainModeTargetEmpty";
+            Rows.AddChild(_empty);
+            _search.TextChanged += Filter;
+            _search.TextSubmitted += _ =>
+            {
+                int first = _rows.FindIndex(r => r.Row.Visible);
+                if (first < 0) return;
+                if (first == _rows.FindLastIndex(r => r.Row.Visible)) Pick(first);
+                else _rows[first].Button.GrabFocus();
+            };
             Scroll.GetVScrollBar().ValueChanged += _ => UpdateViewport();
             Scroll.Resized += UpdateViewport;
             Rows.SortChildren += UpdateViewport;
             VisibilityChanged += UpdateViewport;
         }
 
+        private void Pick(int index)
+        {
+            _owner.Select(index);
+            Close();
+        }
+
+        private void Filter(string query)
+        {
+            string[] words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var entry in _rows) entry.Heading.Visible = false;
+            bool any = false, challenge = false;
+            for (int i = 0; i < _rows.Count; ++i)
+            {
+                var entry = _rows[i];
+                entry.Row.Visible = words.All(w => entry.Search.Contains(w, StringComparison.CurrentCultureIgnoreCase));
+                if (!entry.Row.Visible) continue;
+                entry.Heading.Visible = true;
+                any = true;
+                challenge |= _owner._targets[i].Fantasy;
+            }
+            _challenge.Visible = challenge;
+            _empty.Visible = !any;
+            Scroll.ScrollVertical = 0;
+            UpdateViewport();
+        }
+
         protected override void OnOpen()
         {
+            _search.Clear();
+            Filter("");
             var button = _rows[_owner._session.SelectedTargetIndex].Button;
-            button.GrabFocus();
+            foreach (var row in _rows)
+                row.Button.AddThemeColorOverride("font_color", row.Button == button ? TrainModeStyle.Gold : TrainModeStyle.Cream);
+            _search.GrabFocus();
             Callable.From(() =>
             {
-                if (!IsInstanceValid(this) || !IsVisibleInTree()) return;
+                if (!IsInstanceValid(this) || !IsVisibleInTree() || _search.Text.Length > 0) return;
                 Scroll.EnsureControlVisible(button);
                 UpdateViewport();
             }).CallDeferred();
@@ -186,7 +241,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
             for (int i = 0; i < _rows.Count; i++)
             {
                 Panel frame = _rows[i].Frame;
-                if (!IsVisibleInTree() || !view.Intersects(frame.GetGlobalRect()))
+                if (!IsVisibleInTree() || !frame.IsVisibleInTree() || !view.Intersects(frame.GetGlobalRect()))
                 {
                     CombatMonsterHoverHost.HideOverlayFor(frame);
                     ClearPortrait(frame);

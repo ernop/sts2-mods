@@ -11,6 +11,9 @@ internal static class TrainSimulatorRegression
             new[] { "A", "B", "C" }.Select(e => new EliteEntrySpec(id + e, e)).ToList(),
             new[] { new EliteEntrySpec(id + "1", "First"), new EliteEntrySpec(id + "2", "Second") });
         static EncounterProbability Chance(string id, double p) => new(id, id, p, false, false);
+        expect(TargetCatalogBuilder.DescribeRoll(new[] { Chance("A", .5), Chance("B", .5) }) == "2 possible fights · 50% each" &&
+            TargetCatalogBuilder.DescribeRoll(new[] { Chance("A", .8), Chance("B", .2) }) == "2 possible fights · 20%–80% per fight",
+            "A weighted roll must be distinguishable from a uniform roll");
         var acts = new[] { "Overgrowth", "Underdocks", "Hive", "Glory" }.Select(Act).ToArray();
         foreach (var here in acts)
         {
@@ -63,6 +66,20 @@ internal static class TrainSimulatorRegression
             EffectiveStateId: original.StateId, StartGold: 71);
         var trial = baseline with { TestPotionKey = key, EffectiveStateId = adjusted.StateId,
             EffectiveDeckRelicHash = adjusted.DeckRelicHash };
+        var stopped = baseline with { Outcome = SandboxOutcome.EndedEarly, AltSeed = "B" };
+        var lost = baseline with { Outcome = SandboxOutcome.Defeat, AltSeed = "C" };
+        var excluded = baseline with { IsCancelled = true, AltSeed = "D" };
+        var records = new[] { baseline, lost, stopped, excluded };
+        static string Record(SandboxRunSummary[] runs) =>
+            TrialTableLogic.FormatWinRecord(runs, AltSeedSession.ComputeOutcomeRangeStats(runs));
+        expect(Record(records) == "1 / 2" && Record(records.Select(t => t with { ReusePracticeSeed = true }).ToArray()) == "1 / 2" &&
+            Record(new[] { stopped, excluded }) == "—" && Record(new[] { lost }) == "0 / 1",
+            "Finished denominator excludes stops and discarded fights for independent and replay rows");
+        expect(TrialTableLogic.FormatLatestResult(stopped) == "Last fight · Stopped · 0 HP · 1 turn · Choice vs Boss" &&
+            TrialTableLogic.FormatLatestResult(excluded) == "Last fight · Excluded · Choice vs Boss" &&
+            TrialTableLogic.FormatLatestResult(baseline with { ReusePracticeSeed = true, TurnsTaken = 2, EndHpFinal = 32 }) ==
+                "Last replay · Victory · -8 HP · 2 turns · Choice vs Boss",
+            "Header identifies actual choice, opponent and outcome without raw seeds");
         var swapped = trial with { EffectiveDeckRelicHash = "swapped" };
         var consumed = baseline with { TestPotionKey = key };
         var trials = new[] { trial, baseline, swapped };

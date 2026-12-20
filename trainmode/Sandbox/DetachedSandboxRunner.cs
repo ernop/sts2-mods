@@ -85,7 +85,7 @@ internal static class DetachedSandboxRunner
             _active = active;
             try
             {
-                saved.Profile.Mount();
+                saved.MountProfile();
                 saved.Checkpoint("profile");
                 SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
                 SandboxRunSummary Cancelled() => BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);

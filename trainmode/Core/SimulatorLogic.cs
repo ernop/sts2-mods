@@ -15,6 +15,15 @@ internal sealed record TargetSpec(string ActId, string Section, string Label, IR
 
 internal static class TargetCatalogBuilder
 {
+    internal static string DescribeRoll(IReadOnlyList<EncounterProbability> pool)
+    {
+        string low = PublicDistributionMath.FormatPercent(pool.Min(p => p.Probability));
+        string high = PublicDistributionMath.FormatPercent(pool.Max(p => p.Probability));
+        bool uniform = pool.All(p => p.Probability == pool[0].Probability);
+        string odds = uniform ? $"{low} each" : low == high ? $"about {low} each" : $"{low}–{high} per fight";
+        return $"{pool.Count} possible fights · {odds}";
+    }
+
     internal static IEnumerable<TargetSpec> Build(ActTargets current, IEnumerable<ActTargets> others,
         IReadOnlyList<EncounterProbability> hallway, IReadOnlyList<EncounterProbability> elites,
         IReadOnlySet<string> fought, IReadOnlyList<EliteEntrySpec> bosses, bool finished)

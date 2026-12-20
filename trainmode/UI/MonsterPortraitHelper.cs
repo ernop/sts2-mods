@@ -73,7 +73,9 @@ internal static class MonsterPortraitHelper
             Populate(frame, monsters, w, h, dimmed, maxShown, pad, maxScale);
         }
 
-        frame.Connect(Control.SignalName.Resized, Callable.From(TryPopulate));
+        // A resize can run during tree entry, before a newly added Spine scene
+        // can receive _Ready and bind its Bounds. Fit the settled frame instead.
+        frame.Connect(Control.SignalName.Resized, Callable.From(TryPopulate), (uint)GodotObject.ConnectFlags.Deferred);
         if (frame.IsInsideTree())
             Callable.From(TryPopulate).CallDeferred();
         else

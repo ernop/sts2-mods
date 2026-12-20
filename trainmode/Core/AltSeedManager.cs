@@ -438,7 +438,7 @@ internal static class TrialTableLogic
     {
         SandboxOutcome.Victory => "Victory",
         SandboxOutcome.Defeat => "Defeat",
-        SandboxOutcome.EndedEarly => "Ended",
+        SandboxOutcome.EndedEarly => "Stopped",
         SandboxOutcome.Completed => "Done",
         SandboxOutcome.Cancelled => "Cancelled",
         _ => outcome.ToString(),
@@ -458,6 +458,31 @@ internal static class TrialTableLogic
             };
         }
         return FormatOutcome(s.Outcome);
+    }
+
+    public static string FormatWinRecord(IReadOnlyList<SandboxRunSummary> group, OutcomeRangeStats stats)
+    {
+        if (stats.Trials > 0) return $"{stats.Wins} / {stats.Trials}";
+        // Replay rows describe their own outcomes but never contribute to fresh averages.
+        var completed = group.Where(t => t.IsReplay && !t.IsCancelledEffective &&
+            t.Outcome != SandboxOutcome.EndedEarly).ToArray();
+        return completed.Length == 0 ? "—" : $"{completed.Count(t => t.IsWin)} / {completed.Length}";
+    }
+
+    public static string ChoiceName(string label) => label switch
+    {
+        "Current State" => "Unchanged deck",
+        "Current State (No Action)" => "No action",
+        _ => label,
+    };
+
+    public static string FormatLatestResult(SandboxRunSummary s)
+    {
+        string status = s.IsCancelledEffective ? "Excluded" : FormatOutcome(s.Outcome);
+        string source = s.IsReplay ? "Last replay" : "Last fight";
+        string turns = s.TurnsTaken == 1 ? "1 turn" : $"{s.TurnsTaken} turns";
+        string hp = s.IsCancelledEffective ? "" : $" · {FormatHpDelta(s)} HP · {turns}";
+        return $"{source} · {status}{hp} · {ChoiceName(s.CandidateLabel)} vs {s.TargetName}";
     }
 
     public static string FormatHpDelta(SandboxRunSummary s)
@@ -696,7 +721,7 @@ internal static class TrialTableLogic
             bool isBaseline = IsBaselineCandidateLabel(label);
             int assignedPalette = (isReal || isBaseline) ? -1 : paletteIdx++;
             string? badge = null;
-            string shortLabel = label;
+            string shortLabel = ChoiceName(label);
 
             if (usePackageBadges && parsedShopPackages.TryGetValue(label, out (List<string> Tokens, string? CostSuffix) parsed))
             {

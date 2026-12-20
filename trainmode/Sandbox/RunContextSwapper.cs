@@ -92,6 +92,14 @@ internal static class RunContextSwapper
         internal bool Restoring;
         internal bool Restored;
 
+        internal void MountProfile()
+        {
+            // Visibility callbacks read the host's history and map synchronizers.
+            // Hide while both still belong to the host, and show after restoring both.
+            HostScene.Visible = false;
+            Profile.Mount();
+        }
+
         internal void Checkpoint(string phase)
         {
             if (_inject?.Invoke(phase) == true) throw new VerificationFault(phase);
@@ -126,7 +134,6 @@ internal static class RunContextSwapper
                 ? new CombatStateTracker(cm) : field.GetValue(cmTemplate));
 
         ActiveScreenUpdatedField.SetValue(ActiveScreenContext.Instance, null);
-        saved.HostScene.Visible = false;
         saved.HostScene.ProcessMode = Node.ProcessModeEnum.Disabled;
         NHoverTipSet.Clear();
         saved.Checkpoint("suspended");
@@ -226,7 +233,9 @@ internal static class RunContextSwapper
                     if (sandbox.GlobalUi?.TopBar?.Timer is { } timer && GodotObject.IsInstanceValid(timer))
                         timer.Free();
                 });
-                RestorePart(() => sandbox.QueueFreeSafely());
+                // The map unsubscribes from the current run's synchronizers on predelete.
+                // Deferred deletion would use the host's managers (none in Run History).
+                RestorePart(() => sandbox.Free());
             }
             foreach (var (field, value) in saved.CombatManagerFields)
                 RestorePart(() => field.SetValue(cm, value));
@@ -239,7 +248,6 @@ internal static class RunContextSwapper
             RestorePart(() => LocalContext.NetId = saved.SavedLocalNetId);
             RestorePart(() => SceneContainerCurrentField.SetValue(saved.Container, saved.HostScene));
             RestorePart(() => saved.HostScene.ProcessMode = saved.RealProcessMode);
-            RestorePart(() => saved.HostScene.Visible = saved.RealVisible);
             if (!valid || saved.Container.CurrentScene != saved.HostScene)
                 errors.Add(new InvalidOperationException("The original scene was lost."));
         }
@@ -248,6 +256,7 @@ internal static class RunContextSwapper
         if (errors.Count != 0)
             throw new AggregateException("Practice rollback failed. Restart before playing.", errors);
         saved.Profile.Restore();
+        saved.HostScene.Visible = saved.RealVisible;
         saved.Restored = true;
         saved.Restoring = false;
     }
