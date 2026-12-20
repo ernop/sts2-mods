@@ -1521,18 +1521,31 @@ internal static class TrainModeLiveScenario
             "ShouldStage returned true for TheArchitect (expected false)");
         ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new CombatRoom(sampleEnc, state), false })!,
             "ShouldStage returned false for CombatRoom (expected true)");
-        ctx.Assert((bool)shouldStageMethod.Invoke(null, new object?[] { rm, new EventRoom(sampleEv), false })!,
-            "ShouldStage returned false for regular EventRoom (expected true)");
 
         // Change the test process only. Calling the public setter would write real preferences.
-        var majorFights = trainModeAsm.GetType("TrainMode.TrainModeConfig", true)!
-            .GetField("_majorFightsOnly", AllStatic)!;
+        Type cfgType = trainModeAsm.GetType("TrainMode.TrainModeConfig", true)!;
+        bool loadedStageEvents = (bool)cfgType.GetProperty("StageEvents", AllStatic)!.GetValue(null)!;
+        FieldInfo majorFights = cfgType.GetField("_majorFightsOnly", AllStatic)!;
+        FieldInfo stageEvents = cfgType.GetField("_stageEvents", AllStatic)!;
         object? originalFilter = majorFights.GetValue(null);
+        object? originalStageEvents = stageEvents.GetValue(null);
         try
         {
-            majorFights.SetValue(null, true);
             bool Stages(AbstractRoom room) =>
                 (bool)shouldStageMethod.Invoke(null, new object?[] { rm, room, false })!;
+
+            if (!loadedStageEvents)
+                ctx.Assert(!Stages(new EventRoom(sampleEv)),
+                    "ShouldStage returned true for regular EventRoom by default (expected false)");
+
+            stageEvents.SetValue(null, true);
+            ctx.Assert(Stages(new EventRoom(sampleEv)),
+                "ShouldStage returned false for regular EventRoom when StageEvents=true (expected true)");
+            ctx.Assert(!Stages(new EventRoom(ModelDb.Event<TheArchitect>())),
+                "ShouldStage returned true for TheArchitect when StageEvents=true (expected false)");
+            stageEvents.SetValue(null, false);
+
+            majorFights.SetValue(null, true);
             ctx.Assert(!Stages(new CombatRoom(sampleEnc, state)) && !Stages(new EventRoom(sampleEv)),
                 "Elite and boss filter interrupted ordinary room entry");
             foreach (RoomType kind in new[] { RoomType.Elite, RoomType.Boss })
@@ -1544,6 +1557,7 @@ internal static class TrainModeLiveScenario
         finally
         {
             majorFights.SetValue(null, originalFilter);
+            stageEvents.SetValue(null, originalStageEvents);
         }
 
         // 2. Direct live entry into MerchantRoom -> OpenInventory -> Shop Package button at UR -> open builder
