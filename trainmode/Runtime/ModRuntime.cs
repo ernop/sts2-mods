@@ -9,15 +9,18 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Achievements;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -230,6 +233,22 @@ internal static class HookCatalog
         Method(typeof(NMapPoint), "ConnectSignals", missing);
         Method(typeof(NMapPoint), "OnFocus", missing);
         Method(typeof(NMapPoint), "OnUnfocus", missing);
+
+        // SpecialFightPatches (HP multipliers & multi-elite sandbox encounters)
+        Field(typeof(EncounterModel), "_monstersWithSlots", missing);
+        PropertyGetter(typeof(EncounterModel), "ScenePath", missing);
+        PropertyGetter(typeof(EncounterModel), "HasScene", missing);
+        Method(typeof(EncounterModel), "CreateScene", missing, Type.EmptyTypes);
+        Method(typeof(EncounterModel), "GetAssetPaths", missing, new[] { typeof(IRunState) });
+        Method(typeof(Creature), "ScaleMonsterHpForMultiplayer", missing, new[] { typeof(EncounterModel), typeof(int), typeof(int) });
+        Method(typeof(Creature), "ScaleHpForMultiplayer", missing, new[] { typeof(decimal), typeof(EncounterModel), typeof(int), typeof(int) });
+        Method(typeof(NCombatRoom), "CreateEnemyNodes", missing, Type.EmptyTypes);
+        Method(typeof(NCombatRoom), "_Ready", missing, Type.EmptyTypes);
+        Method(typeof(NCombatRoom), "AdjustCreatureScaleForAspectRatio", missing, Type.EmptyTypes);
+        PropertyGetter(typeof(NCombatRoom), "EncounterSlots", missing);
+        Field(typeof(NCombatRoom), "_creatureNodes", missing);
+        Field(typeof(NCombatRoom), "_visuals", missing);
+        Method(typeof(ReattachPower), "DoFadeOutOnAllSegments", missing, Type.EmptyTypes);
 
         return missing;
     }

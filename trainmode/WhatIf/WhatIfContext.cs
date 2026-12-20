@@ -16,7 +16,11 @@ internal sealed record WhatIfTarget(
     string Label,
     bool IsRandomWeighted,
     string? FixedEncounterId,
-    IReadOnlyList<EncounterProbability>? WeightedPool);
+    IReadOnlyList<EncounterProbability>? WeightedPool,
+    IReadOnlyList<string>? MultiEncounterIds = null)
+{
+    public bool IsMultiEncounter => MultiEncounterIds is { Count: > 1 };
+}
 
 internal sealed record ShopSimCardItem(
     string Key,
@@ -69,6 +73,7 @@ internal sealed class WhatIfDecisionSession
 
     public int SelectedCandidateIndex { get; set; }
     public int SelectedTargetIndex { get; set; }
+    public int SelectedHpMultiplierIndex { get; set; }
     public bool UseHpOverride { get; set; }
     public int HpOverride { get; set; }
 

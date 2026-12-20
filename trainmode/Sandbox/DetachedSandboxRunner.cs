@@ -65,9 +65,7 @@ internal static class DetachedSandboxRunner
         if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || _active != null)
             throw new InvalidOperationException("Practice is disabled or already running.");
 
-        string targetId = scenario.CanonicalEncounter?.Id.Entry
-            ?? scenario.CanonicalEvent?.Id.Entry
-            ?? scenario.TargetName;
+        string targetId = scenario.EffectiveEncounterId;
         var sw = Stopwatch.StartNew();
         ActiveSandbox? active = null;
         try
@@ -88,6 +86,7 @@ internal static class DetachedSandboxRunner
                 saved.Profile.Mount();
                 saved.Checkpoint("profile");
                 SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
+                SpecialFightSession.Activate(scenario.EnemyHpMultiplier, prep.PreparedEncounter, prep.MultiEncounterGroups);
                 SandboxRunSummary Cancelled() => BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
 
                 await RunContextSwapper.EnterSandboxAsync(saved, prep);
@@ -164,6 +163,7 @@ internal static class DetachedSandboxRunner
         if (saved.SandboxNRun != null)
             CombatManager.Instance.CombatWon -= active.OnCombatWon;
         RunContextSwapper.Restore(saved);
+        SpecialFightSession.Clear();
         SandboxSession.CompleteAndEnd(SandboxOutcome.Cancelled);
         _active = null;
         RunContextSwapper.RefreshRestoredUi(saved);
@@ -314,9 +314,11 @@ internal static class DetachedSandboxRunner
         if (turns == 0 && room is CombatRoom cr)
             turns = Math.Max(0, cr.CombatState.RoundNumber);
 
-        string? encounterId = (room as CombatRoom)?.Encounter.Id.Entry
-            ?? scenario.CanonicalEncounter?.Id.Entry
-            ?? scenario.CanonicalEvent?.Id.Entry;
+        string? encounterId = !string.IsNullOrEmpty(scenario.EncounterIdOverride)
+            ? scenario.EncounterIdOverride
+            : ((room as CombatRoom)?.Encounter.Id.Entry
+                ?? scenario.CanonicalEncounter?.Id.Entry
+                ?? scenario.CanonicalEvent?.Id.Entry);
 
         int sourceFloor = scenario.OriginFloor > 0 ? scenario.OriginFloor : prep.SandboxState.TotalFloor;
 

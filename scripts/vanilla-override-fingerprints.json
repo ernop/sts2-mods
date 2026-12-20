@@ -1,4 +1,6 @@
 {
+  "MegaCrit.Sts2.Core.Models.EncounterModel|CreateScene": "63a3a0c9c162ab3de496aaa60066a1a2476607c4541b0feaa2812577e244967d",
+  "MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments": "566cc078838177f969509aa5702fac7279a8502c8651bd25a09d9d8dadc6414e",
   "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|DoCardHoverEffects": "0505f2e2f108e77daf217eb85499632e0b4bcef9fd2e0680feb93519e4c21054",
   "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NCardHolder|OnUnfocus": "b5cd361399db6a164ec5d73f08fca7f03eef0b7c5a86344d88ea1e186b6318c3",
   "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NGridCardHolder|OnFocus": "c939243a2e054f3ddaff90422c6f2a639f4f00f45147efbf11322864e26ea68e",

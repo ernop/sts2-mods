@@ -707,6 +707,38 @@ if ($graphUiText -match 'CallDeferred\s*\(\s*MethodName\.RepositionAfterLayout\s
     $refightOk = $false
 }
 
+# Special fights (HP multipliers & multi-elite sandbox encounters) invariants
+$runnerText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/DetachedSandboxRunner.cs"))
+$specialPatchText = [IO.File]::ReadAllText((Join-Path $root "trainmode/Sandbox/SpecialFightPatches.cs"))
+if ($whatIfUiText -notmatch 'TrainModeWhatIfEnemyHpSelect' -or
+    $stagingUiText -notmatch 'TrainModeStagingEnemyHpSelect' -or
+    $refightUiText -notmatch 'TrainModeRefightEnemyHpSelect' -or
+    $runnerText -notmatch 'SpecialFightSession\.Clear\(\)' -or
+    $specialPatchText -notmatch 'ScaleMonsterHpForMultiplayer' -or
+    $specialPatchText -notmatch 'DoFadeOutOnAllSegments' -or
+    $specialPatchText -notmatch 'CanonicalInstance\.HasScene') {
+    Write-Host "FAIL  Special-fight UI selectors, teardown SpecialFightSession.Clear(), or HP/multi-elite patches missing"
+    $fail = 1
+    $refightOk = $false
+}
+$decimSrc = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Models.Monsters.DecimillipedeSegment"))
+if ($decimSrc -notmatch 'ScaleHpForMultiplayer\(MaxInitialHp') {
+    Write-Host "FAIL  DecimillipedeSegment.AfterAddedToRoom HP clamping changed in sts2.dll — audit SpecialFightPatches"
+    $fail = 1
+    $refightOk = $false
+}
+foreach ($encTd in ($ts.MainModule.TypeDefinitions | Where-Object { $_.Namespace -eq "MegaCrit.Sts2.Core.Models.Encounters" })) {
+    $hasSceneProp = $encTd.Properties | Where-Object { $_.Name -eq "HasScene" -and $_.Getter -ne $null }
+    if ($hasSceneProp) {
+        $propSrc = $dec.DecompileAsString([System.Reflection.Metadata.EntityHandle]$hasSceneProp.Getter.MetadataToken)
+        if ($propSrc -match 'return\s+false\s*;') {
+            Write-Host "FAIL  $($encTd.Name) overrides HasScene => false; base EncounterModel.HasScene postfix would be bypassed"
+            $fail = 1
+            $refightOk = $false
+        }
+    }
+}
+
 if ($refightOk) {
     Write-Host "PASS  Combat hover graph, condensed layouts, and Refight invalid-run invariants verified"
 }
@@ -926,7 +958,9 @@ $overrideTargets = @(
     "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen|OnAlphabetSort",
     "MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu|OpenTimelineFromGameOverScreen",
     "MegaCrit.Sts2.Core.Runs.RunManager|EnterRoomInternal",
-    "MegaCrit.Sts2.Core.Runs.RunManager|OnEnded"
+    "MegaCrit.Sts2.Core.Runs.RunManager|OnEnded",
+    "MegaCrit.Sts2.Core.Models.EncounterModel|CreateScene",
+    "MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments"
 )
 
 # Enforce coverage completeness for every bool Prefix override in flatmap/, deckview/, playfast/.

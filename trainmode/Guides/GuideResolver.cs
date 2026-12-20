@@ -198,10 +198,11 @@ internal static class GuideResolver
         AccessTools.Field(typeof(ConditionalBranchState).GetNestedType("ConditionalBranch", BindingFlags.NonPublic)!, "id")
         ?? throw new MissingFieldException("ConditionalBranch.id");
 
-    internal static CombatGuide BuildCombatGuide(EncounterModel encounter, IRunState runState)
+    internal static CombatGuide BuildCombatGuide(EncounterModel encounter, IRunState runState, decimal hpMultiplier = 1m)
     {
         EncounterModel canonical = encounter.CanonicalInstance;
-        string title = SafeLocText(canonical.Title, canonical.Id.Entry);
+        string baseTitle = SafeLocText(canonical.Title, canonical.Id.Entry);
+        string title = SpecialFightLogic.FormatTargetName(new[] { baseTitle }, hpMultiplier);
         string roomTypeLabel = canonical.RoomType switch
         {
             RoomType.Boss => "Boss",
@@ -230,12 +231,49 @@ internal static class GuideResolver
         {
             if (!seenTypes.Add(canonicalMonster.GetType()))
                 continue;
-            monsters.Add(BuildMonsterGuide(canonicalMonster, canonical, runState));
+            monsters.Add(BuildMonsterGuide(canonicalMonster, canonical, runState, hpMultiplier: hpMultiplier));
         }
 
         return new CombatGuide(
             title, roomTypeLabel, variable, goldRange, potionText, cardOddsText, monsters,
             potionPct, rarePct, uncPct, comPct, pityText);
+    }
+
+    internal static CombatGuide BuildMultiCombatGuide(
+        IReadOnlyList<EncounterModel> encounters,
+        IRunState runState,
+        decimal hpMultiplier = 1m)
+    {
+        if (encounters.Count == 1)
+            return BuildCombatGuide(encounters[0], runState, hpMultiplier);
+
+        var names = new List<string>(encounters.Count);
+        var monsters = new List<MonsterGuide>();
+        var seenTypes = new HashSet<Type>();
+        bool variable = false;
+
+        foreach (EncounterModel enc in encounters)
+        {
+            EncounterModel canonical = enc.CanonicalInstance;
+            names.Add(SafeLocText(canonical.Title, canonical.Id.Entry));
+            if (IsVariableEncounter(canonical))
+                variable = true;
+            foreach (MonsterModel canonicalMonster in canonical.AllPossibleMonsters)
+            {
+                if (!seenTypes.Add(canonicalMonster.GetType()))
+                    continue;
+                monsters.Add(BuildMonsterGuide(canonicalMonster, canonical, runState, hpMultiplier: hpMultiplier));
+            }
+        }
+
+        return new CombatGuide(
+            SpecialFightLogic.FormatTargetName(names, hpMultiplier),
+            $"Multi-Elite ({encounters.Count})",
+            variable,
+            "Practice",
+            "N/A",
+            "N/A",
+            monsters);
     }
 
     internal static EventGuide BuildEventGuide(EventModel eventModel, IRunState runState)
@@ -297,7 +335,8 @@ internal static class GuideResolver
         EncounterModel? canonicalEncounter,
         IRunState? runState,
         MonsterMoveStateMachine? liveStateMachine = null,
-        Creature? liveCreature = null)
+        Creature? liveCreature = null,
+        decimal hpMultiplier = 1m)
     {
         MonsterModel mutable = liveStateMachine != null ? monsterModel : monsterModel.ToMutable();
         // NibbitsWeak sets this before building the opener. Do the same on our preview copy.
@@ -314,6 +353,11 @@ internal static class GuideResolver
         {
             minHp = (int)Creature.ScaleHpForMultiplayer(minHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
             maxHp = (int)Creature.ScaleHpForMultiplayer(maxHp, canonicalEncounter, playerCount, runState.CurrentActIndex);
+        }
+        if (hpMultiplier > 1m)
+        {
+            minHp = SpecialFightLogic.ScaleHp(minHp, hpMultiplier);
+            maxHp = SpecialFightLogic.ScaleHp(maxHp, hpMultiplier);
         }
 
         GeneratedGuideData.Monsters.TryGetValue(className, out MonsterStaticGuide? staticGuide);

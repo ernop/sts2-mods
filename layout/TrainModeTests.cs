@@ -19,6 +19,7 @@ internal static class TrainModeTests
         TrainChoicesRegression.RunAll(expect);
         TrainComparisonRegression.RunAll(expect);
         TrainGuidesRegression.RunAll(expect);
+        TrainSpecialFightsRegression.RunAll(expect);
 
         // 1. Elite grab-bag exact progression: C -> 50% {A,B} -> B -> 100% A -> refill minus A -> 50% {B,C}
         var elitePool = new[] { Enc("A"), Enc("B"), Enc("C") };

@@ -41,6 +41,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
     private readonly List<Button> _candidateButtons = new();
     private OptionButton _targetSelect = null!;
+    private OptionButton _enemyHpSelect = null!;
     private Panel _targetPortraitFrame = null!;
     private IReadOnlyList<MonsterGuide> _activeTargetGuides = Array.Empty<MonsterGuide>();
     private Label _hpLabel = null!;
@@ -163,7 +164,13 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         }
 
         var elitePool = PublicPoolReader.GetCurrentElitePoolState(state);
-        if (elitePool.Distribution.Count > 0)
+        var actElites = act.CanonicalInstance.AllEliteEncounters
+            .Select(e => e.CanonicalInstance)
+            .GroupBy(e => e.Id.Entry, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .ToList();
+
+        if (elitePool.Distribution.Count > 0 || actElites.Count > 0)
         {
             var activeElites = elitePool.Distribution.Where(x => x.Probability > 0.0).ToList();
             if (activeElites.Count > 1)
@@ -174,13 +181,43 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     FixedEncounterId: null,
                     WeightedPool: activeElites));
             }
+
+            var addedEliteIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (EncounterProbability ep in activeElites)
             {
+                addedEliteIds.Add(ep.Id);
                 targets.Add(new WhatIfTarget(
                     $"Elite: {ep.DisplayName} ({ep.Probability * 100.0:0.#}%)",
                     IsRandomWeighted: false,
                     FixedEncounterId: ep.Id,
                     WeightedPool: null));
+            }
+
+            // Include already-fought elites from this act so every elite can be simulated (including 1.5x–5x HP).
+            foreach (EncounterModel eliteEnc in actElites)
+            {
+                if (!addedEliteIds.Add(eliteEnc.Id.Entry))
+                    continue;
+                string name = GuideResolver.SafeLocText(eliteEnc.Title, eliteEnc.Id.Entry);
+                targets.Add(new WhatIfTarget(
+                    $"Elite: {name} (0% · fought)",
+                    IsRandomWeighted: false,
+                    FixedEncounterId: eliteEnc.Id.Entry,
+                    WeightedPool: null));
+            }
+
+            // Special multi-elite encounters: every pair from this act + all elites together.
+            var eliteSpecs = actElites
+                .Select(e => new EliteEntrySpec(e.Id.Entry, GuideResolver.SafeLocText(e.Title, e.Id.Entry)))
+                .ToList();
+            foreach (MultiEliteTargetSpec multi in SpecialFightLogic.BuildMultiEliteSpecs(eliteSpecs))
+            {
+                targets.Add(new WhatIfTarget(
+                    multi.Label,
+                    IsRandomWeighted: false,
+                    FixedEncounterId: null,
+                    WeightedPool: null,
+                    MultiEncounterIds: multi.EncounterIds));
             }
         }
 
@@ -353,7 +390,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         {
             Name = "TrainModeWhatIfTargetSelect",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(280f, 46f),
+            CustomMinimumSize = new Vector2(240f, 46f),
             FocusMode = FocusModeEnum.All,
         };
         for (int i = 0; i < _targets.Count; i++)
@@ -367,6 +404,24 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             RefreshScorecard();
         }));
         actionBar.AddChild(_targetSelect);
+
+        _enemyHpSelect = new OptionButton
+        {
+            Name = "TrainModeWhatIfEnemyHpSelect",
+            TooltipText = "Multiply enemy starting HP (1×, 1.5×, 2×, 3×, 5×).",
+            CustomMinimumSize = new Vector2(108f, 46f),
+            FocusMode = FocusModeEnum.All,
+        };
+        for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
+            _enemyHpSelect.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
+        TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 46f);
+        _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(idx =>
+        {
+            _session.SelectedHpMultiplierIndex = (int)idx;
+            SyncSelections();
+            RefreshTargetPortrait();
+        }));
+        actionBar.AddChild(_enemyHpSelect);
 
         // Compact HP Override group
         var hpBox = new HBoxContainer { SizeFlagsVertical = SizeFlags.ShrinkCenter };
@@ -519,25 +574,66 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _targetPortraitFrame.Visible = !tgt.IsRandomWeighted;
         if (tgt.IsRandomWeighted)
             return;
-        string? encId = tgt.FixedEncounterId;
-        if (string.IsNullOrEmpty(encId))
+
+        decimal hpMult = SpecialFightLogic.GetMultiplierAt(_session.SelectedHpMultiplierIndex);
+        List<EncounterModel> encounters = ResolveFixedEncounters(tgt);
+        if (encounters.Count == 0)
             return;
 
-        EncounterModel? enc = PublicPoolReader.FindEncounterById(_runState.Act, encId);
-        if (enc == null)
-            return;
-
-        CombatGuide guide = GuideResolver.BuildCombatGuide(enc, _runState);
+        CombatGuide guide = GuideResolver.BuildMultiCombatGuide(encounters, _runState, hpMult);
         _activeTargetGuides = guide.Monsters;
-        List<MonsterModel> models = guide.Monsters
-            .Where(m => m.CanonicalMonster != null)
-            .Select(m => m.CanonicalMonster!)
-            .ToList();
+        List<MonsterModel> models = CollectRepresentativeMonsters(encounters);
         if (models.Count > 0)
         {
             MonsterPortraitHelper.PopulateWhenInTree(
-                _targetPortraitFrame, models, 84f, 50f, dimmed: false, maxShown: 2, pad: 2f, maxScale: 0.9f);
+                _targetPortraitFrame, models, 84f, 50f, dimmed: false, maxShown: encounters.Count > 1 ? 3 : 2, pad: 2f, maxScale: 0.9f);
         }
+    }
+
+    private List<EncounterModel> ResolveFixedEncounters(WhatIfTarget tgt)
+    {
+        var list = new List<EncounterModel>();
+        if (tgt.MultiEncounterIds is { Count: > 0 })
+        {
+            foreach (string id in tgt.MultiEncounterIds)
+            {
+                EncounterModel? enc = PublicPoolReader.FindEncounterById(_runState.Act, id);
+                if (enc != null)
+                    list.Add(enc);
+            }
+        }
+        else if (!string.IsNullOrEmpty(tgt.FixedEncounterId))
+        {
+            EncounterModel? enc = PublicPoolReader.FindEncounterById(_runState.Act, tgt.FixedEncounterId);
+            if (enc != null)
+                list.Add(enc);
+        }
+        return list;
+    }
+
+    private static List<MonsterModel> CollectRepresentativeMonsters(IReadOnlyList<EncounterModel> encounters)
+    {
+        var models = new List<MonsterModel>();
+        var seenTypes = new HashSet<Type>();
+        if (encounters.Count > 1)
+        {
+            // Pick one lead monster per component elite first so every elite shows in the thumbnail.
+            foreach (EncounterModel enc in encounters)
+            {
+                MonsterModel? lead = enc.CanonicalInstance.AllPossibleMonsters.FirstOrDefault();
+                if (lead != null && seenTypes.Add(lead.GetType()))
+                    models.Add(lead.CanonicalInstance);
+            }
+        }
+        else if (encounters.Count == 1)
+        {
+            foreach (MonsterModel m in encounters[0].CanonicalInstance.AllPossibleMonsters)
+            {
+                if (seenTypes.Add(m.GetType()))
+                    models.Add(m.CanonicalInstance);
+            }
+        }
+        return models;
     }
 
     private void AdjustHp(int delta)
@@ -555,6 +651,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     {
         _session.SelectedCandidateIndex = Math.Clamp(_session.SelectedCandidateIndex, 0, Math.Max(0, _candidateButtons.Count - 1));
         _session.SelectedTargetIndex = Math.Clamp(_session.SelectedTargetIndex, 0, Math.Max(0, _targets.Count - 1));
+        _session.SelectedHpMultiplierIndex = Math.Clamp(_session.SelectedHpMultiplierIndex, 0, SpecialFightLogic.HpMultipliers.Count - 1);
 
         for (int i = 0; i < _candidateButtons.Count; i++)
         {
@@ -571,6 +668,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
 
         if (_targets.Count > 0 && _targetSelect.Selected != _session.SelectedTargetIndex)
             _targetSelect.Select(_session.SelectedTargetIndex);
+        if (_enemyHpSelect.Selected != _session.SelectedHpMultiplierIndex)
+            _enemyHpSelect.Select(_session.SelectedHpMultiplierIndex);
 
         Player? me = LocalContext.GetMe(_runState);
         int realHp = me?.Creature.CurrentHp ?? _session.HpOverride;
@@ -659,13 +758,16 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
             TrainModeStyle.StyleActionButton(toggleBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeTableCell, minHeight: 32f, radius: 5, padH: 4, padV: 2);
             headerRow.AddChild(toggleBtn);
 
-            EncounterModel? targetEnc = !string.IsNullOrEmpty(targetKey)
-                ? PublicPoolReader.FindEncounterById(_runState.Act, targetKey)
-                : null;
-            List<MonsterModel> miniMonsters = targetEnc != null
-                ? targetEnc.CanonicalInstance.AllPossibleMonsters.GroupBy(m => m.GetType()).Select(g => g.First()).ToList()
-                : new List<MonsterModel>();
-            if (miniMonsters.Count > 0 && targetEnc != null)
+            ParsedEncounterKey parsedKey = SpecialFightLogic.ParseEncounterKey(targetKey);
+            var targetEncs = new List<EncounterModel>(parsedKey.EncounterIds.Count);
+            foreach (string encId in parsedKey.EncounterIds)
+            {
+                EncounterModel? found = PublicPoolReader.FindEncounterById(_runState.Act, encId);
+                if (found != null)
+                    targetEncs.Add(found);
+            }
+            List<MonsterModel> miniMonsters = CollectRepresentativeMonsters(targetEncs);
+            if (miniMonsters.Count > 0 && targetEncs.Count > 0)
             {
                 const float miniW = 58f;
                 const float miniH = 38f;
@@ -677,11 +779,13 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                     mouseFilter: MouseFilterEnum.Stop);
                 miniFrame.TooltipText = "Hover for monster behavior graph";
                 headerRow.AddChild(miniFrame);
-                MonsterPortraitHelper.PopulateWhenInTree(miniFrame, miniMonsters, miniW, miniH, maxShown: 2, pad: 2f, maxScale: 0.85f);
-                EncounterModel capturedEnc = targetEnc;
+                MonsterPortraitHelper.PopulateWhenInTree(
+                    miniFrame, miniMonsters, miniW, miniH, maxShown: targetEncs.Count > 1 ? 3 : 2, pad: 2f, maxScale: 0.85f);
+                List<EncounterModel> capturedEncs = targetEncs;
+                decimal capturedMult = parsedKey.HpMultiplier;
                 CombatMonsterHoverHost.AttachPortraitHover(
                     miniFrame,
-                    () => GuideResolver.BuildCombatGuide(capturedEnc, _runState).Monsters,
+                    () => GuideResolver.BuildMultiCombatGuide(capturedEncs, _runState, capturedMult).Monsters,
                     this,
                     _runState);
             }
@@ -789,23 +893,32 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 ? _session.AltSeeds.LastAltSeed ?? throw new InvalidOperationException("Play a fresh fight first.")
                 : _session.AltSeeds.NextFreshSeed();
 
-            EncounterModel? encounter = ResolveTargetEncounter(target, seed);
-            if (encounter == null)
+            List<EncounterModel> encounters = ResolveTargetEncounters(target, seed);
+            if (encounters.Count == 0)
                 throw new InvalidOperationException("That opponent is unavailable. Select another target.");
 
-            string? contextTag = encounter.RoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Boss
+            decimal hpMult = SpecialFightLogic.GetMultiplierAt(_session.SelectedHpMultiplierIndex);
+            string[] encIds = encounters.Select(e => e.Id.Entry).ToArray();
+            string[] encNames = encounters.Select(e => GuideResolver.SafeLocText(e.Title, e.Id.Entry)).ToArray();
+            string encounterKey = SpecialFightLogic.BuildEncounterKey(encIds, hpMult);
+            string targetName = SpecialFightLogic.FormatTargetName(encNames, hpMult);
+
+            string? contextTag = encounters.Count == 1 && encounters[0].RoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Boss
                 ? "Boss"
                 : null;
 
             var scenario = new SandboxScenario
             {
                 RoomKind = SandboxRoomKind.Combat,
-                CanonicalEncounter = encounter,
+                CanonicalEncounter = encounters[0],
+                AdditionalCanonicalEncounters = encounters.Count > 1 ? encounters.Skip(1).ToArray() : Array.Empty<EncounterModel>(),
+                EnemyHpMultiplier = hpMult,
+                EncounterIdOverride = (hpMult > 1m || encounters.Count > 1) ? encounterKey : null,
                 AltSeed = seed,
                 ReusePracticeSeed = replayLast,
                 ParentTrialId = replayLast ? _session.AltSeeds.History.Last(s => s.AltSeed == seed).TrialId : null,
                 CandidateLabel = cand.Label,
-                TargetName = GuideResolver.SafeLocText(encounter.Title, encounter.Id.Entry),
+                TargetName = targetName,
                 IsWhatIf = true,
                 OriginFloor = _runState.TotalFloor,
                 TargetContextTag = contextTag,
@@ -837,13 +950,13 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         }
     }
 
-    private EncounterModel? ResolveTargetEncounter(WhatIfTarget target, string seed)
+    private List<EncounterModel> ResolveTargetEncounters(WhatIfTarget target, string seed)
     {
-        if (!target.IsRandomWeighted && target.FixedEncounterId != null)
-            return PublicPoolReader.FindEncounterById(_runState.Act, target.FixedEncounterId);
+        if (!target.IsRandomWeighted)
+            return ResolveFixedEncounters(target);
 
         if (target.WeightedPool == null || target.WeightedPool.Count == 0)
-            return null;
+            return new List<EncounterModel>();
 
         // Stable across localization and other display-label changes.
         string poolId = string.Join("|", target.WeightedPool.Select(ep => ep.Id));
@@ -863,7 +976,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 break;
             }
         }
-        return PublicPoolReader.FindEncounterById(_runState.Act, pickedId);
+        EncounterModel? picked = PublicPoolReader.FindEncounterById(_runState.Act, pickedId);
+        return picked != null ? new List<EncounterModel> { picked } : new List<EncounterModel>();
     }
 
     private void SetControlsDisabled(bool disabled)
@@ -872,6 +986,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         _simReplayBtn.Disabled = disabled;
         _closeBtn.Disabled = disabled;
         _targetSelect.Disabled = disabled;
+        _enemyHpSelect.Disabled = disabled;
         _hpOverrideCheck.Disabled = disabled;
         _hpMinusBtn.Disabled = disabled;
         _hpPlusBtn.Disabled = disabled;

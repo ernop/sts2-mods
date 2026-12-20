@@ -124,6 +124,7 @@ internal static class TrainModeLiveScenario
                 IsSandbox, baselineDeckCount, baselineMaxHp, baselineJson);
 
             await TrainChoiceParityChecks.RunAsync(ctx, rm, state, trainModeAsm, IsSandbox);
+            await TrainSpecialFightsChecks.RunAsync(ctx, rm, state, trainModeAsm, IsSandbox);
 
             // 4. Staging UI -> Practice Fight -> Occlusion -> End Test -> Enter Real
             await VerifyStagingUiFlowAsync(

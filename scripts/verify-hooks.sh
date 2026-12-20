@@ -358,6 +358,20 @@ MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|_cardNode
 MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|_isFinishing
 MegaCrit.Sts2.Core.Nodes.Vfx.Cards.NCardExhaustQuickVfx|PlayAnimation
 MegaCrit.Sts2.Core.Nodes.Vfx.NCardFlyPowerVfx|<CardNode>k__BackingField
+MegaCrit.Sts2.Core.Models.EncounterModel|_monstersWithSlots
+MegaCrit.Sts2.Core.Models.EncounterModel|ScenePath
+MegaCrit.Sts2.Core.Models.EncounterModel|HasScene
+MegaCrit.Sts2.Core.Models.EncounterModel|CreateScene
+MegaCrit.Sts2.Core.Models.EncounterModel|GetAssetPaths
+MegaCrit.Sts2.Core.Entities.Creatures.Creature|ScaleMonsterHpForMultiplayer
+MegaCrit.Sts2.Core.Entities.Creatures.Creature|ScaleHpForMultiplayer
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|CreateEnemyNodes
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_Ready
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|AdjustCreatureScaleForAspectRatio
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|EncounterSlots
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_creatureNodes
+MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_visuals
+MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments
 "
 
 decompile() { # $1 = type ; caches to $TMP/<type>.cs

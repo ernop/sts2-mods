@@ -53,11 +53,29 @@ internal sealed class SandboxScenario
     public bool IsPostFightRefight { get; init; }
     public ModelId? ParentEventIdOverride { get; init; }
     public bool ShouldResumeParentEventOverride { get; init; } = true;
+    public IReadOnlyList<EncounterModel> AdditionalCanonicalEncounters { get; init; } = System.Array.Empty<EncounterModel>();
+    public decimal EnemyHpMultiplier { get; init; } = 1m;
+    public string? EncounterIdOverride { get; init; }
+
+    public bool IsMultiEncounter => AdditionalCanonicalEncounters.Count > 0;
+
+    public string EffectiveEncounterId =>
+        !string.IsNullOrEmpty(EncounterIdOverride)
+            ? EncounterIdOverride!
+            : (CanonicalEncounter?.Id.Entry ?? CanonicalEvent?.Id.Entry ?? TargetName);
 
     public string BuildBannerText()
     {
         if (IsPostFightRefight)
-            return PreserveRealSeed ? "Refight (same seed)" : "Refight (alt seed)";
+        {
+            string baseText = PreserveRealSeed ? "Refight (same seed)" : "Refight (alt seed)";
+            return EnemyHpMultiplier > 1m
+                ? $"{baseText} · {SpecialFightLogic.FormatMultiplier(EnemyHpMultiplier)} HP"
+                : baseText;
+        }
+
+        if (!IsWhatIf && Mutations.Count == 0 && !OverrideStartHp.HasValue && EnemyHpMultiplier > 1m)
+            return $"Training: alt seed · {SpecialFightLogic.FormatMultiplier(EnemyHpMultiplier)} HP";
 
         return (ReusePracticeSeed ? "Replay · " : "") + SandboxBannerFormatter.Format(
             IsWhatIf,

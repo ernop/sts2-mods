@@ -105,9 +105,9 @@ internal static class StagingController
             combatGuide,
             eventGuide,
             onEnterReal: () => proceedTcs.TrySetResult(),
-            onRunAltSeed: async (seed, _) =>
+            onRunAltSeed: async (seed, hpMultiplier) =>
             {
-                SandboxScenario scenario = BuildPracticeScenario(room, state, seed);
+                SandboxScenario scenario = BuildPracticeScenario(room, state, seed, hpMultiplier);
                 SandboxRunSummary summary = await DetachedSandboxRunner.RunAsync(scenario);
                 if (!GodotObject.IsInstanceValid(screen))
                     return;
@@ -258,20 +258,11 @@ internal static class StagingController
         return null;
     }
 
-    private static SandboxScenario BuildPracticeScenario(AbstractRoom room, RunState state, string altSeed)
+    private static SandboxScenario BuildPracticeScenario(AbstractRoom room, RunState state, string altSeed, decimal hpMultiplier)
     {
         return room switch
         {
-            CombatRoom cr => new SandboxScenario
-            {
-                RoomKind = SandboxRoomKind.Combat,
-                CanonicalEncounter = cr.Encounter.CanonicalInstance,
-                AltSeed = altSeed,
-                CandidateLabel = "Current State",
-                TargetName = GuideResolver.SafeLocText(cr.Encounter.Title, cr.Encounter.Id.Entry),
-                IsWhatIf = false,
-                OriginFloor = state.TotalFloor,
-            },
+            CombatRoom cr => BuildCombatPracticeScenario(cr, state, altSeed, hpMultiplier),
             EventRoom er => new SandboxScenario
             {
                 RoomKind = SandboxRoomKind.Event,
@@ -283,6 +274,31 @@ internal static class StagingController
                 OriginFloor = state.TotalFloor,
             },
             _ => throw new ArgumentOutOfRangeException(nameof(room), $"Unexpected staged room type: {room.GetType().Name}"),
+        };
+    }
+
+    private static SandboxScenario BuildCombatPracticeScenario(
+        CombatRoom cr,
+        RunState state,
+        string altSeed,
+        decimal hpMultiplier)
+    {
+        EncounterModel canonical = cr.Encounter.CanonicalInstance;
+        string baseName = GuideResolver.SafeLocText(canonical.Title, canonical.Id.Entry);
+        decimal effectiveMult = hpMultiplier > 1m ? hpMultiplier : 1m;
+        return new SandboxScenario
+        {
+            RoomKind = SandboxRoomKind.Combat,
+            CanonicalEncounter = canonical,
+            EnemyHpMultiplier = effectiveMult,
+            EncounterIdOverride = effectiveMult > 1m
+                ? SpecialFightLogic.BuildEncounterKey(new[] { canonical.Id.Entry }, effectiveMult)
+                : null,
+            AltSeed = altSeed,
+            CandidateLabel = "Current State",
+            TargetName = SpecialFightLogic.FormatTargetName(new[] { baseName }, effectiveMult),
+            IsWhatIf = false,
+            OriginFloor = state.TotalFloor,
         };
     }
 

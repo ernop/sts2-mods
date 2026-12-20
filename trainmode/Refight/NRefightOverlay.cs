@@ -25,8 +25,10 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
 
     private readonly RefightController.RefightSessionSnapshot _snapshot;
     private readonly RunState _runState;
-    private readonly CombatGuide _combatGuide;
+    private CombatGuide _combatGuide;
+    private int _selectedHpMultiplierIndex;
 
+    private OptionButton _enemyHpSelect = null!;
     private Button _altSeedBtn = null!;
     private Button _sameSeedBtn = null!;
     private Button _rightBtn = null!;
@@ -37,6 +39,13 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     private Label _emptyHintLabel = null!;
     private bool _busy;
     private bool _closed;
+
+    private decimal ActiveHpMultiplier => SpecialFightLogic.GetMultiplierAt(_selectedHpMultiplierIndex);
+
+    private string ActiveTargetEncounterId =>
+        ActiveHpMultiplier > 1m
+            ? SpecialFightLogic.BuildEncounterKey(new[] { _snapshot.EncounterId }, ActiveHpMultiplier)
+            : _snapshot.EncounterId;
 
     public void AfterOverlayOpened() { }
 
@@ -244,12 +253,25 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         actionRow.AddThemeConstantOverride("separation", 10);
         topHbox.AddChild(actionRow);
 
+        _enemyHpSelect = new OptionButton
+        {
+            Name = "TrainModeRefightEnemyHpSelect",
+            TooltipText = "Multiply enemy starting HP (1×, 1.5×, 2×, 3×, 5×).",
+            CustomMinimumSize = new Vector2(106f, 50f),
+            FocusMode = FocusModeEnum.All,
+        };
+        for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
+            _enemyHpSelect.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
+        TrainModeStyle.StyleOptionButton(_enemyHpSelect, TrainModeStyle.SizeCaption, minHeight: 50f);
+        _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
+        actionRow.AddChild(_enemyHpSelect);
+
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
             Text = "Fresh seed",
             TooltipText = "Replay on a fresh seed.",
-            CustomMinimumSize = new Vector2(210f, 50f),
+            CustomMinimumSize = new Vector2(180f, 50f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_altSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 50f);
@@ -261,7 +283,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             Name = "TrainModeRefightSameSeedBtn",
             Text = "Original seed",
             TooltipText = "Replay on the original seed.",
-            CustomMinimumSize = new Vector2(180f, 50f),
+            CustomMinimumSize = new Vector2(168f, 50f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_sameSeedBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeActionButton, minHeight: 50f);
@@ -340,15 +362,26 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             allWithReal.Add(_snapshot.RealOutcome);
         allWithReal.AddRange(nonRealTrials);
 
+        string activeEncId = ActiveTargetEncounterId;
+        List<SandboxRunSummary> matchingRangeTrials = nonRealTrials
+            .Where(t => string.Equals(t.EncounterId, activeEncId, StringComparison.Ordinal))
+            .ToList();
         SandboxRunSummary? latest = _snapshot.AltSeeds.LastSummary;
         _comparisonTable.UpdateGroups(allWithReal, highlightedTrial: latest);
         _rangeStrip.UpdateHistory(
-            nonRealTrials,
-            AltSeedSession.ComputeOutcomeRangeStats(nonRealTrials),
+            matchingRangeTrials,
+            AltSeedSession.ComputeOutcomeRangeStats(matchingRangeTrials),
             highlightedTrial: latest,
-            realOverlay: _snapshot.RealOutcome);
+            realOverlay: ActiveHpMultiplier <= 1m ? _snapshot.RealOutcome : null);
         _historyTable.SetHistory(allWithReal, highlightedTrial: latest);
         _emptyHintLabel.Visible = nonRealTrials.Count == 0;
+    }
+
+    private void OnEnemyHpSelected(long idx)
+    {
+        _selectedHpMultiplierIndex = Math.Clamp((int)idx, 0, SpecialFightLogic.HpMultipliers.Count - 1);
+        _combatGuide = GuideResolver.BuildCombatGuide(_snapshot.CanonicalEncounter, _runState, ActiveHpMultiplier);
+        RefreshResults();
     }
 
     private void OnToggleCancelled(SandboxRunSummary summary, bool isCancelled)
@@ -367,7 +400,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         SetBusy(true);
         try
         {
-            await RefightController.RunRefightAsync(_snapshot, sameSeed);
+            await RefightController.RunRefightAsync(_snapshot, sameSeed, ActiveHpMultiplier);
             if (!_closed && GodotObject.IsInstanceValid(this))
                 RefreshResults();
         }
@@ -386,6 +419,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        if (GodotObject.IsInstanceValid(_enemyHpSelect)) _enemyHpSelect.Disabled = busy;
         if (GodotObject.IsInstanceValid(_altSeedBtn)) _altSeedBtn.Disabled = busy;
         if (GodotObject.IsInstanceValid(_sameSeedBtn)) _sameSeedBtn.Disabled = busy;
         if (GodotObject.IsInstanceValid(_rightBtn)) _rightBtn.Disabled = busy;

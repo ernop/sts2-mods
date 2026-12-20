@@ -219,20 +219,33 @@ internal static class RefightController
         NRefightOverlay.Open(_activeSnapshot, _activeSnapshot.Owner);
     }
 
-    internal static async Task<SandboxRunSummary> RunRefightAsync(RefightSessionSnapshot snapshot, bool sameSeed)
+    internal static async Task<SandboxRunSummary> RunRefightAsync(
+        RefightSessionSnapshot snapshot,
+        bool sameSeed,
+        decimal hpMultiplier = 1m)
     {
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled ||
             !ReferenceEquals(snapshot, _activeSnapshot) || !HasActiveSnapshot)
             throw new InvalidOperationException("This fight is no longer available for practice.");
 
+        decimal effectiveMult = hpMultiplier > 1m ? hpMultiplier : 1m;
         string seed = sameSeed ? snapshot.RealSeed : snapshot.AltSeeds.NextFreshSeed();
+        string baseLabel = sameSeed ? "Refight (Same Seed)" : "Refight (Alt Seed)";
+        string candidateLabel = effectiveMult > 1m
+            ? $"{baseLabel} · {SpecialFightLogic.FormatMultiplier(effectiveMult)} HP"
+            : baseLabel;
+
         var scenario = new SandboxScenario
         {
             RoomKind = SandboxRoomKind.Combat,
             CanonicalEncounter = snapshot.CanonicalEncounter,
+            EnemyHpMultiplier = effectiveMult,
+            EncounterIdOverride = effectiveMult > 1m
+                ? SpecialFightLogic.BuildEncounterKey(new[] { snapshot.EncounterId }, effectiveMult)
+                : null,
             AltSeed = seed,
-            CandidateLabel = sameSeed ? "Refight (Same Seed)" : "Refight (Alt Seed)",
-            TargetName = snapshot.EncounterName,
+            CandidateLabel = candidateLabel,
+            TargetName = SpecialFightLogic.FormatTargetName(new[] { snapshot.EncounterName }, effectiveMult),
             IsWhatIf = false,
             OriginFloor = snapshot.Floor,
             BaseSaveJsonOverride = snapshot.PreCombatSaveJson,

@@ -39,7 +39,8 @@ internal sealed record SandboxPreparedState(
     IReadOnlyDictionary<string, int> PreStartDeckCounts,
     IReadOnlyDictionary<string, int> PreStartRelicAmounts,
     int PreStartRemovedCardsCount = 0,
-    int PreStartStolenLoot = 0)
+    int PreStartStolenLoot = 0,
+    IReadOnlyList<MultiEncounterGroup>? MultiEncounterGroups = null)
 {
     public SandboxPreparedState WithPostMutationBaseline(IReadOnlyList<string> notes)
     {
@@ -69,6 +70,9 @@ internal static class SandboxSanitizer
 
     private static readonly FieldInfo ActRoomsField =
         Reflect.Field(typeof(ActModel), "_rooms");
+
+    private static readonly FieldInfo EncounterMonstersWithSlotsField =
+        Reflect.Field(typeof(EncounterModel), "_monstersWithSlots");
 
     internal static SandboxPreparedState Prepare(SandboxScenario scenario)
     {
@@ -129,15 +133,24 @@ internal static class SandboxSanitizer
 
         // Prepare EncounterModel / EventModel with alt-seed RNG (or preserve real seed RNG if requested).
         EncounterModel? preparedEncounter = null;
+        IReadOnlyList<MultiEncounterGroup>? multiEncounterGroups = null;
         if (scenario.RoomKind == SandboxRoomKind.Combat)
         {
             if (scenario.CanonicalEncounter == null)
                 throw new InvalidOperationException("Combat sandbox scenario requires CanonicalEncounter.");
-            preparedEncounter = scenario.CanonicalEncounter.CanonicalInstance.ToMutable();
-            if (!scenario.PreserveRealSeed)
+
+            if (scenario.IsMultiEncounter)
             {
-                ulong encSeed = StringHelper.GetDeterministicHashCode(altSeed + ":" + preparedEncounter.Id.Entry);
-                preparedEncounter.DebugSetRng(encSeed);
+                (preparedEncounter, multiEncounterGroups) = PrepareMultiEncounter(scenario, sandboxState, altSeed);
+            }
+            else
+            {
+                preparedEncounter = scenario.CanonicalEncounter.CanonicalInstance.ToMutable();
+                if (!scenario.PreserveRealSeed)
+                {
+                    ulong encSeed = StringHelper.GetDeterministicHashCode(altSeed + ":" + preparedEncounter.Id.Entry);
+                    preparedEncounter.DebugSetRng(encSeed);
+                }
             }
         }
 
@@ -169,7 +182,83 @@ internal static class SandboxSanitizer
             preDeckCounts,
             preRelics,
             hist?.CardsRemoved.Count ?? 0,
-            hist?.StolenLoot ?? 0);
+            hist?.StolenLoot ?? 0,
+            multiEncounterGroups);
+    }
+
+    private static (EncounterModel Host, IReadOnlyList<MultiEncounterGroup> Groups) PrepareMultiEncounter(
+        SandboxScenario scenario,
+        RunState sandboxState,
+        string altSeed)
+    {
+        var components = new List<EncounterModel>(1 + scenario.AdditionalCanonicalEncounters.Count)
+        {
+            scenario.CanonicalEncounter!.CanonicalInstance,
+        };
+        foreach (EncounterModel extra in scenario.AdditionalCanonicalEncounters)
+            components.Add(extra.CanonicalInstance);
+
+        // Place components with extra summon slots (e.g. PhrogParasiteElite wriggler1..4) rightmost
+        // so summons have open space without colliding with neighboring elites.
+        var ordered = components
+            .OrderBy(c => c.Slots.Count > c.AllPossibleMonsters.Count() ? 1 : 0)
+            .ToList();
+
+        EncounterModel hostCanonical = ordered.FirstOrDefault(e => e.HasScene) ?? ordered[0];
+        EncounterModel host = hostCanonical.ToMutable();
+        if (!scenario.PreserveRealSeed)
+            host.DebugSetRng(StringHelper.GetDeterministicHashCode(altSeed + ":" + scenario.EffectiveEncounterId));
+
+        var combined = new List<(MonsterModel, string?)>();
+        var groups = new List<MultiEncounterGroup>(ordered.Count);
+        var usedSlots = new HashSet<string>(StringComparer.Ordinal);
+        int syntheticIdx = 0;
+
+        for (int idx = 0; idx < ordered.Count; idx++)
+        {
+            EncounterModel canonicalComp = ordered[idx];
+            EncounterModel comp = canonicalComp.ToMutable();
+            if (!scenario.PreserveRealSeed)
+                comp.DebugSetRng(StringHelper.GetDeterministicHashCode($"{altSeed}:{canonicalComp.Id.Entry}:{idx}"));
+
+            comp.GenerateMonstersWithSlots(sandboxState);
+            var members = new List<MultiEncounterSlotEntry>(comp.MonstersWithSlots.Count);
+            var componentUsedSlots = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var (monster, origSlot) in comp.MonstersWithSlots)
+            {
+                string assignedSlot;
+                if (!string.IsNullOrEmpty(origSlot) && usedSlots.Add(origSlot))
+                {
+                    assignedSlot = origSlot;
+                }
+                else
+                {
+                    do { assignedSlot = $"tm_extra_{syntheticIdx++}"; }
+                    while (!usedSlots.Add(assignedSlot));
+                }
+
+                componentUsedSlots.Add(assignedSlot);
+                if (!string.IsNullOrEmpty(origSlot))
+                    componentUsedSlots.Add(origSlot);
+                combined.Add((monster, assignedSlot));
+                members.Add(new MultiEncounterSlotEntry(monster, assignedSlot, origSlot));
+            }
+
+            var extraSummonSlots = new List<string>();
+            foreach (string declaredSlot in canonicalComp.Slots)
+            {
+                if (string.IsNullOrEmpty(declaredSlot) || componentUsedSlots.Contains(declaredSlot))
+                    continue;
+                if (usedSlots.Add(declaredSlot))
+                    extraSummonSlots.Add(declaredSlot);
+            }
+
+            groups.Add(new MultiEncounterGroup(canonicalComp, members, extraSummonSlots));
+        }
+
+        EncounterMonstersWithSlotsField.SetValue(host, (IReadOnlyList<(MonsterModel, string?)>)combined);
+        return (host, groups);
     }
 
     /// <summary>
