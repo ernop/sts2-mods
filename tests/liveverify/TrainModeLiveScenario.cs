@@ -419,6 +419,8 @@ internal static class TrainModeLiveScenario
                         forbiddenSeed: whatIfAltSeed,
                         contextLabel: "What-If sandbox");
 
+                    await PlayFastCombatEntryChecks.VerifyEnemyHpVisibleQuicklyAsync(ctx);
+
                     // Exercise PlayFast DoTurnEndCards WaitRule + turn-end card stagger with two Burn cards in hand
                     bool turnReady = await ctx.WaitUntilAsync(
                         () => NCombatRoom.Instance?.Ui?.EndTurnButton?.IsEnabled == true,

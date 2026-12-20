@@ -9,6 +9,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.UI;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
@@ -162,6 +163,20 @@ internal static class HookCatalog
         Method(typeof(NCreature), "PerformIntent", missing, Type.EmptyTypes);
         Method(typeof(NCreature), "RevealIntents", missing, Type.EmptyTypes);
         Field(typeof(NCreature), "_intentFadeTween", missing);
+
+        Method(typeof(NCreatureStateDisplay), "AnimateIn", missing, new[] { typeof(HealthBarAnimMode) });
+        Method(typeof(NCreatureStateDisplay), "AnimateInSimple", missing, Type.EmptyTypes);
+        Method(typeof(NCreatureStateDisplay), "AnimateOutSimple", missing, Type.EmptyTypes);
+        Field(typeof(NCreatureStateDisplay), "_showHideTween", missing);
+
+        Method(typeof(NEnergyCounter), "AnimIn", missing, Type.EmptyTypes);
+        Field(typeof(NEnergyCounter), "_animInTween", missing);
+        Method(typeof(NCombatCardPile), "AnimIn", missing, Type.EmptyTypes);
+        Field(typeof(NCombatCardPile), "_positionTween", missing);
+        Method(typeof(NEndTurnButton), "AnimIn", missing, Type.EmptyTypes);
+        Field(typeof(NEndTurnButton), "_positionTween", missing);
+        Method(typeof(NPower), "_Ready", missing, Type.EmptyTypes);
+        Field(typeof(NPower), "_animInTween", missing);
 
         Method(typeof(NGameOverScreen), "AnimateInQuote", missing, Type.EmptyTypes);
         Method(typeof(NGameOverScreen), "OnMainMenuButtonPressed", missing);

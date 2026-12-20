@@ -355,6 +355,44 @@ if ($cardPileCode -notmatch 'AddToCombatAndPreview[\s\S]*?Cmd\.Wait\(1f\)') {
     Write-Host "PASS  Preview bridge wait targets (1f and 1.25f) intact"
 }
 
+# --- 6b. PlayFast combat-entry HP bar, HUD, and room-fade tween invariants ---
+Write-Host "=== 6b. PlayFast combat-entry HP bar & room-fade tween invariants ==="
+$pfEntryOk = $true
+$stateDisplayCode = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.Combat.NCreatureStateDisplay"))
+if ($stateDisplayCode -notmatch '(?s)public void AnimateIn\(HealthBarAnimMode mode\).*?HealthBarAnimMode\.SpawnedAtCombatStart.*?_showHideTween = CreateTween\(\).*?modulate:a.*?\.SetDelay\(') {
+    Write-Host "FAIL  NCreatureStateDisplay.AnimateIn no longer uses _showHideTween with SpawnedAtCombatStart delay"
+    $fail = 1; $pfEntryOk = $false
+}
+if ($stateDisplayCode -notmatch '(?s)public Tween AnimateInSimple\(\).*?_showHideTween = CreateTween\(\).*?\.SetDelay\(0\.5\).*?return _showHideTween;') {
+    Write-Host "FAIL  NCreatureStateDisplay.AnimateInSimple no longer returns delayed _showHideTween"
+    $fail = 1; $pfEntryOk = $false
+}
+if ($stateDisplayCode -notmatch '(?s)public Tween\? AnimateOutSimple\(\).*?_showHideTween = CreateTween\(\).*?\.SetDelay\(0\.5\).*?return _showHideTween;') {
+    Write-Host "FAIL  NCreatureStateDisplay.AnimateOutSimple no longer returns delayed _showHideTween"
+    $fail = 1; $pfEntryOk = $false
+}
+$transitionCode = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new("MegaCrit.Sts2.Core.Nodes.NTransition"))
+if ($transitionCode -notmatch '(?s)public async Task RoomFadeOut\(\).*?await _tween\.AwaitFinished\(this\)' -or
+    $transitionCode -notmatch '(?s)public async Task RoomFadeIn\(bool showTransition = true\).*?await _tween\.AwaitFinished\(this\)') {
+    Write-Host "FAIL  NTransition.RoomFadeOut/RoomFadeIn no longer await _tween.AwaitFinished(this)"
+    $fail = 1; $pfEntryOk = $false
+}
+foreach ($hudSpec in @(
+    @{ Type = "MegaCrit.Sts2.Core.Nodes.Combat.NEnergyCounter";  Pattern = '(?s)public void AnimIn\(\).*?_animInTween = CreateTween\(\)' },
+    @{ Type = "MegaCrit.Sts2.Core.Nodes.Combat.NCombatCardPile"; Pattern = '(?s)public virtual void AnimIn\(\).*?_positionTween = CreateTween\(\)' },
+    @{ Type = "MegaCrit.Sts2.Core.Nodes.Combat.NEndTurnButton";  Pattern = '(?s)private void AnimIn\(\).*?_positionTween = CreateTween\(\)' },
+    @{ Type = "MegaCrit.Sts2.Core.Nodes.Combat.NPower";          Pattern = '(?s)public override void _Ready\(\).*?_animInTween = CreateTween\(\)' }
+)) {
+    $hudCode = $dec.DecompileTypeAsString([ICSharpCode.Decompiler.TypeSystem.FullTypeName]::new($hudSpec.Type))
+    if ($hudCode -notmatch $hudSpec.Pattern) {
+        Write-Host "FAIL  $($hudSpec.Type) combat-entry tween field/method drifted"
+        $fail = 1; $pfEntryOk = $false
+    }
+}
+if ($pfEntryOk) {
+    Write-Host "PASS  PlayFast combat-entry HP bar, HUD, and NTransition room-fade tween invariants intact"
+}
+
 # --- 7. Training Mode RNG/Queue & GeneratedGuideData invariants ---
 Write-Host "=== 7. Training Mode RNG/queue & guide invariants ==="
 $runRngTd = $ts.MainModule.GetTypeDefinition([ICSharpCode.Decompiler.TypeSystem.TopLevelTypeName]::new("MegaCrit.Sts2.Core.Entities.Rngs.RunRngType"))

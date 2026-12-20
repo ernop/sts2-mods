@@ -90,7 +90,7 @@ internal static class PlayFastSettings
             namePrefix: "PlayFastCombat",
             rowLabel: "Play Fast: Combat & End Turn",
             tipTitle: "Play Fast — Combat & End Turn",
-            tipDescription: "Cuts dead pauses at combat start, turn switches, banners, card draw, shuffles, powers, potions, and orbs while keeping enemy attacks readable.",
+            tipDescription: "Cuts dead pauses at combat start, HP bars, turn switches, banners, card draw, shuffles, powers, potions, and orbs while keeping enemy attacks readable.",
             getValue: () => PlayFastConfig.FastCombat,
             setValue: v => PlayFastConfig.FastCombat = v);
 
