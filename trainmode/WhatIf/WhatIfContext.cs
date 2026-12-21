@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MegaCrit.Sts2.Core.Models;
 using TrainMode.Core;
 using TrainMode.Sandbox;
@@ -26,6 +27,13 @@ internal sealed record WhatIfTarget(
     public ModelId? ParentEventId { get; init; }
     public bool ShouldResumeParentEvent { get; init; } = true;
     public bool IsMultiEncounter => MultiEncounterIds is { Count: > 1 };
+
+    internal string TestId() => StateSnapshotHasher.EvidenceId(new
+    {
+        Act = Owner.Id.Entry, FixedEncounterId, MultiEncounterIds,
+        Pool = WeightedPool?.Select(p => new { p.Id, p.Probability }),
+        Event = ParentEventId?.Entry, ShouldResumeParentEvent,
+    });
 }
 
 internal sealed record ShopSimCardItem(

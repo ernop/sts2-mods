@@ -322,6 +322,8 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
         actionBar.AddThemeConstantOverride("separation", 18);
         controlVbox.AddChild(actionBar);
         _targets = new NTargetPickerControl(this, _runState, _session);
+        if (_cards != null)
+            _targets.SelectionChanged += () => _cards.UpdateEvidence(DecisionHistory(), _targets.Selected);
         actionBar.AddChild(_targets);
         var launch = new VBoxContainer { SizeFlagsVertical = SizeFlags.ShrinkCenter };
         actionBar.AddChild(launch);
@@ -417,6 +419,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
     internal void RefreshScorecard()
     {
         List<SandboxRunSummary> sessionHistory = DecisionHistory();
+        _cards?.UpdateEvidence(sessionHistory, _targets.Selected);
         // The previous draw stays available when HP, the choice or the belt changes.
         var previous = TrialComparison.LastPractice(_session.AltSeeds.History);
         _simReplayBtn.Visible = previous != null;
@@ -510,6 +513,7 @@ internal sealed partial class NWhatIfPanel : Control, IOverlayScreen
                 Historical = _session.Historical,
                 TargetAct = target.Owner,
                 TestPotionKey = _adjustments.PotionKey,
+                Reward = _cards == null ? null : new RewardPick(_cards.TestFor(target), _session.SelectedCandidateIndex),
                 RoomKind = SandboxRoomKind.Combat,
                 CanonicalEncounter = encounters[0],
                 AdditionalCanonicalEncounters = encounters.Count > 1 ? encounters.Skip(1).ToArray() : Array.Empty<EncounterModel>(),

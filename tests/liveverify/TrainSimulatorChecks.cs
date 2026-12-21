@@ -118,6 +118,56 @@ internal static class TrainSimulatorChecks
         await LiveVerifyContext.AwaitFrames(panel, 2);
         if (ctx.Assert(scroll.ScrollVertical == 0 && jump!.Text == "Results", "Setup did not return to the choices"))
             ctx.LogInfo("Reward simulator navigated from setup to results and back");
+        await CheckRewardEvidenceAsync(ctx, panel);
+    }
+
+    private static async Task CheckRewardEvidenceAsync(LiveVerifyContext ctx, Control panel)
+    {
+        Control Get(string name) => LiveVerifyContext.FindControlByName(panel, name)!;
+        Label Evidence(int index) => (Label)Get($"TrainModeRewardEvidence_{index}");
+        int skipIndex = panel.FindChildren("TrainModeRewardHolder_*", "Control", true, false).Count;
+        var first = Evidence(0);
+        var skip = Evidence(skipIndex);
+        ctx.Assert(first.IsVisibleInTree() && first.Text == "1 stopped" && skip.Text == "Untested",
+            $"Card results mixed opponents or options: {first.Text} / {skip.Text}");
+        var enemyHp = (OptionButton)Get("TrainModeWhatIfEnemyHpSelect");
+        void SetMultiplier(int index)
+        {
+            enemyHp.Select(index);
+            enemyHp.EmitSignal(OptionButton.SignalName.ItemSelected, index);
+        }
+        SetMultiplier(1);
+        ctx.Assert(!first.Visible, "Enemy HP change retained evidence for the old fight");
+        SetMultiplier(0);
+        ctx.Assert(first.Visible && first.Text == "1 stopped", "Enemy HP reset lost evidence");
+        ctx.ClickButton(Find(panel, "TrainModeHpStep-1"), "Different starting HP");
+        ctx.Assert(!first.Visible, "Starting HP change retained evidence for the old setup");
+        ctx.ClickButton(Find(panel, "TrainModeHpReset"), "Original starting HP");
+        ctx.Assert(first.Visible, "HP reset did not restore evidence");
+        ctx.ClickButton(Find(panel, $"TrainModeWhatIfCandidateBtn_{skipIndex}"), "Skip baseline");
+        foreach (bool replay in new[] { true, false })
+        {
+            string name = replay ? "TrainModeWhatIfSimReplay" : "TrainModeWhatIfSimFresh";
+            if (!ctx.ClickButton(Find(panel, name), name)) return;
+            if (!await ctx.WaitUntilAsync(() => CombatManager.Instance.IsInProgress &&
+                NCombatRoom.Instance?.Ui.EndTurnButton?.IsEnabled == true, 20000, "reward comparison turn")) return;
+            if (!ctx.Assert(!RunManager.Instance.ShouldSave, "Reward test requires a private run")) return;
+            var combat = CombatManager.Instance.DebugOnlyGetState()!;
+            await CreatureCmd.Kill(combat.Enemies.Where(e => e.IsAlive).ToList(), force: true);
+            await CombatManager.Instance.CheckWinCondition();
+            if (!await ctx.WaitUntilAsync(() => NOverlayStack.Instance?.Peek() == (IOverlayScreen)panel &&
+                Find(panel, name)?.Disabled == false, 20000, "completed reward comparison")) return;
+            await LiveVerifyContext.AwaitFrames(panel, 3);
+            ctx.Assert(first.Text == "1 stopped" && skip.IsVisibleInTree() &&
+                (replay ? skip.Text == "1 replayed" : skip.Text.Contains("1/1 fresh wins") &&
+                    skip.Text.Contains("HP/win") && skip.TooltipText.Contains("1 replayed")),
+                $"Reward denominator or attribution changed: {first.Text} / {skip.Text}");
+        }
+        var view = Get("TrainModeSimulatorScroll").GetGlobalRect();
+        ctx.Assert(view.Encloses(skip.GetGlobalRect()) && view.Encloses(first.GetGlobalRect()) &&
+            view.Encloses(Get("TrainModeStateAdjustments").GetGlobalRect()),
+            "Reward evidence displaced controls or scrolled offscreen after the fight");
+        ctx.LogInfo($"Reward evidence after a stop, a replay and a fresh win: {first.Text} / {skip.Text}");
     }
 
     internal static void CheckPortrait(LiveVerifyContext ctx, Control frame)

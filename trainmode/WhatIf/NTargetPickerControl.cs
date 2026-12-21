@@ -31,6 +31,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
     private readonly TargetList _popup;
     internal IReadOnlyList<WhatIfTarget> Targets => _targets;
     internal WhatIfTarget Selected => _targets[_session.SelectedTargetIndex];
+    internal event Action? SelectionChanged;
 
     internal NTargetPickerControl(Control panel, RunState state, WhatIfDecisionSession session)
     {
@@ -55,7 +56,11 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
             _hp.AddItem(SpecialFightLogic.FormatMultiplierOptionLabel(SpecialFightLogic.HpMultipliers[i]), i);
         TrainModeStyle.StyleOptionButton(_hp, TrainModeStyle.SizeCaption, minHeight: 46);
         _hp.Select(session.AltSeeds.SelectedHpMultiplierIndex);
-        _hp.ItemSelected += idx => session.AltSeeds.SelectedHpMultiplierIndex = (int)idx;
+        _hp.ItemSelected += idx =>
+        {
+            session.AltSeeds.SelectedHpMultiplierIndex = (int)idx;
+            SelectionChanged?.Invoke();
+        };
         var hpColumn = new VBoxContainer { SizeFlagsVertical = SizeFlags.ShrinkCenter };
         hpColumn.AddChild(NPickerPopup.LabelFor("Enemy HP", TrainModeStyle.MutedGray));
         hpColumn.AddChild(_hp);
@@ -92,6 +97,7 @@ internal sealed partial class NTargetPickerControl : HBoxContainer
         CombatMonsterHoverHost.HideOverlayFor(_portrait);
         ClearPortrait(_portrait);
         DrawPortrait(_portrait, target);
+        SelectionChanged?.Invoke();
     }
 
     internal void SetDisabled(bool disabled) => _select.Disabled = _hp.Disabled = disabled;

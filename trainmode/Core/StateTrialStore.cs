@@ -144,7 +144,8 @@ internal sealed record TrialRecord(
     int? BeforeChoiceHp = null,
     int? OriginGold = null,
     string? ParentTrialId = null,
-    string TestPotionKey = "");
+    string TestPotionKey = "",
+    RewardPick? Reward = null);
 
 internal sealed record TrialStatusUpdate(
     int SchemaVersion,
@@ -393,6 +394,8 @@ internal static class StateSnapshotHasher
 
     private static void AppendField(StringBuilder sb, int value) =>
         AppendField(sb, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    internal static string EvidenceId<T>(T selection) => Sha256Hex16(JsonSerializer.Serialize(selection));
 
     private static string Sha256Hex16(string payload)
     {
@@ -664,7 +667,8 @@ internal sealed class StateTrialStore
             OriginGold: t.OriginGold,
             ParentTrialId: t.ParentTrialId,
             TestPotionKey: t.TestPotionKey,
-            EffectiveDeckRelicHash: match.State.DeckRelicHash);
+            EffectiveDeckRelicHash: match.State.DeckRelicHash,
+            Reward: t.Reward);
     }
 
     private bool ApplyTrialCancelledLocked(string trialId, bool isCancelled)
@@ -721,9 +725,9 @@ internal sealed class StateTrialStore
         if (!tr.IsReal && tr.SourceKind != TrialSourceKind.PostFightSameSeed)
         {
             string seed = AltSeedSession.CanonicalizeSeed(tr.AltSeed);
-            if (seed.Length == 0 || seed == AltSeedSession.CanonicalizeSeed(tr.RealSeed))
+            if (seed.Length > 0 && seed == AltSeedSession.CanonicalizeSeed(tr.RealSeed))
                 tr = tr with { ReusePracticeSeed = true };
-            else if (!_firstPracticeBySeed.TryAdd((tr.RunId, seed), tr.TrialId))
+            else if (seed.Length > 0 && !_firstPracticeBySeed.TryAdd((tr.RunId, seed), tr.TrialId))
                 tr = tr with
                 {
                     ReusePracticeSeed = true,

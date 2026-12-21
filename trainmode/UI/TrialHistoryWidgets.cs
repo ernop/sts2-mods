@@ -809,15 +809,11 @@ internal sealed partial class NOutcomeRangeStrip : PanelContainer
 
         var scored = TrialComparison.Scored(practice);
         bool multiple = scored.Select(TrialComparison.Key).Distinct().Take(2).Count() > 1;
-        var notes = new List<string>();
-        if (stats.EndedEarly != 0) notes.Add($"{stats.EndedEarly} stopped");
-        if (stats.Cancelled != 0) notes.Add($"{stats.Cancelled} excluded");
-        if (stats.Replays != 0) notes.Add($"{stats.Replays} replayed");
-        string extras = string.Join(" · ", notes);
+        string extras = stats.Exclusions;
         string record = scored.Count > 0 && scored.All(s => s.Outcome == SandboxOutcome.Completed)
             ? $"{stats.Trials} completed"
             : (stats.Defeats > 0
-                ? $"{stats.Wins}/{stats.Trials} wins · {stats.Defeats} deaths"
+                ? $"{stats.Wins}/{stats.Trials} wins · {stats.Deaths}"
                 : $"{stats.Wins}/{stats.Trials} wins");
         _recordLabel.Text = multiple
             ? "Multiple starting states"
@@ -1312,7 +1308,7 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
 
         Visible = true;
         Dictionary<string, CandidateDisplayInfo> displayMap = TrialTableLogic.BuildCandidateDisplayMap(trials);
-        var groups = trials.GroupBy(TrialComparison.Key)
+        var groups = TrialObservation.Classify(trials).GroupBy(o => TrialComparison.Key(o.Trial))
             .OrderByDescending(g => g.Key.Real)
             .ThenBy(g => g.Key.Replay)
             .ToList();
@@ -1323,10 +1319,9 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
         for (int i = 0; i < groups.Count; i++)
         {
             var g = groups[i];
-            List<SandboxRunSummary> items = g.ToList();
-            OutcomeRangeStats st = AltSeedSession.ComputeOutcomeRangeStats(items);
-            string label = items[0].CandidateLabel;
-            CandidateDisplayInfo info = displayMap[label] with { IsReal = g.Key.Real };
+            List<SandboxRunSummary> items = g.Select(o => o.Trial).ToList();
+            OutcomeRangeStats st = AltSeedSession.Summarize(g.ToList());
+            CandidateDisplayInfo info = TrialTableLogic.LoadoutLabel(items, displayMap);
             string displayText;
             if (_context != TablePresentationContext.WhatIf)
             {
@@ -1351,7 +1346,7 @@ internal sealed partial class NComparisonSummaryTable : PanelContainer
             bool isLatestGroup = highlightedTrial != null && items.Any(x => TrialTableLogic.IsSameTrial(x, highlightedTrial));
             string badgePrefix = !string.IsNullOrEmpty(info.BadgeTag) ? $"[{info.BadgeTag}] " : "";
             string latestNote = isLatestGroup ? " (includes latest run)" : "";
-            string counts = $"{st.Trials} scored · {st.EndedEarly} stopped · {st.Replays} replayed · {st.Cancelled} excluded";
+            string counts = $"{st.Trials} scored" + (st.Exclusions.Length > 0 ? $" · {st.Exclusions}" : "");
             string rowTip = $"{badgePrefix}{displayText}{latestNote}\n{counts}";
             var rowPanel = new PanelContainer
             {

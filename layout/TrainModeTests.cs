@@ -468,7 +468,7 @@ internal static class TrainModeTests
         expect(missingMatch.MatchedDeckIndex == null, "Removed picked card returns null index");
 
         // PostCombatDebriefLogic
-        var simBase1 = new SandboxRunSummary("S1", "Current State", "Jaw Worm", SandboxOutcome.Victory, 3, 50, 80, 48, 48, 80, 12, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", EncounterId: "JAW_WORM", EffectiveStateId: "current");
+        var simBase1 = new SandboxRunSummary("S1", "Current State", "Jaw Worm", SandboxOutcome.Victory, 3, 50, 80, 48, 48, 80, 12, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", EncounterId: "JAW_WORM", EffectiveStateId: "current", StartGold: 100);
         var simBase2 = simBase1 with { AltSeed = "S2", EndHpFinal = 40, EndHpBeforePostCombatHeals = 40 }; // -10
         var simBase3 = simBase1 with { AltSeed = "S3", EndHpFinal = 30, EndHpBeforePostCombatHeals = 30 }; // -20
         var simBase4 = simBase1 with { AltSeed = "S4", Outcome = SandboxOutcome.Defeat, EndHpFinal = 0, EndHpBeforePostCombatHeals = 0 };
@@ -478,9 +478,9 @@ internal static class TrainModeTests
         var realWin = simBase1 with { AltSeed = "REAL", CandidateLabel = "Real Play", IsReal = true, EndHpFinal = 42, EndHpBeforePostCombatHeals = 42, TurnsTaken = 4, PotionsUsed = new[] { "FirePotion" } };
         DebriefMetrics winMetrics = PostCombatDebriefLogic.Build(realWin, new[] { simBase1, simBase2, simBase3, simBase4, simAlt, simBossOther }, "JAW_WORM");
         expect(winMetrics.MatchingSims.Count == 4, "Debrief filters matching encounter cleanly");
-        expect(winMetrics.RealHeadline == "RESULT: Victory · -8 HP · 4 turns",
+        expect(winMetrics.RealHeadline == "Live · Victory · 42 HP left (-8) · 4 turns · 1 potion",
             $"RealHeadline formatted cleanly: '{winMetrics.RealHeadline}'");
-        expect(winMetrics.ComparisonHeadline == "3/4 practice wins · 1 deaths · average HP change on wins: -10.7 HP",
+        expect(winMetrics.ComparisonHeadline == "3/4 practice wins · 1 death · average HP change on wins: -10.7 HP",
             $"Comparison uses arithmetic mean on comparable completed wins: '{winMetrics.ComparisonHeadline}'");
         expect(winMetrics.AllWithReal.Count == 5 && winMetrics.AllWithReal[^1].IsReal && winMetrics.AllWithReal[^1].CandidateLabel == "Real fight",
             "AllWithReal appends Real fight chronologically after pre-fight practice");
@@ -579,15 +579,17 @@ internal static class TrainModeTests
             "Latest trial tooltip marks [LATEST RUN]");
 
         // Stolen card outcome + Cancelled trial exclusion, ranking, debrief, and store persistence
-        var tClean = MkTrial("ALT_CLEAN", "Current State", SandboxOutcome.Victory, 60, 56, 3) with { TrialId = "tr_clean" };
+        var tClean = MkTrial("ALT_CLEAN", "Current State", SandboxOutcome.Victory, 60, 56, 3) with { TrialId = "tr_clean", StartGold = 0 };
         var tStolen = MkTrial("ALT_STOLEN", "Current State", SandboxOutcome.Victory, 60, 60, 4) with
         {
             TrialId = "tr_stolen",
+            StartGold = 0,
             CardsStolen = new[] { "Bash+" },
         };
         var tCancelled = MkTrial("ALT_CANC", "Current State", SandboxOutcome.Cancelled, 60, 10, 8, potUsed: new[] { "FIRE_POTION" }) with
         {
             TrialId = "tr_canc",
+            StartGold = 0,
             IsCancelled = true,
         };
 
@@ -639,10 +641,11 @@ internal static class TrainModeTests
 
         var realStolen = realClean with { EndHpFinal = 60, EndHpBeforePostCombatHeals = 60, CardsStolen = new[] { "Strike" } };
         DebriefMetrics realStolenDebrief = PostCombatDebriefLogic.Build(realStolen, new[] { simClean }, "THIEVING_HOPPER_WEAK");
-        expect(realStolenDebrief.RealHeadline == "RESULT: Win (Stolen) · 0 HP · 3 turns",
+        expect(realStolenDebrief.RealHeadline == "Live · Win (Stolen) · 60 HP left (0) · 3 turns · 0 potions",
             $"Real debrief headline notes Win (Stolen) cleanly: '{realStolenDebrief.RealHeadline}'");
-        expect(realStolenDebrief.ComparisonHeadline == "1/1 practice wins · average HP change: -4.0 HP",
-            $"Single completed practice reports average HP change cleanly: '{realStolenDebrief.ComparisonHeadline}'");
+        expect(realStolenDebrief.ComparisonHeadline ==
+            "Practice · Victory · 56 HP left (-4) · 3 turns · 0 potions\nLive vs practice · 4 more HP left · Same turn count",
+            $"A single rehearsal compares both outcomes: '{realStolenDebrief.ComparisonHeadline}'");
 
         // StateTrialStore persists CardsStolen and SetTrialCancelled updates across reload
         string tempCancelDir = Path.Combine(Path.GetTempPath(), $"trainmode_cancel_store_{Guid.NewGuid():N}");

@@ -438,28 +438,24 @@ internal static class RunStateRecorder
             modsHash);
     }
 
+    internal static CardStamp StampCard(SerializableCard c)
+    {
+        var props = ExtractSortedProps(c.Props);
+        if (c.Enchantment?.Props != null)
+        {
+            foreach (string ep in ExtractSortedProps(c.Enchantment.Props))
+                props.Add($"ench.{ep}");
+            props.Sort(StringComparer.Ordinal);
+        }
+        return new CardStamp(c.Id?.Entry ?? "", c.CurrentUpgradeLevel, c.Enchantment?.Id?.Entry,
+            c.Enchantment?.Amount ?? 0, props, c.FloorAddedToDeck);
+    }
+
     internal static StateSnapshot BuildStateSnapshot(RunState state, Player player)
     {
         SerializablePlayer sp = player.ToSerializable();
         GameVersionStamp ver = BuildGameVersionStamp();
-
-        var deck = sp.Deck.Select(c =>
-        {
-            var props = ExtractSortedProps(c.Props);
-            if (c.Enchantment?.Props != null)
-            {
-                foreach (string ep in ExtractSortedProps(c.Enchantment.Props))
-                    props.Add($"ench.{ep}");
-                props.Sort(StringComparer.Ordinal);
-            }
-            return new CardStamp(
-                c.Id?.Entry ?? "",
-                c.CurrentUpgradeLevel,
-                c.Enchantment?.Id?.Entry,
-                c.Enchantment?.Amount ?? 0,
-                props,
-                c.FloorAddedToDeck);
-        }).ToList();
+        var deck = sp.Deck.Select(StampCard).ToList();
 
         var relics = sp.Relics.Select(r => new RelicStamp(
             r.Id?.Entry ?? "",
@@ -555,7 +551,8 @@ internal static class RunStateRecorder
                     BeforeChoiceHp: beforeChoiceHp,
                     OriginGold: originState?.Gold,
                     ParentTrialId: scenario.ParentTrialId,
-                    TestPotionKey: scenario.TestPotionKey);
+                    TestPotionKey: scenario.TestPotionKey,
+                    Reward: scenario.Reward);
 
                 Store.RecordTrial(effectiveState, record, originState);
             }
@@ -582,6 +579,7 @@ internal static class RunStateRecorder
             OriginGold = originState?.Gold,
             ParentTrialId = scenario.ParentTrialId,
             TestPotionKey = scenario.TestPotionKey,
+            Reward = scenario.Reward,
             EffectiveDeckRelicHash = effectiveState.DeckRelicHash,
         };
     }

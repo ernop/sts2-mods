@@ -83,15 +83,20 @@ internal static class PostCombatDebriefLogic
             CandidateLabel = "Real fight",
             SourceKind = TrialSourceKind.RealCombat,
         };
-        List<SandboxRunSummary> matching = TrialComparison.Scored(stagedSims.Where(s =>
-            !s.IsReal && !s.IsCrossRun &&
-            s.SourceKind is TrialSourceKind.StagingPractice or TrialSourceKind.WhatIfSim &&
+        var practice = stagedSims.Where(s => !s.IsReal && !s.IsCrossRun &&
+            s.SourceKind is TrialSourceKind.StagingPractice or TrialSourceKind.WhatIfSim);
+        List<SandboxRunSummary> matching = TrialComparison.Scored(practice).Where(s =>
             real.EncounterId == encounterId &&
-            TrialComparison.Matches(s, encounterId, real.EffectiveStateId, real.StartHp, real.StartMaxHp, real.StartGold)));
+            TrialComparison.Matches(s, encounterId, real.EffectiveStateId, real.StartHp, real.StartMaxHp, real.StartGold)).ToList();
 
-        string turnsText = real.TurnsTaken == 1 ? "1 turn" : $"{real.TurnsTaken.ToString(CultureInfo.InvariantCulture)} turns";
-        string realHeadline =
-            $"RESULT: {TrialTableLogic.FormatOutcome(real)} · {TrialTableLogic.FormatHpDelta(real)} HP · {turnsText}";
+        static string Result(string source, SandboxRunSummary s)
+        {
+            string turns = s.TurnsTaken == 1 ? "1 turn" : $"{s.TurnsTaken} turns";
+            string potions = s.PotionsUsed.Count == 1 ? "1 potion" : $"{s.PotionsUsed.Count} potions";
+            string hp = s.IsWin ? $" · {s.EndHpFinal} HP left ({TrialTableLogic.FormatHpDelta(s)})" : "";
+            return $"{source} · {TrialTableLogic.FormatOutcome(s)}{hp} · {turns} · {potions}";
+        }
+        string realHeadline = Result("Live", real);
 
         OutcomeRangeStats stats = AltSeedSession.ComputeOutcomeRangeStats(matching);
         string comparison;
@@ -99,16 +104,23 @@ internal static class PostCombatDebriefLogic
         {
             comparison = "";
         }
+        else if (matching.Count == 1)
+        {
+            var only = matching[0];
+            comparison = Result("Practice", only);
+            if (real.IsWin && only.IsWin)
+                comparison += $"\nLive vs practice · {AttemptPair.WinDifference(real, only)}";
+        }
         else if (stats.Wins > 0)
         {
             string avgStr = TrialTableLogic.FormatSignedOneDecimal(stats.AvgNetHpDelta);
             comparison = stats.Defeats > 0
-                ? $"{stats.Wins}/{stats.Trials} practice wins · {stats.Defeats} deaths · average HP change on wins: {avgStr} HP"
+                ? $"{stats.Wins}/{stats.Trials} practice wins · {stats.Deaths} · average HP change on wins: {avgStr} HP"
                 : $"{stats.Wins}/{stats.Trials} practice wins · average HP change: {avgStr} HP";
         }
         else
         {
-            comparison = $"{stats.Wins}/{stats.Trials} practice wins · {stats.Defeats} deaths";
+            comparison = $"{stats.Wins}/{stats.Trials} practice wins · {stats.Deaths}";
         }
 
         var allWithReal = new List<SandboxRunSummary>(matching.Count + 1);
