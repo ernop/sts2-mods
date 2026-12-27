@@ -153,10 +153,16 @@ internal static class StagingController
         rm.ActionExecutor.Pause();
         if (room is CombatRoom cr)
         {
+            if (StatsMode.StatsModeController.ShouldRunDoubleFight(rm, cr))
+            {
+                await StatsMode.StatsModeController.RunDoubleFightAsync(rm, cr, altSeeds);
+                return;
+            }
             PrepareRealCombat(rm, cr, altSeeds);
         }
         else
         {
+            SpecialFightSession.ClearRealCombat();
             Refight.RefightController.OnNonCombatRealRoomEntering(room, isRestoringRoomStackBase);
             PostCombatDebriefHost.OnRealRoomStarting();
         }
@@ -168,6 +174,7 @@ internal static class StagingController
         if (SandboxSession.IsInSandbox)
             return;
         PostCombatDebriefHost.OnRealRoomStarting();
+        StatsMode.StatsModeController.PrepareRealCombatWeight(rm, room);
         Refight.RefightController.CapturePreCombatSnapshot(rm, room, staged);
         var snapshot = Refight.RefightController.ActiveSnapshot;
         if (snapshot != null)

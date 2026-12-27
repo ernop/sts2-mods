@@ -20,6 +20,7 @@ internal static class TrainModeTests
         TrainComparisonRegression.RunAll(expect);
         TrainGuidesRegression.RunAll(expect);
         TrainSpecialFightsRegression.RunAll(expect);
+        TrainStatsModeRegression.RunAll(expect);
         TrainSimulatorRegression.RunAll(expect);
 
         // 1. Elite grab-bag exact progression: C -> 50% {A,B} -> B -> 100% A -> refill minus A -> 50% {B,C}

@@ -43,23 +43,29 @@ internal static class SpecialFightSession
 
     internal static decimal ActiveEnemyHpMultiplier { get; private set; } = 1m;
     internal static EncounterModel? ActiveEncounter { get; private set; }
+    internal static bool IsRealCombatWeight { get; private set; }
     internal static IReadOnlyList<MultiEncounterGroup> ActiveMultiEncounterGroups { get; private set; } =
         Array.Empty<MultiEncounterGroup>();
     internal static IReadOnlyList<string> SlotNames { get; private set; } = Array.Empty<string>();
     internal static float LayoutScale { get; set; } = 1f;
     internal static ICombatState? ScaledCombat { get; private set; }
 
+    internal static bool IsActiveContext =>
+        SandboxSession.IsCurrent || (IsRealCombatWeight && !SandboxSession.BlockPersistence);
+
     internal static bool Owns(EncounterModel? encounter) =>
-        SandboxSession.IsCurrent && encounter != null && ReferenceEquals(encounter, ActiveEncounter);
+        IsActiveContext && encounter != null && ReferenceEquals(encounter, ActiveEncounter);
 
     internal static bool IsActiveMultiEncounter(EncounterModel? encounter) =>
-        Owns(encounter) && ActiveMultiEncounterGroups.Count > 1;
+        SandboxSession.IsCurrent && Owns(encounter) && ActiveMultiEncounterGroups.Count > 1;
 
     internal static void Activate(
         decimal hpMultiplier,
         EncounterModel? hostEncounter,
         IReadOnlyList<MultiEncounterGroup>? groups)
     {
+        IsRealCombatWeight = false;
+        ScaledCombat = null;
         ActiveEnemyHpMultiplier = hpMultiplier;
         ActiveEncounter = hostEncounter;
         ActiveMultiEncounterGroups = groups ?? Array.Empty<MultiEncounterGroup>();
@@ -67,10 +73,33 @@ internal static class SpecialFightSession
             g.Members.Select(m => m.AssignedSlotName).Concat(g.ExtraSummonSlots)).ToArray();
     }
 
+    internal static void ActivateForRealCombat(decimal hpMultiplier, EncounterModel hostEncounter)
+    {
+        if (SandboxSession.IsInSandbox || hpMultiplier <= 1m)
+        {
+            ClearRealCombat();
+            return;
+        }
+        IsRealCombatWeight = true;
+        ScaledCombat = null;
+        ActiveEnemyHpMultiplier = hpMultiplier;
+        ActiveEncounter = hostEncounter;
+        ActiveMultiEncounterGroups = Array.Empty<MultiEncounterGroup>();
+        SlotNames = Array.Empty<string>();
+    }
+
+    internal static void ClearRealCombat()
+    {
+        if (!IsRealCombatWeight)
+            return;
+        Clear();
+    }
+
     internal static void Clear()
     {
         LayoutScale = 1f;
         ScaledCombat = null;
+        IsRealCombatWeight = false;
         ActiveEnemyHpMultiplier = 1m;
         ActiveEncounter = null;
         ActiveMultiEncounterGroups = Array.Empty<MultiEncounterGroup>();
@@ -148,7 +177,7 @@ internal static class CombatState_CreateCreature_SpecialFightPatch
 {
     private static void Postfix(CombatState __instance, Creature __result)
     {
-        if (SandboxSession.IsCurrent && ReferenceEquals(__instance, SpecialFightSession.ScaledCombat) &&
+        if (SpecialFightSession.IsActiveContext && ReferenceEquals(__instance, SpecialFightSession.ScaledCombat) &&
             __result.Side == CombatSide.Enemy)
             SpecialFightSession.ScaleEnemy(__result);
     }
@@ -159,7 +188,7 @@ internal static class Creature_SetUniqueMonsterHpValue_SpecialFightPatch
 {
     private static void Prefix(ref IReadOnlyList<Creature> creaturesOnSide)
     {
-        if (!SandboxSession.IsCurrent || SpecialFightSession.ScaledCombat is not { } combat ||
+        if (!SpecialFightSession.IsActiveContext || SpecialFightSession.ScaledCombat is not { } combat ||
             !ReferenceEquals(creaturesOnSide, combat.Enemies))
             return;
 

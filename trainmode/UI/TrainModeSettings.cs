@@ -40,6 +40,7 @@ internal static class TrainModeSettings
         public NTickbox? PredictorTickbox;
         public NTickbox? MonsterGraphTickbox;
         public NTickbox? RefightTickbox;
+        public NTickbox? StatsModeTickbox;
 
         public InjectedSettings(NSettingsPanel panel) => Panel = panel;
     }
@@ -175,6 +176,19 @@ internal static class TrainModeSettings
             tipDescription: "Replay a completed fight on its original seed or a fresh one.",
             getValue: () => TrainModeConfig.PostFightRefightEnabled,
             setValue: v => TrainModeConfig.PostFightRefightEnabled = v);
+
+        record.StatsModeTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeStatsMode",
+            rowLabel: "Training Mode: Stats Mode",
+            tipTitle: "Training Mode — Stats Mode",
+            tipDescription: "Prompt at the start of each new singleplayer run to pick Best of 2, Worst of 2 (Double or Nothing), or always-on enemy HP weight.",
+            getValue: () => TrainModeConfig.StatsModeEnabled,
+            setValue: v => TrainModeConfig.StatsModeEnabled = v);
 
         Live.RemoveAll(r => !GodotObject.IsInstanceValid(r.Panel));
         Live.Add(record);
@@ -332,6 +346,8 @@ internal static class TrainModeSettings
                 record.MonsterGraphTickbox.IsTicked = TrainModeConfig.MonsterHoverGraphEnabled;
             if (record.RefightTickbox != null && GodotObject.IsInstanceValid(record.RefightTickbox))
                 record.RefightTickbox.IsTicked = TrainModeConfig.PostFightRefightEnabled;
+            if (record.StatsModeTickbox != null && GodotObject.IsInstanceValid(record.StatsModeTickbox))
+                record.StatsModeTickbox.IsTicked = TrainModeConfig.StatsModeEnabled;
         }
     }
 

@@ -17,6 +17,7 @@ internal static class TrainModeConfig
     private static bool _mapHoverPredictorEnabled = true;
     private static bool _monsterHoverGraphEnabled = true;
     private static bool _postFightRefightEnabled = true;
+    private static bool _statsModeEnabled;
 
     internal static event Action? Changed;
 
@@ -117,6 +118,20 @@ internal static class TrainModeConfig
         }
     }
 
+    internal static bool StatsModeEnabled
+    {
+        get { EnsureLoaded(); return _statsModeEnabled; }
+        set
+        {
+            EnsureLoaded();
+            if (_statsModeEnabled == value) return;
+            _statsModeEnabled = value;
+            Save();
+            Log.Info($"[TrainingMode] stats mode: {(value ? "on" : "off")}");
+            Changed?.Invoke();
+        }
+    }
+
     private static void EnsureLoaded()
     {
         if (_loaded) return;
@@ -141,6 +156,7 @@ internal static class TrainModeConfig
         _mapHoverPredictorEnabled = cfg.GetValue("trainmode", "map_predictor", true).AsBool();
         _monsterHoverGraphEnabled = cfg.GetValue("trainmode", "monster_hover_graph", true).AsBool();
         _postFightRefightEnabled = cfg.GetValue("trainmode", "post_fight_refight", true).AsBool();
+        _statsModeEnabled = cfg.GetValue("trainmode", "stats_mode", false).AsBool();
     }
 
     private static void Save()
@@ -162,6 +178,7 @@ internal static class TrainModeConfig
         cfg.SetValue("trainmode", "map_predictor", _mapHoverPredictorEnabled);
         cfg.SetValue("trainmode", "monster_hover_graph", _monsterHoverGraphEnabled);
         cfg.SetValue("trainmode", "post_fight_refight", _postFightRefightEnabled);
+        cfg.SetValue("trainmode", "stats_mode", _statsModeEnabled);
         if (cfg.HasSectionKey("trainmode", "allow_accept_refight"))
             cfg.EraseSectionKey("trainmode", "allow_accept_refight");
         Error result = cfg.Save(Path);

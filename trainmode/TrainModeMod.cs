@@ -29,6 +29,7 @@ public static class TrainModeMod
         Staging.PostCombatDebriefHost.Initialize();
         Guides.CombatMonsterHoverHost.Initialize();
         Refight.RefightController.Initialize();
+        StatsMode.StatsModeController.Initialize();
         Core.RunStateRecorder.Initialize();
 
         string? gameVersion = ReleaseInfoManager.Instance.ReleaseInfo?.Version;
@@ -40,6 +41,7 @@ public static class TrainModeMod
                  $"whatif={TrainModeConfig.WhatIfSimEnabled}, " +
                  $"predictor={TrainModeConfig.MapHoverPredictorEnabled}, " +
                  $"graph={TrainModeConfig.MonsterHoverGraphEnabled}, " +
-                 $"refight={TrainModeConfig.PostFightRefightEnabled}{versionNote}");
+                 $"refight={TrainModeConfig.PostFightRefightEnabled}, " +
+                 $"statsMode={TrainModeConfig.StatsModeEnabled}{versionNote}");
     }
 }

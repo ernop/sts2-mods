@@ -836,6 +836,7 @@ internal static class RunStateRecorder
                 Store.RecordTrial(pending.StartState, record);
             }
 
+            Sandbox.SpecialFightSession.ClearRealCombat();
             Refight.RefightController.OnRealCombatFinished(pending.EncounterId, summary);
             Staging.PostCombatDebriefHost.OnRealCombatFinished(pending.EncounterId, summary);
         }

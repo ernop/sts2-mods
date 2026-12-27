@@ -57,6 +57,8 @@ internal static class InvalidatedRunRegistry
 
     internal static bool IsCurrentRunInvalidated()
     {
+        if (StatsMode.StatsModeController.IsCurrentRunModified())
+            return true;
         RunState? state = RunManager.Instance?.DebugOnlyGetState();
         if (state == null || state.Players.Count == 0)
             return false;
@@ -66,6 +68,8 @@ internal static class InvalidatedRunRegistry
 
     internal static bool IsRunInvalidated(SerializableRun? save)
     {
+        if (StatsMode.StatsModeController.IsRunModified(save))
+            return true;
         if (save == null || save.Players.Count == 0)
             return false;
         return Store.Count > 0 && Store.Excludes(RunStateRecorder.SeedGroupId(save), save.StartTime);
@@ -280,7 +284,8 @@ internal static class RefightController
 
         EnsureFloatingUiMounted(globalUi);
 
-        bool invalid = InvalidatedRunRegistry.IsCurrentRunInvalidated();
+        bool invalid = InvalidatedRunRegistry.IsCurrentRunInvalidated() &&
+                       !StatsMode.StatsModeController.IsCurrentRunModified();
         if (_invalidBadge != null && GodotObject.IsInstanceValid(_invalidBadge))
         {
             _invalidBadge.Visible = invalid;
@@ -393,6 +398,7 @@ internal static class RefightController
                 _resizeHandler = null;
                 _activeSnapshot = null;
                 Staging.PostCombatDebriefHost.OnRunExiting();
+                StatsMode.StatsModeController.OnRunExiting();
             }
         };
 

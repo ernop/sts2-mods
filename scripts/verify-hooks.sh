@@ -396,6 +396,10 @@ MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|AdjustCreatureScaleForAspectRatio
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|EncounterSlots
 MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom|_visuals
 MegaCrit.Sts2.Core.Models.Powers.ReattachPower|DoFadeOutOnAllSegments
+MegaCrit.Sts2.Core.Runs.RunManager|SetUpNewSingleplayer
+MegaCrit.Sts2.Core.Runs.RunManager|SetUpSavedSingleplayer
+MegaCrit.Sts2.Core.Runs.RunManager|EnterAct
+MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect.NCharacterSelectScreen|_Ready
 "
 
 decompile() { # $1 = type ; caches to $TMP/<type>.cs

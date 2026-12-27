@@ -18,9 +18,20 @@ internal static class RunManager_EnterRoomInternal_StagingPatch
         if (!StagingController.ShouldStage(__instance, room, isRestoringRoomStackBase))
         {
             if (room is CombatRoom unStagedCombat && !isRestoringRoomStackBase && !room.IsPreFinished)
+            {
+                if (StatsMode.StatsModeController.ShouldRunDoubleFight(__instance, unStagedCombat))
+                {
+                    __result = StatsMode.StatsModeController.RunDoubleFightAsync(__instance, unStagedCombat, null);
+                    return false;
+                }
                 StagingController.PrepareRealCombat(__instance, unStagedCombat, null);
+            }
             else
+            {
+                if (!Sandbox.SandboxSession.IsInSandbox && !isRestoringRoomStackBase && room is not MapRoom)
+                    Sandbox.SpecialFightSession.ClearRealCombat();
                 Refight.RefightController.OnNonCombatRealRoomEntering(room, isRestoringRoomStackBase);
+            }
             return true;
         }
 

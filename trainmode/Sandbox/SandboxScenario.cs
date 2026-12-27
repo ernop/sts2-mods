@@ -60,6 +60,9 @@ internal sealed class SandboxScenario
     public bool ShouldResumeParentEventOverride { get; init; } = true;
     public IReadOnlyList<EncounterModel> AdditionalCanonicalEncounters { get; init; } = System.Array.Empty<EncounterModel>();
     public decimal EnemyHpMultiplier { get; init; } = 1m;
+    public bool CapturePostCombatSave { get; init; }
+    public bool IsStatsModeAttempt { get; init; }
+    public string? StatsModeBannerText { get; init; }
     public bool IsMultiEncounter => AdditionalCanonicalEncounters.Count > 0;
 
     public string EffectiveEncounterId => RoomKind switch
@@ -74,6 +77,9 @@ internal sealed class SandboxScenario
 
     public string BuildBannerText()
     {
+        if (IsStatsModeAttempt && !string.IsNullOrWhiteSpace(StatsModeBannerText))
+            return StatsModeBannerText!;
+
         if (IsPostFightRefight)
         {
             string baseText = PreserveRealSeed ? "Refight (same seed)" : "Refight (alt seed)";

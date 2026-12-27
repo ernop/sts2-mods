@@ -36,6 +36,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
     private NTrialHistoryTable _historyTable = null!;
     private Label _errorLabel = null!;
     private Label _emptyHintLabel = null!;
+    private Label? _doubleOrNothingLabel;
     private bool _busy;
     private bool _closed;
 
@@ -216,7 +217,16 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             titleFont: true);
         hdrRow.AddChild(titleLbl);
 
-        if (InvalidatedRunRegistry.IsCurrentRunInvalidated())
+        if (StatsMode.StatsModeController.IsCurrentRunModified())
+        {
+            hdrRow.AddChild(TrainModeStyle.MakeBadgePill(
+                StatsMode.StatsModeController.ActiveConfig.FormatBadgeText().ToUpperInvariant(),
+                new Color("282414"),
+                TrainModeStyle.Gold,
+                TrainModeStyle.Gold,
+                TrainModeStyle.SizeMicro));
+        }
+        else if (InvalidatedRunRegistry.IsCurrentRunInvalidated())
         {
             hdrRow.AddChild(TrainModeStyle.MakeBadgePill(
                 "INVALID RUN",
@@ -254,6 +264,18 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeBody, realColor, bold: true);
         infoCol.AddChild(realLbl);
 
+        if (_snapshot.RealOutcome?.IsWin == true)
+        {
+            _doubleOrNothingLabel = new Label
+            {
+                Name = "TrainModeRefightDoubleOrNothingStatus",
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            TrainModeStyle.ApplyLabelStyle(_doubleOrNothingLabel, TrainModeStyle.SizeMicro, TrainModeStyle.Gold);
+            infoCol.AddChild(_doubleOrNothingLabel);
+        }
+
         var actionRow = new HBoxContainer { SizeFlagsVertical = SizeFlags.ShrinkCenter };
         actionRow.AddThemeConstantOverride("separation", 10);
         topHbox.AddChild(actionRow);
@@ -281,12 +303,15 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
         actionRow.AddChild(_enemyHpSelect);
 
+        bool wonRealFight = _snapshot.RealOutcome?.IsWin == true;
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
-            Text = "Simulate (fresh seed)",
-            TooltipText = "Simulate this fight from the original pre-fight state on a new seed.",
-            CustomMinimumSize = new Vector2(210f, 52f),
+            Text = wonRealFight ? "Double or Nothing (fresh seed)" : "Simulate (fresh seed)",
+            TooltipText = wonRealFight
+                ? "Beat this fight again from identical starting conditions on a new random seed for stronger statistical confidence."
+                : "Simulate this fight from the original pre-fight state on a new seed.",
+            CustomMinimumSize = new Vector2(wonRealFight ? 260f : 210f, 52f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_altSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
@@ -397,6 +422,12 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
             highlightedTrial: latest, realOverlay: real);
         _historyTable.SetHistory(allWithReal, highlightedTrial: latest);
         _emptyHintLabel.Visible = practice.Count == 0;
+        if (_doubleOrNothingLabel != null && GodotObject.IsInstanceValid(_doubleOrNothingLabel))
+        {
+            DoubleOrNothingSummary don = StatsModeLogic.SummarizeDoubleOrNothing(practice);
+            _doubleOrNothingLabel.Text = don.FormatBadge();
+            _doubleOrNothingLabel.Visible = don.FreshCompleted > 0;
+        }
     }
 
     private void OnEnemyHpSelected(long idx)

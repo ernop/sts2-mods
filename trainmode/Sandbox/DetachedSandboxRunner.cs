@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 using TrainMode.Core;
 using TrainMode.UI;
 
@@ -60,7 +61,10 @@ internal static class DetachedSandboxRunner
         dialog.PopupCentered();
     }
 
-    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario)
+    internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario) =>
+        (await RunWithSnapshotAsync(scenario)).Summary;
+
+    internal static async Task<(SandboxRunSummary Summary, string? PostCombatSaveJson)> RunWithSnapshotAsync(SandboxScenario scenario)
     {
         if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || _active != null)
             throw new InvalidOperationException("Practice is disabled or already running.");
@@ -88,7 +92,7 @@ internal static class DetachedSandboxRunner
                 saved.MountProfile();
                 saved.Checkpoint("profile");
                 SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
-                SandboxRunSummary Cancelled() => BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null);
+                (SandboxRunSummary, string?) Cancelled() => (BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
 
                 await RunContextSwapper.EnterSandboxAsync(saved, prep);
                 if (active.Stopped) return Cancelled();
@@ -113,10 +117,18 @@ internal static class DetachedSandboxRunner
                 await saved.SandboxNRun.ToSignal(saved.SandboxNRun.GetTree(), SceneTree.SignalName.ProcessFrame);
                 if (active.Stopped) return Cancelled();
 
+                string? postCombatSaveJson = null;
+                if (scenario.CapturePostCombatSave && outcome == SandboxOutcome.Victory && room is CombatRoom combatRoom)
+                {
+                    combatRoom.MarkPreFinished();
+                    postCombatSaveJson = SaveManager.ToJson(rm.ToSave(combatRoom));
+                }
+
                 SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
                 Log.Info($"[TrainingMode] Practice {targetId} {summary.Outcome} in {sw.ElapsedMilliseconds}ms");
-                return RunStateRecorder.RecordSandboxTrial(
+                SandboxRunSummary recorded = RunStateRecorder.RecordSandboxTrial(
                     realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
+                return (recorded, postCombatSaveJson);
             }
             finally
             {
@@ -248,32 +260,37 @@ internal static class DetachedSandboxRunner
         TrainModeStyle.ApplyLabelStyle(label, TrainModeStyle.SizeCaption, TrainModeStyle.Cream, bold: true);
         hbox.AddChild(label);
 
-        var endBtn = new Button
+        Button? endBtn = null;
+        Button? cancelBtn = null;
+        if (!scenario.IsStatsModeAttempt)
         {
-            Name = "TrainModeEndSandboxButton",
-            Text = "End Test",
-            TooltipText = "Stop and log a partial result.",
-            CustomMinimumSize = new Vector2(88f, 30f),
-            FocusMode = Control.FocusModeEnum.None,
-        };
-        TrainModeStyle.StyleActionButton(endBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
-        endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!active.Stopped) SandboxSession.NotifyEndedEarly(); }));
-        hbox.AddChild(endBtn);
+            endBtn = new Button
+            {
+                Name = "TrainModeEndSandboxButton",
+                Text = "End Test",
+                TooltipText = "Stop and log a partial result.",
+                CustomMinimumSize = new Vector2(88f, 30f),
+                FocusMode = Control.FocusModeEnum.None,
+            };
+            TrainModeStyle.StyleActionButton(endBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
+            endBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() => { if (!active.Stopped) SandboxSession.NotifyEndedEarly(); }));
+            hbox.AddChild(endBtn);
 
-        var cancelBtn = new Button
-        {
-            Name = "TrainModeCancelSandboxButton",
-            Text = "Cancel",
-            TooltipText = "Discard this trial from results.",
-            CustomMinimumSize = new Vector2(74f, 30f),
-            FocusMode = Control.FocusModeEnum.None,
-        };
-        TrainModeStyle.StyleActionButton(cancelBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
-        cancelBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
-        {
-            if (ReferenceEquals(_active, active)) SandboxSession.NotifyCancelled();
-        }));
-        hbox.AddChild(cancelBtn);
+            cancelBtn = new Button
+            {
+                Name = "TrainModeCancelSandboxButton",
+                Text = "Cancel",
+                TooltipText = "Discard this trial from results.",
+                CustomMinimumSize = new Vector2(74f, 30f),
+                FocusMode = Control.FocusModeEnum.None,
+            };
+            TrainModeStyle.StyleActionButton(cancelBtn, ActionButtonRole.Neutral, TrainModeStyle.SizeMicro, minHeight: 30f, radius: 5, padH: 10, padV: 2);
+            cancelBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+            {
+                if (ReferenceEquals(_active, active)) SandboxSession.NotifyCancelled();
+            }));
+            hbox.AddChild(cancelBtn);
+        }
 
         banner.AddChild(hbox);
         globalUi.AddChild(banner);
@@ -295,8 +312,8 @@ internal static class DetachedSandboxRunner
         NGlobalUi globalUi,
         PanelContainer banner,
         Label label,
-        Button endBtn,
-        Button cancelBtn,
+        Button? endBtn,
+        Button? cancelBtn,
         Font? font)
     {
         if (!GodotObject.IsInstanceValid(globalUi) || !GodotObject.IsInstanceValid(banner))
@@ -309,7 +326,9 @@ internal static class DetachedSandboxRunner
         float textW = measureFont != null
             ? measureFont.GetStringSize(label.Text, HorizontalAlignment.Left, -1, TrainModeStyle.SizeCaption).X + 6f
             : label.Text.Length * 9f;
-        float btnW = Math.Max(88f, endBtn.GetCombinedMinimumSize().X) + 8f + Math.Max(74f, cancelBtn.GetCombinedMinimumSize().X);
+        float btnW = 0f;
+        if (endBtn != null && cancelBtn != null)
+            btnW = Math.Max(88f, endBtn.GetCombinedMinimumSize().X) + 8f + Math.Max(74f, cancelBtn.GetCombinedMinimumSize().X);
         float desiredW = textW + btnW + 38f; // 24f margins + 8f separation + 6f buffer
         float w = Math.Min(desiredW, maxAllowedW);
         float labelCapW = Math.Max(60f, w - btnW - 38f);

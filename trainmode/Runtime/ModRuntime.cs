@@ -24,6 +24,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
@@ -263,6 +264,12 @@ internal static class HookCatalog
         PropertyGetter(typeof(NCombatRoom), "EncounterSlots", missing);
         Field(typeof(NCombatRoom), "_visuals", missing);
         Method(typeof(ReattachPower), "DoFadeOutOnAllSegments", missing, Type.EmptyTypes);
+
+        // StatsModePatches
+        Method(typeof(RunManager), "SetUpNewSingleplayer", missing);
+        Method(typeof(RunManager), "SetUpSavedSingleplayer", missing);
+        Method(typeof(RunManager), "EnterAct", missing);
+        Method(typeof(NCharacterSelectScreen), "_Ready", missing);
 
         return missing;
     }

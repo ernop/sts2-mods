@@ -1,0 +1,124 @@
+using System;
+using System.Threading.Tasks;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using TrainMode.Sandbox;
+using TrainMode.UI;
+
+namespace TrainMode.StatsMode;
+
+[HarmonyPatch(typeof(RunManager), "SetUpNewSingleplayer")]
+internal static class RunManager_SetUpNewSingleplayer_StatsModePatch
+{
+    private static void Postfix(RunManager __instance, RunState state, DateTimeOffset? dailyTime)
+    {
+        if (!ModRuntime.Enabled) return;
+        StatsModeController.OnNewSingleplayerRunSetUp(__instance, state, dailyTime);
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), "SetUpSavedSingleplayer")]
+internal static class RunManager_SetUpSavedSingleplayer_StatsModePatch
+{
+    private static void Postfix(RunState state, SerializableRun save)
+    {
+        if (!ModRuntime.Enabled) return;
+        StatsModeController.OnSavedSingleplayerRunLoaded(state, save);
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), "EnterAct")]
+internal static class RunManager_EnterAct_StatsModePatch
+{
+    private static void Postfix(int currentActIndex, ref Task __result)
+    {
+        if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || StatsModeController.IsCommittingOutcome)
+            return;
+        if (currentActIndex != 0)
+            return;
+
+        Task original = __result;
+        __result = NotifyAfterEnterActAsync(original, currentActIndex);
+    }
+
+    private static async Task NotifyAfterEnterActAsync(Task original, int currentActIndex)
+    {
+        await original;
+        if (ModRuntime.Enabled)
+            StatsModeController.OnActEntered(currentActIndex);
+    }
+}
+
+[HarmonyPatch(typeof(NCharacterSelectScreen), "_Ready")]
+internal static class NCharacterSelectScreen_Ready_StatsModePatch
+{
+    private const string ToggleName = "TrainModeStatsModeCharSelectToggle";
+
+    private static void Postfix(NCharacterSelectScreen __instance)
+    {
+        if (!ModRuntime.Enabled) return;
+        if (__instance.GetNodeOrNull<Button>(ToggleName) != null)
+            return;
+
+        var btn = new Button
+        {
+            Name = ToggleName,
+            FocusMode = Control.FocusModeEnum.None,
+            ZIndex = 20,
+        };
+        SyncButton(btn);
+        btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
+        {
+            if (!ModRuntime.Enabled) return;
+            TrainModeConfig.StatsModeEnabled = !TrainModeConfig.StatsModeEnabled;
+            SyncButton(btn);
+        }));
+
+        Action onConfigChanged = () =>
+        {
+            if (GodotObject.IsInstanceValid(btn))
+                SyncButton(btn);
+        };
+        TrainModeConfig.Changed += onConfigChanged;
+        btn.TreeExiting += () => TrainModeConfig.Changed -= onConfigChanged;
+
+        __instance.AddChild(btn);
+        PositionButton(__instance, btn);
+        Action onResize = () => PositionButton(__instance, btn);
+        __instance.Resized += onResize;
+        btn.TreeExiting += () =>
+        {
+            if (GodotObject.IsInstanceValid(__instance))
+                __instance.Resized -= onResize;
+        };
+    }
+
+    private static void SyncButton(Button btn)
+    {
+        bool on = TrainModeConfig.StatsModeEnabled;
+        btn.Text = on ? "Stats Mode: On" : "Stats Mode: Off";
+        btn.TooltipText = on
+            ? "Stats Mode prompt enabled at run start (Best of 2, Worst of 2, or enemy HP weight)."
+            : "Enable Stats Mode prompt at the start of a new singleplayer run.";
+        TrainModeStyle.StyleActionButton(
+            btn,
+            on ? ActionButtonRole.SafeTest : ActionButtonRole.Neutral,
+            TrainModeStyle.SizeCaption,
+            minHeight: 38f,
+            radius: 7,
+            padH: 14,
+            padV: 5);
+    }
+
+    private static void PositionButton(NCharacterSelectScreen screen, Button btn)
+    {
+        if (!GodotObject.IsInstanceValid(screen) || !GodotObject.IsInstanceValid(btn))
+            return;
+        Vector2 min = btn.GetCombinedMinimumSize();
+        btn.Size = min;
+        btn.Position = new Vector2(28f, 28f);
+    }
+}
