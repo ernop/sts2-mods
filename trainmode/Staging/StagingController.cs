@@ -83,8 +83,19 @@ internal static class StagingController
         NMapScreen.Instance?.SetTravelEnabled(enabled: false);
 
         var altSeeds = new AltSeedSession(state.Rng.StringSeed);
+        decimal effectiveMult = room is CombatRoom crMult
+            ? StatsMode.StatsModeController.GetEffectiveCombatConfig(crMult.RoomType).HpMultiplier
+            : 1m;
+        for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
+        {
+            if (SpecialFightLogic.HpMultipliers[i] == effectiveMult)
+            {
+                altSeeds.SelectedHpMultiplierIndex = i;
+                break;
+            }
+        }
         CombatGuide? combatGuide = room is CombatRoom crGuide
-            ? GuideResolver.BuildCombatGuide(crGuide.Encounter, state)
+            ? GuideResolver.BuildCombatGuide(crGuide.Encounter, state, effectiveMult)
             : null;
         EventGuide? eventGuide = room is EventRoom erGuide
             ? GuideResolver.BuildEventGuide(erGuide.CanonicalEvent, state)

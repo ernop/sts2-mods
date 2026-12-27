@@ -705,8 +705,12 @@ internal static class RunStateRecorder
             if (ShouldPersist(rm))
                 Store.RecordState(startSnap);
 
-            string encId = enc.Id.Entry;
-            string encName = GuideResolver.SafeLocText(enc.Title, encId);
+            decimal realMult = Sandbox.SpecialFightSession.IsRealCombatWeight && Sandbox.SpecialFightSession.Owns(enc)
+                ? Sandbox.SpecialFightSession.ActiveEnemyHpMultiplier
+                : 1m;
+            string encId = SpecialFightLogic.BuildEncounterKey(new[] { enc.Id.Entry }, realMult);
+            string baseName = GuideResolver.SafeLocText(enc.Title, enc.Id.Entry);
+            string encName = SpecialFightLogic.FormatTargetName(new[] { baseName }, realMult);
             var prePotions = me.PotionSlots.Where(p => p != null).Select(p => p!.Id.Entry).ToList();
             var preDeck = SandboxSanitizer.CountDeckEntries(me);
             var preRelics = SandboxSanitizer.CaptureRelicAmounts(me);

@@ -95,9 +95,12 @@ internal static class SandboxSanitizer
         {
             if (scenario.PreserveWorldState)
             {
-                // Fresh-seed Stats Mode combat: randomize only combat-side player RNG
-                // while keeping the run's world-generation RNG, room queues, and relic bags intact.
-                save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
+                // Fresh-seed Stats Mode combat: RunRngSet owns all combat RNG streams
+                // (Shuffle, CombatCardGeneration, CombatPotionGeneration, CombatCardSelection,
+                // CombatEnergyCosts, CombatTargets, MonsterAi, Niche, CombatOrbs).
+                // Keep world-generation state (Acts room queues, relic grab bags, PlayerRngSet)
+                // untouched, and restore pre-combat SerializableRng on commit.
+                save.SerializableRng = new RunRngSet(altSeed).ToSerializable();
             }
             else
             {

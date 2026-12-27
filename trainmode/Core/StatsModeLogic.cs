@@ -105,7 +105,8 @@ internal sealed record StatsFightResolution(
 
 internal sealed record StatsPendingCombatRecord(
     string CombatKey,
-    string FreshSeed,
+    string FreshSeed1,
+    string FreshSeed2,
     StatsAttemptOutcome? Attempt1 = null,
     StatsAttemptOutcome? Attempt2 = null);
 
@@ -183,9 +184,9 @@ internal static class StatsModeLogic
         StatsFightRule.Standard =>
             "Single-seed combat with optional always-on enemy HP weight.",
         StatsFightRule.BestOf2 =>
-            "Each covered encounter has two fights from identical starting conditions (original seed and a fresh seed). The higher ending HP is kept; ties keep Fight 1. Surviving either fight continues the run.",
+            "Each covered encounter has two fights from identical starting conditions on two distinct fresh seeds. The higher ending HP is kept; ties keep Fight 1. Surviving either fight continues the run.",
         StatsFightRule.WorstOf2 =>
-            "Each covered encounter has two fights from identical starting conditions (original seed and a fresh seed). Both victories are required, and the lower ending HP is kept; ties keep Fight 1.",
+            "Each covered encounter has two fights from identical starting conditions on two distinct fresh seeds. Both victories are required, and the lower ending HP is kept; ties keep Fight 1.",
         _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, "Unknown Stats Mode rule."),
     };
 

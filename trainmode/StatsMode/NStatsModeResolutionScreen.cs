@@ -163,8 +163,8 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         }
 
         VBoxContainer root = CreateCardShell("Fight 1 Complete", note);
-        root.AddChild(BuildAttemptCard("Fight 1 · Original seed", attempt1, isChosen: false, showKeptBadge: false));
-        AddFooterButton(root, "TrainModeStatsStartFight2Button", "Fight 2 · Fresh seed", ActionButtonRole.SafeTest);
+        root.AddChild(BuildAttemptCard("Fight 1 · Fresh seed A", attempt1, isChosen: false, showKeptBadge: false));
+        AddFooterButton(root, "TrainModeStatsStartFight2Button", "Fight 2 · Fresh seed B", ActionButtonRole.SafeTest);
     }
 
     private void BuildResolutionLayout(
@@ -187,11 +187,11 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         root.AddChild(row);
 
         bool kept1 = ReferenceEquals(resolution.Chosen, resolution.Attempt1);
-        Control card1 = BuildAttemptCard("Fight 1 · Original seed", resolution.Attempt1, isChosen: kept1, showKeptBadge: true);
+        Control card1 = BuildAttemptCard("Fight 1 · Fresh seed A", resolution.Attempt1, isChosen: kept1, showKeptBadge: true);
         card1.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         row.AddChild(card1);
 
-        Control card2 = BuildAttemptCard("Fight 2 · Fresh seed", resolution.Attempt2, isChosen: !kept1, showKeptBadge: true);
+        Control card2 = BuildAttemptCard("Fight 2 · Fresh seed B", resolution.Attempt2, isChosen: !kept1, showKeptBadge: true);
         card2.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         row.AddChild(card2);
 

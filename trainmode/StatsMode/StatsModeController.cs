@@ -342,17 +342,19 @@ internal static class StatsModeController
                 : "";
             string combatKey = $"{state.TotalFloor}:{canonical.Id.Entry}";
 
-            // Resume any persisted pending pair for this exact combat so reloads never reroll Fight 2.
+            // Resume any persisted pending pair for this exact combat so reloads never reroll either seed.
             StatsPendingCombatRecord pending;
             if (_activeRecord?.PendingCombat is { } existing &&
-                string.Equals(existing.CombatKey, combatKey, StringComparison.Ordinal))
+                string.Equals(existing.CombatKey, combatKey, StringComparison.Ordinal) &&
+                !string.IsNullOrEmpty(existing.FreshSeed1) &&
+                !string.IsNullOrEmpty(existing.FreshSeed2))
             {
                 pending = existing;
             }
             else
             {
                 AltSeedSession seedSource = staged ?? new AltSeedSession(realSeed);
-                pending = new StatsPendingCombatRecord(combatKey, seedSource.NextFreshSeed());
+                pending = new StatsPendingCombatRecord(combatKey, seedSource.NextFreshSeed(), seedSource.NextFreshSeed());
                 PersistPending(pending);
             }
 
@@ -364,7 +366,7 @@ internal static class StatsModeController
             rm.ActionExecutor.Unpause();
             NMapScreen.Instance?.SetTravelEnabled(enabled: false);
 
-            // Fight 1: Original seed (skip if already recorded before reload)
+            // Fight 1: Fresh seed A (skip if already recorded before reload)
             StatsAttemptOutcome attempt1;
             if (pending.Attempt1 is { IsTerminalCombatOutcome: true } savedAttempt1)
             {
@@ -377,20 +379,20 @@ internal static class StatsModeController
                     RoomKind = SandboxRoomKind.Combat,
                     CanonicalEncounter = canonical,
                     EnemyHpMultiplier = eff.HpMultiplier,
-                    AltSeed = realSeed,
+                    AltSeed = pending.FreshSeed1,
                     CandidateLabel = $"Stats Mode · {ruleShort} (Fight 1)",
                     TargetName = targetName,
                     IsWhatIf = false,
                     OriginFloor = state.TotalFloor,
                     BaseSaveJsonOverride = preCombatJson,
-                    PreserveRealSeed = true,
+                    PreserveRealSeed = false,
                     PreserveWorldState = true,
                     CombatRoomDescriptor = roomDescriptor,
                     ParentEventIdOverride = room.ParentEventId,
                     ShouldResumeParentEventOverride = room.ShouldResumeParentEventAfterCombat,
                     CapturePostCombatSave = true,
                     IsStatsModeAttempt = true,
-                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 1/2 (Original seed){weightSuffix}",
+                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 1/2 (Fresh seed A){weightSuffix}",
                 };
 
                 (SandboxRunSummary summary1, string? postSave1, bool abandon1) =
@@ -406,8 +408,8 @@ internal static class StatsModeController
 
                 attempt1 = new StatsAttemptOutcome(
                     AttemptNumber: 1,
-                    Seed: realSeed,
-                    IsOriginalSeed: true,
+                    Seed: pending.FreshSeed1,
+                    IsOriginalSeed: false,
                     Outcome: summary1.Outcome,
                     StartHp: summary1.StartHp,
                     EndHpFinal: summary1.EndHpFinal,
@@ -420,7 +422,7 @@ internal static class StatsModeController
                 PersistPending(pending);
             }
 
-            // Fight 2: Fresh random seed (both Easy and Hard always play both fights)
+            // Fight 2: Fresh seed B (both Easy and Hard always play both fights)
             StatsAttemptOutcome attempt2;
             if (pending.Attempt2 is { IsTerminalCombatOutcome: true } savedAttempt2)
             {
@@ -443,7 +445,7 @@ internal static class StatsModeController
                     RoomKind = SandboxRoomKind.Combat,
                     CanonicalEncounter = canonical,
                     EnemyHpMultiplier = eff.HpMultiplier,
-                    AltSeed = pending.FreshSeed,
+                    AltSeed = pending.FreshSeed2,
                     CandidateLabel = $"Stats Mode · {ruleShort} (Fight 2)",
                     TargetName = targetName,
                     IsWhatIf = false,
@@ -456,7 +458,7 @@ internal static class StatsModeController
                     ShouldResumeParentEventOverride = room.ShouldResumeParentEventAfterCombat,
                     CapturePostCombatSave = true,
                     IsStatsModeAttempt = true,
-                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 2/2 (Fresh seed · {fight1Tag}){weightSuffix}",
+                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 2/2 (Fresh seed B · {fight1Tag}){weightSuffix}",
                 };
 
                 (SandboxRunSummary summary2, string? postSave2, bool abandon2) =
@@ -472,7 +474,7 @@ internal static class StatsModeController
 
                 attempt2 = new StatsAttemptOutcome(
                     AttemptNumber: 2,
-                    Seed: pending.FreshSeed,
+                    Seed: pending.FreshSeed2,
                     IsOriginalSeed: false,
                     Outcome: summary2.Outcome,
                     StartHp: summary2.StartHp,
@@ -515,11 +517,8 @@ internal static class StatsModeController
             {
                 string chosenJson = resolution.Chosen.PostCombatSaveJson
                     ?? throw new InvalidOperationException("Stats Mode victory is missing its post-combat save snapshot.");
-                string rngSourceJson = attempt1.IsVictory && !string.IsNullOrEmpty(attempt1.PostCombatSaveJson)
-                    ? attempt1.PostCombatSaveJson!
-                    : preCombatJson;
                 RunState newState = await CommitVictorySnapshotAsync(
-                    rm, preCombatSave, chosenJson, rngSourceJson, elapsedSeconds, realShouldSave);
+                    rm, preCombatSave, chosenJson, elapsedSeconds, realShouldSave);
                 Refight.RefightController.BindAfterStatsResolution(
                     newState,
                     realSeed,
@@ -574,7 +573,6 @@ internal static class StatsModeController
         RunManager rm,
         SerializableRun preCombatSave,
         string chosenSaveJson,
-        string realSeedRngSourceJson,
         long elapsedSeconds,
         bool realShouldSave)
     {
@@ -583,18 +581,15 @@ internal static class StatsModeController
             throw new InvalidOperationException($"Failed to decode Stats Mode victory snapshot: {chosenRead.Status}");
         SerializableRun chosenSave = chosenRead.SaveData;
 
-        var rngRead = SaveManager.FromJson<SerializableRun>(realSeedRngSourceJson);
-        if (!rngRead.Success || rngRead.SaveData == null)
-            throw new InvalidOperationException($"Failed to decode Stats Mode RNG snapshot: {rngRead.Status}");
-        SerializableRun rngSource = rngRead.SaveData;
-
-        // Preserve the original run's world-generation state (RNG streams, shared relic bag,
-        // and act room queues) while keeping the selected fight's player consequences.
-        chosenSave.SerializableRng = rngSource.SerializableRng;
+        // Both Fight 1 and Fight 2 run on independent fresh combat seeds.
+        // Restore the original run's authoritative world-generation state (RNG streams,
+        // shared relic grab bag, and act room queues) while keeping the chosen fight's
+        // player consequences (HP, potions, gold, deck, relic counters, history).
+        chosenSave.SerializableRng = preCombatSave.SerializableRng;
         chosenSave.SerializableSharedRelicGrabBag = preCombatSave.SerializableSharedRelicGrabBag;
         chosenSave.Acts = preCombatSave.Acts;
-        if (chosenSave.Players.Count > 0 && rngSource.Players.Count > 0)
-            chosenSave.Players[0].Rng = rngSource.Players[0].Rng;
+        if (chosenSave.Players.Count > 0 && preCombatSave.Players.Count > 0)
+            chosenSave.Players[0].Rng = preCombatSave.Players[0].Rng;
         chosenSave.StartTime = preCombatSave.StartTime;
         chosenSave.RunTime = preCombatSave.RunTime + elapsedSeconds;
         chosenSave.NumReloads = preCombatSave.NumReloads;

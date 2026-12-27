@@ -192,13 +192,15 @@ internal static class TrainStatsModeRegression
                 1700000000L,
                 StatsFightRule.BestOf2,
                 1.5m,
-                PendingCombat: new StatsPendingCombatRecord("3:JAW_WORM", "FRESH_LOCKED", Attempt1: a1));
+                PendingCombat: new StatsPendingCombatRecord("3:JAW_WORM", "FRESH_A", "FRESH_B", Attempt1: a1));
             store.Upsert(rec);
 
             var reloaded = new StatsModeStore(tmpDir);
             StatsModeRunRecord? found = reloaded.Find("IRONCLAD:SEED123", 1700000000L);
-            expect(found?.PendingCombat?.FreshSeed == "FRESH_LOCKED" && found.PendingCombat.Attempt1?.Outcome == SandboxOutcome.Defeat,
-                "Pending combat preserves locked fresh seed and Fight 1 result across reload");
+            expect(found?.PendingCombat?.FreshSeed1 == "FRESH_A" &&
+                   found?.PendingCombat?.FreshSeed2 == "FRESH_B" &&
+                   found.PendingCombat.Attempt1?.Outcome == SandboxOutcome.Defeat,
+                "Pending combat preserves both locked fresh seeds and Fight 1 result across reload");
 
             StatsFightResolution res1 = StatsModeLogic.ResolvePair(StatsFightRule.BestOf2, a1, a2);
             rec = StatsModeLogic.ApplyResolution(found!, "3:JAW_WORM", res1);

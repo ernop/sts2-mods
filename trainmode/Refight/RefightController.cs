@@ -209,8 +209,10 @@ internal static class RefightController
     {
         if (!ModRuntime.Enabled || SandboxSession.IsInSandbox)
             return;
-        if (_activeSnapshot == null || !ReferenceEquals(_activeSnapshot.Owner, RunManager.Instance?.DebugOnlyGetState()) ||
-            !string.Equals(_activeSnapshot.EncounterId, encounterId, StringComparison.Ordinal))
+        if (_activeSnapshot == null || !ReferenceEquals(_activeSnapshot.Owner, RunManager.Instance?.DebugOnlyGetState()))
+            return;
+        string canonicalId = SpecialFightLogic.ParseEncounterKey(encounterId).EncounterIds[0];
+        if (!string.Equals(_activeSnapshot.EncounterId, canonicalId, StringComparison.Ordinal))
             return;
 
         _activeSnapshot.RealOutcome = summary with

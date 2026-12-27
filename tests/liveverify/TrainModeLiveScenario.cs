@@ -135,6 +135,7 @@ internal static class TrainModeLiveScenario
 
             // 5. Continue (NTransition.FadeOut -> Staging -> Enter Real -> NTransition.FadeIn) & RoomFadeOut unoccluded checks
             await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state, trainModeAsm);
+            await TrainStatsModeChecks.RunAsync(ctx, rm, trainModeAsm, IsSandbox);
             await TrainSimulatorChecks.VerifyGameOverAsync(ctx);
 
             // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
@@ -1370,7 +1371,7 @@ internal static class TrainModeLiveScenario
                                        rfRealSummary.Text.StartsWith("RESULT:", StringComparison.Ordinal) &&
                                        !rfRealSummary.Text.Contains("→", StringComparison.Ordinal),
                                 $"Refight real summary unexpected: '{rfRealSummary?.Text}'");
-                            ctx.Assert(rfAltBtn != null && rfAltBtn.Text == "Simulate (fresh seed)" &&
+                            ctx.Assert(rfAltBtn != null && rfAltBtn.Text == "Double or Nothing (fresh seed)" &&
                                        rfSameBtn != null && rfSameBtn.Text == "Replay (original seed)" &&
                                        rfAltBtn.GetThemeFontSize("font_size") >= 18,
                                 $"Refight buttons unexpected: alt='{rfAltBtn?.Text}', same='{rfSameBtn?.Text}'");
