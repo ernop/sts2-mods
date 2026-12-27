@@ -125,7 +125,7 @@ internal static class StatsModeController
         SpecialFightSession.ClearRealCombat();
 
         if (NStatsModeSetupScreen.ActiveScreen != null && GodotObject.IsInstanceValid(NStatsModeSetupScreen.ActiveScreen))
-            NOverlayStack.Instance?.Remove(NStatsModeSetupScreen.ActiveScreen);
+            NStatsModeSetupScreen.ActiveScreen.CloseSetup();
         if (NStatsModeResolutionScreen.ActiveScreen != null && GodotObject.IsInstanceValid(NStatsModeResolutionScreen.ActiveScreen))
             NOverlayStack.Instance?.Remove(NStatsModeResolutionScreen.ActiveScreen);
 
@@ -500,7 +500,10 @@ internal static class StatsModeController
             if (!confirmed || !StillOwnsRun(rm, state))
                 return;
 
-            // Record resolution idempotently right before committing the authoritative outcome.
+            long elapsedSeconds = Math.Max(0L, (long)Math.Round(combatTimer.Elapsed.TotalSeconds));
+            RunState newState = await CommitSnapshotAsync(
+                rm, preCombatSave, resolution.Chosen, elapsedSeconds, realShouldSave);
+            // Keep both attempts resumable until the selected outcome finishes loading and saving.
             if (_activeRecord != null)
             {
                 _activeRecord = StatsModeLogic.ApplyResolution(_activeRecord, combatKey, resolution);
@@ -508,17 +511,8 @@ internal static class StatsModeController
                 RefreshHudBadge();
             }
 
-            long elapsedSeconds = Math.Max(0L, (long)Math.Round(combatTimer.Elapsed.TotalSeconds));
-            if (resolution.ShouldEndRunInDefeat)
+            if (!resolution.ShouldEndRunInDefeat)
             {
-                CommitDefeat(rm, state, resolution.Chosen);
-            }
-            else
-            {
-                string chosenJson = resolution.Chosen.PostCombatSaveJson
-                    ?? throw new InvalidOperationException("Stats Mode victory is missing its post-combat save snapshot.");
-                RunState newState = await CommitVictorySnapshotAsync(
-                    rm, preCombatSave, chosenJson, elapsedSeconds, realShouldSave);
                 Refight.RefightController.BindAfterStatsResolution(
                     newState,
                     realSeed,
@@ -549,10 +543,6 @@ internal static class StatsModeController
 
     private static void CommitDefeat(RunManager rm, RunState state, StatsAttemptOutcome losingAttempt)
     {
-        Player? me = LocalContext.GetMe(state) ?? state.Players.FirstOrDefault();
-        if (me != null && me.Creature.CurrentHp > 0)
-            me.Creature.SetCurrentHpInternal(0);
-
         if (state.CurrentMapPointHistoryEntry?.Rooms.Count > 0)
             state.CurrentMapPointHistoryEntry.Rooms[^1].TurnsTaken = losingAttempt.TurnsTaken;
 
@@ -569,16 +559,18 @@ internal static class StatsModeController
         }
     }
 
-    private static async Task<RunState> CommitVictorySnapshotAsync(
+    private static async Task<RunState> CommitSnapshotAsync(
         RunManager rm,
         SerializableRun preCombatSave,
-        string chosenSaveJson,
+        StatsAttemptOutcome chosen,
         long elapsedSeconds,
         bool realShouldSave)
     {
+        string chosenSaveJson = chosen.PostCombatSaveJson
+            ?? throw new InvalidOperationException("Stats Mode is missing the chosen combat snapshot.");
         var chosenRead = SaveManager.FromJson<SerializableRun>(chosenSaveJson);
         if (!chosenRead.Success || chosenRead.SaveData == null)
-            throw new InvalidOperationException($"Failed to decode Stats Mode victory snapshot: {chosenRead.Status}");
+            throw new InvalidOperationException($"Failed to decode Stats Mode combat snapshot: {chosenRead.Status}");
         SerializableRun chosenSave = chosenRead.SaveData;
 
         // Both Fight 1 and Fight 2 run on independent fresh combat seeds.
@@ -588,8 +580,10 @@ internal static class StatsModeController
         chosenSave.SerializableRng = preCombatSave.SerializableRng;
         chosenSave.SerializableSharedRelicGrabBag = preCombatSave.SerializableSharedRelicGrabBag;
         chosenSave.Acts = preCombatSave.Acts;
-        if (chosenSave.Players.Count > 0 && preCombatSave.Players.Count > 0)
-            chosenSave.Players[0].Rng = preCombatSave.Players[0].Rng;
+        chosenSave.Players[0].Rng = preCombatSave.Players[0].Rng;
+        chosenSave.Players[0].RelicGrabBag = preCombatSave.Players[0].RelicGrabBag;
+        if (!chosen.IsVictory)
+            chosenSave.Players[0].CurrentHp = 0;
         chosenSave.StartTime = preCombatSave.StartTime;
         chosenSave.RunTime = preCombatSave.RunTime + elapsedSeconds;
         chosenSave.NumReloads = preCombatSave.NumReloads;
@@ -604,6 +598,15 @@ internal static class StatsModeController
             SetShouldSaveMethod.Invoke(rm, new object[] { realShouldSave });
 
             NGame game = NGame.Instance ?? throw new InvalidOperationException("NGame.Instance is null.");
+            if (!chosen.IsVictory)
+            {
+                // LoadRun would re-enter the map point and start a third fight.
+                rm.Launch();
+                game.RootSceneContainer.SetCurrentScene(NRun.Create(nextState));
+                await rm.GenerateMap();
+                CommitDefeat(rm, nextState, chosen);
+                return nextState;
+            }
             await game.LoadRun(nextState, chosenSave.PreFinishedRoom);
             if (realShouldSave)
                 await SaveManager.Instance.SaveRun(nextState.CurrentRoom);

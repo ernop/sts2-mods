@@ -137,9 +137,12 @@ internal static class TrainModeLiveScenario
             await VerifyContinueTransitionUnoccludedAsync(ctx, rm, state, trainModeAsm);
             await TrainStatsModeChecks.RunAsync(ctx, rm, trainModeAsm, IsSandbox);
             await TrainSimulatorChecks.VerifyGameOverAsync(ctx);
+            NOverlayStack.Instance?.Clear();
+            await LiveVerifyContext.AwaitFrames(NRun.Instance!, 2);
+            await TrainStatsModeChecks.RunAsync(ctx, rm, trainModeAsm, IsSandbox, hard: true);
 
             // 6. ReturnToMainMenu while inside active sandbox (must run last since it exits the ephemeral run)
-            await VerifyReturnToMainMenuFromSandboxAsync(ctx, rm, state, IsSandbox);
+            await VerifyReturnToMainMenuFromSandboxAsync(ctx, rm, rm.DebugOnlyGetState()!, IsSandbox);
             TrainSpecialFightsChecks.AssertCleared(ctx, trainModeAsm, "Main menu abort");
         }
         finally
@@ -1420,6 +1423,7 @@ internal static class TrainModeLiveScenario
                                 const string refightHp = "TrainModeRefightEnemyHpSelect";
                                 TrainSpecialFightsChecks.SelectHp(ctx, refightOverlay, refightHp, 2);
                                 await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                ctx.Assert(rfAltBtn?.Text == "Simulate (fresh seed)", "Wrong multiplier offered Double or Nothing");
                                 ctx.Assert(rfRows?.GetChildCount() == 1,
                                     "2x refight should show only the stopped 2x staged fight");
                                 var same = LiveVerifyContext.FindVisibleButtonByName(refightOverlay, "TrainModeRefightSameSeedBtn");
@@ -1468,6 +1472,9 @@ internal static class TrainModeLiveScenario
                                     if (rfWinRestored)
                                     {
                                         await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                        var status = LiveVerifyContext.FindControlByName(refightOverlay, "TrainModeRefightDoubleOrNothingStatus") as Label;
+                                        ctx.Assert(status != null && status.Text.Contains("Double or Nothing · Won") &&
+                                            status.Text.Contains("Current streak: 1"), $"Unexpected fresh win status: {status?.Text}");
                                         List<string> rfPlotTexts = CollectVisibleLabelTexts(refightOverlay);
                                         ctx.Assert(rfPlotTexts.Any(t => t.Contains("Distribution of HP loss in this fight", StringComparison.Ordinal)),
                                             $"Refight plot missing title (saw: {string.Join(" | ", rfPlotTexts)})");
@@ -1476,6 +1483,25 @@ internal static class TrainModeLiveScenario
                                         ctx.Assert(rfPlotTexts.Any(t => string.Equals(t, "Refight", StringComparison.Ordinal)),
                                             $"Refight table missing 'Refight' source badge (saw: {string.Join(" | ", rfPlotTexts)})");
                                         ctx.SaveDebugScreenshot(refightOverlay, "refight_with_plot");
+
+                                        ctx.ClickButton(rfWinAltBtn, "Fresh refight after qualifying win");
+                                        if (await ctx.WaitUntilAsync(() => isSandbox() && CombatManager.Instance.IsInProgress &&
+                                            rm.ActionQueueSynchronizer.CombatState == ActionSynchronizerCombatState.PlayPhase,
+                                            12000, "Follow-up fresh refight"))
+                                        {
+                                            var player = LocalContext.GetMe(rm.DebugOnlyGetState()!)!;
+                                            await CreatureCmd.Kill(new List<Creature> { player.Creature }, force: true);
+                                            await CombatManager.Instance.CheckWinCondition();
+                                            if (await ctx.WaitUntilAsync(() => !isSandbox() && refightOverlay.Visible,
+                                                12000, "Return from lost refight"))
+                                            {
+                                                await LiveVerifyContext.AwaitFrames(refightOverlay, 2);
+                                                ctx.Assert(status != null && status.Text.Contains("Double or Nothing · Won") &&
+                                                    status.Text.Contains("Current streak: 0") && status.Text.Contains("Best streak: 1"),
+                                                    $"Later loss changed the initial result or streak: {status?.Text}");
+                                                ctx.AssertGameStateUnchanged(rm, beforeRefight, "Win then loss in fresh refights");
+                                            }
+                                        }
                                     }
                                 }
 

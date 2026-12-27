@@ -26,6 +26,7 @@ using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
@@ -89,6 +90,8 @@ public static class LiveVerifyMod
 
     private static async Task RunSuiteAsync(NMainMenu menu)
     {
+        // Background display throttling can stall the frame-driven asset queue.
+        DisplayServer.WindowSetVsyncMode(DisplayServer.VSyncMode.Disabled);
         var ctx = new LiveVerifyContext();
         List<string> failures = ctx.Failures;
         try
@@ -181,7 +184,35 @@ public static class LiveVerifyMod
 
         await AwaitFrames(menu, 10);
         if (trainModeAsm != null)
+        {
+            // Common assets share the frame-driven queue with the first history combat.
+            while (NAssetLoader.Instance.IsProcessing())
+                await AwaitFrames(menu, 1);
             await TrainSimulatorChecks.VerifyHistoryAsync(ctx, trainModeAsm, menu);
+            var select = menu.SubmenuStack.GetSubmenuType<NCharacterSelectScreen>();
+            select.InitializeSingleplayer();
+            menu.SubmenuStack.Push(select);
+            await AwaitFrames(menu, 4);
+            var toggle = select.GetNode<Button>("TrainModeStatsModeCharSelectToggle");
+            ctx.ClickButton(toggle, "Character Select Stats Mode");
+            await AwaitFrames(menu, 3);
+            var setup = (Control)NModalContainer.Instance!.OpenModal!;
+            ctx.AssertActiveScreen(s => ReferenceEquals(s, setup), "Character Select Stats setup");
+            var vanilla = LiveVerifyContext.FindVisibleButtonByName(setup, "TrainModeStatsVanillaButton")!;
+            vanilla.GrabFocus();
+            ctx.Assert(vanilla.HasFocus(), "Character Select setup cannot receive focus");
+            // The menu and its modal share a canvas layer. Let Godot hit-test the button.
+            Vector2 point = vanilla.GetGlobalRect().GetCenter();
+            foreach (bool pressed in new[] { true, false })
+                vanilla.GetViewport().PushInput(new InputEventMouseButton
+                {
+                    ButtonIndex = MouseButton.Left, Pressed = pressed, Position = point, GlobalPosition = point,
+                }, inLocalCoords: true);
+            await AwaitFrames(menu, 2);
+            ctx.Assert(NModalContainer.Instance.OpenModal == null, "Character Select setup stayed open");
+            menu.SubmenuStack.Pop();
+            await AwaitFrames(menu, 4);
+        }
 
         NGame? game = NGame.Instance;
         if (game == null || !GodotObject.IsInstanceValid(game))
@@ -403,7 +434,7 @@ public static class LiveVerifyMod
         {
             new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, GlobalPosition = pLeft, Position = pLeft }
         });
-        await AwaitFrames(screen, 2);
+        // Deliver the synthetic stroke before physical pointer events can interleave.
         var heldDraw = drawingInputField.GetValue(screen) as NMapDrawingInput;
         var drawPts = new List<Vector2>();
         if (heldDraw == null)
@@ -426,7 +457,7 @@ public static class LiveVerifyMod
         {
             new InputEventMouseButton { ButtonIndex = MouseButton.Middle, Pressed = true, GlobalPosition = pTop, Position = pTop }
         });
-        await AwaitFrames(screen, 2);
+        // Deliver the synthetic stroke before physical pointer events can interleave.
         var heldErase = drawingInputField.GetValue(screen) as NMapDrawingInput;
         var erasePts = new List<Vector2>();
         if (heldErase == null)

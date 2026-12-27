@@ -149,3 +149,16 @@ internal static class NCharacterSelectScreen_Ready_StatsModePatch
         btn.Position = new Vector2(28f, 28f);
     }
 }
+
+// Installing a resolved pair is not a player reload. Vanilla also writes the
+// supplied save immediately, before the selected outcome is mounted.
+[HarmonyPatch(typeof(SaveManager), "IncrementNumReloads")]
+internal static class SaveManager_StatsCommitPatch
+{
+    private static bool Prefix(ref Task __result)
+    {
+        if (!StatsModeController.IsCommittingOutcome) return true;
+        __result = Task.CompletedTask;
+        return false;
+    }
+}

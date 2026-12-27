@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Godot;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
@@ -45,18 +46,23 @@ internal sealed partial class NStatsModeSetupScreen : Control, IOverlayScreen
     {
         if (ActiveScreen != null && GodotObject.IsInstanceValid(ActiveScreen))
             return;
-        NOverlayStack? stack = NOverlayStack.Instance;
-        if (stack == null)
-            return;
+        // The run overlay stack does not exist on Character Select.
+        var modal = NModalContainer.Instance ?? throw new InvalidOperationException("Missing Stats Mode modal host.");
+        if (modal.OpenModal != null)
+            throw new InvalidOperationException("Another modal is already open.");
 
         var screen = new NStatsModeSetupScreen(initial, onDone);
         ActiveScreen = screen;
-        stack.Push(screen);
+        modal.Add(screen);
     }
 
     private NStatsModeSetupScreen(StatsModeRunConfig initial, Action<bool, StatsModeRunConfig> onDone)
     {
         _onDone = onDone;
+        TreeExiting += () =>
+        {
+            if (ActiveScreen == this) AfterOverlayClosed();
+        };
         _selectedRule = initial.FightRule;
         _selectedPairScope = initial.PairScope;
         _selectedMultiplier = initial.EnemyHpMultiplier;
@@ -349,6 +355,12 @@ internal sealed partial class NStatsModeSetupScreen : Control, IOverlayScreen
             return;
         _finished = true;
         _onDone(true, config);
-        NOverlayStack.Instance?.Remove(this);
+        CloseSetup();
+    }
+
+    internal void CloseSetup()
+    {
+        AfterOverlayClosed();
+        NModalContainer.Instance!.ClearIfOpen(this);
     }
 }

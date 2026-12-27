@@ -93,6 +93,8 @@ internal static class RefightController
         public bool ShouldResumeParentEvent { get; init; } = true;
         public required string PreCombatSaveJson { get; init; }
         public required AltSeedSession AltSeeds { get; init; }
+        public bool IsPairedFight { get; init; }
+        public bool CanDoubleOrNothing => !IsPairedFight && RealOutcome?.IsWin == true;
         public SandboxRunSummary? RealOutcome { get; set; }
     }
 
@@ -257,9 +259,9 @@ internal static class RefightController
             foreach (var t in staged.History)
                 altSeeds.RecordSummary(t);
         }
-        if (resolution.Attempt1.Summary != null)
+        if (resolution.Chosen.AttemptNumber != 1 && resolution.Attempt1.Summary != null)
             altSeeds.RecordSummary(resolution.Attempt1.Summary);
-        if (resolution.Attempt2.Summary != null)
+        if (resolution.Chosen.AttemptNumber != 2 && resolution.Attempt2.Summary != null)
             altSeeds.RecordSummary(resolution.Attempt2.Summary);
 
         SandboxRunSummary? realSummary = resolution.Chosen.Summary;
@@ -275,6 +277,7 @@ internal static class RefightController
             ShouldResumeParentEvent = shouldResumeParentEvent,
             PreCombatSaveJson = preCombatSaveJson,
             AltSeeds = altSeeds,
+            IsPairedFight = true,
             RealOutcome = realSummary == null ? null : realSummary with
             {
                 IsReal = true,

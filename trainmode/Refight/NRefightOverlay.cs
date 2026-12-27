@@ -264,9 +264,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeBody, realColor, bold: true);
         infoCol.AddChild(realLbl);
 
-        bool showDoubleOrNothing = _snapshot.RealOutcome?.IsWin == true &&
-                                   !StatsMode.StatsModeController.ActiveConfig.UsesDoubleFight;
-        if (showDoubleOrNothing)
+        if (_snapshot.CanDoubleOrNothing)
         {
             _doubleOrNothingLabel = new Label
             {
@@ -305,16 +303,10 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
         actionRow.AddChild(_enemyHpSelect);
 
-        bool wonRealFight = _snapshot.RealOutcome?.IsWin == true &&
-                            !StatsMode.StatsModeController.ActiveConfig.UsesDoubleFight;
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
-            Text = wonRealFight ? "Double or Nothing (fresh seed)" : "Simulate (fresh seed)",
-            TooltipText = wonRealFight
-                ? "A second victory on a fresh seed tests repeatability under identical starting conditions. The original run is unchanged."
-                : "Simulate this fight from the original pre-fight state on a new seed.",
-            CustomMinimumSize = new Vector2(wonRealFight ? 260f : 210f, 52f),
+            CustomMinimumSize = new Vector2(_snapshot.CanDoubleOrNothing ? 260f : 210f, 52f),
             FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_altSeedBtn, ActionButtonRole.SafeTest, TrainModeStyle.SizeActionButton, minHeight: 52f);
@@ -404,6 +396,12 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         var practice = _snapshot.AltSeeds.History.Where(t => t.EncounterId == encounterId).ToList();
         SandboxRunSummary? real = _snapshot.RealOutcome?.EncounterId == encounterId ? _snapshot.RealOutcome : null;
 
+        bool qualifies = _snapshot.CanDoubleOrNothing && real != null;
+        _altSeedBtn.Text = qualifies ? "Double or Nothing (fresh seed)" : "Simulate (fresh seed)";
+        _altSeedBtn.TooltipText = qualifies
+            ? "A second victory on a fresh seed tests repeatability under identical starting conditions. The original run is unchanged."
+            : "Simulate this fight from the original pre-fight state on a new seed.";
+
         // Build in true chronological order: pre-fight practice -> real fight -> post-fight refights.
         var allWithReal = new List<SandboxRunSummary>(practice.Count + (real != null ? 1 : 0));
         foreach (SandboxRunSummary p in practice)
@@ -427,9 +425,7 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _emptyHintLabel.Visible = practice.Count == 0;
         if (_doubleOrNothingLabel != null && GodotObject.IsInstanceValid(_doubleOrNothingLabel))
         {
-            string? realEncId = _snapshot.RealOutcome?.EncounterId;
-            bool sameMultiplier = string.Equals(realEncId, encounterId, StringComparison.Ordinal);
-            if (sameMultiplier)
+            if (qualifies)
             {
                 DoubleOrNothingSummary don = StatsModeLogic.SummarizeDoubleOrNothing(practice, encounterId);
                 _doubleOrNothingLabel.Text = don.FreshCompleted > 0
