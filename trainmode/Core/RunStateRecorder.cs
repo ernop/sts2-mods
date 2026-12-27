@@ -498,9 +498,11 @@ internal static class RunStateRecorder
         StateSnapshot? originState = scenario.IsPostFightRefight ? effectiveState :
             (realState != null && realPlayer != null ? BuildStateSnapshot(realState, realPlayer) : null);
         int? beforeChoiceHp = scenario.OverrideStartHp ?? originState?.CurrentHp;
-        TrialSourceKind sourceKind = scenario.IsPostFightRefight
-            ? (scenario.PreserveRealSeed ? TrialSourceKind.PostFightSameSeed : TrialSourceKind.PostFightRefight)
-            : (scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice);
+        TrialSourceKind sourceKind = scenario.IsStatsModeAttempt
+            ? TrialSourceKind.StatsModeAttempt
+            : scenario.IsPostFightRefight
+                ? (scenario.PreserveRealSeed ? TrialSourceKind.PostFightSameSeed : TrialSourceKind.PostFightRefight)
+                : (scenario.IsWhatIf ? TrialSourceKind.WhatIfSim : TrialSourceKind.StagingPractice);
 
         try
         {

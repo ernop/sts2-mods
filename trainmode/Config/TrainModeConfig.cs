@@ -18,6 +18,7 @@ internal static class TrainModeConfig
     private static bool _monsterHoverGraphEnabled = true;
     private static bool _postFightRefightEnabled = true;
     private static bool _statsModeEnabled;
+    private static bool _statsModeCompactIntermission;
 
     internal static event Action? Changed;
 
@@ -132,6 +133,20 @@ internal static class TrainModeConfig
         }
     }
 
+    internal static bool StatsModeCompactIntermission
+    {
+        get { EnsureLoaded(); return _statsModeCompactIntermission; }
+        set
+        {
+            EnsureLoaded();
+            if (_statsModeCompactIntermission == value) return;
+            _statsModeCompactIntermission = value;
+            Save();
+            Log.Info($"[TrainingMode] stats mode compact intermission: {(value ? "on" : "off")}");
+            Changed?.Invoke();
+        }
+    }
+
     private static void EnsureLoaded()
     {
         if (_loaded) return;
@@ -157,6 +172,7 @@ internal static class TrainModeConfig
         _monsterHoverGraphEnabled = cfg.GetValue("trainmode", "monster_hover_graph", true).AsBool();
         _postFightRefightEnabled = cfg.GetValue("trainmode", "post_fight_refight", true).AsBool();
         _statsModeEnabled = cfg.GetValue("trainmode", "stats_mode", false).AsBool();
+        _statsModeCompactIntermission = cfg.GetValue("trainmode", "stats_mode_compact_intermission", false).AsBool();
     }
 
     private static void Save()
@@ -179,6 +195,7 @@ internal static class TrainModeConfig
         cfg.SetValue("trainmode", "monster_hover_graph", _monsterHoverGraphEnabled);
         cfg.SetValue("trainmode", "post_fight_refight", _postFightRefightEnabled);
         cfg.SetValue("trainmode", "stats_mode", _statsModeEnabled);
+        cfg.SetValue("trainmode", "stats_mode_compact_intermission", _statsModeCompactIntermission);
         if (cfg.HasSectionKey("trainmode", "allow_accept_refight"))
             cfg.EraseSectionKey("trainmode", "allow_accept_refight");
         Error result = cfg.Save(Path);

@@ -93,10 +93,19 @@ internal static class SandboxSanitizer
         string altSeed = scenario.AltSeed;
         if (!scenario.PreserveRealSeed)
         {
-            // FromSerializable binds each odds object to its RNG. Replacing streams later
-            // would leave the unknown-room roll on the original seed.
-            save.SerializableRng = new RunRngSet(altSeed).ToSerializable();
-            save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
+            if (scenario.PreserveWorldState)
+            {
+                // Fresh-seed Stats Mode combat: randomize only combat-side player RNG
+                // while keeping the run's world-generation RNG, room queues, and relic bags intact.
+                save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
+            }
+            else
+            {
+                // FromSerializable binds each odds object to its RNG. Replacing streams later
+                // would leave the unknown-room roll on the original seed.
+                save.SerializableRng = new RunRngSet(altSeed).ToSerializable();
+                save.Players[0].Rng = new PlayerRngSet(StringHelper.GetDeterministicHashCode(altSeed)).ToSerializable();
+            }
         }
 
         // Player sets IsActiveForHooks in its constructor. Healing after load alone leaves a dead player's hooks off.
@@ -147,7 +156,7 @@ internal static class SandboxSanitizer
                 : new SavedActMap(map);
         }
 
-        if (!scenario.PreserveRealSeed)
+        if (!scenario.PreserveRealSeed && !scenario.PreserveWorldState)
         {
             // Re-shuffle SharedRelicGrabBag and every Player.RelicGrabBag using altSeed UpFront RNG
             // after sorting by ModelId so the result is completely independent of real-seed ordering.
@@ -207,6 +216,8 @@ internal static class SandboxSanitizer
             else
             {
                 preparedEncounter = scenario.CanonicalEncounter.CanonicalInstance.ToMutable();
+                if (scenario.CombatRoomDescriptor?.EncounterState != null)
+                    preparedEncounter.LoadCustomState(scenario.CombatRoomDescriptor.EncounterState);
                 if (!scenario.PreserveRealSeed)
                 {
                     ulong encSeed = StringHelper.GetDeterministicHashCode(altSeed + ":" + preparedEncounter.Id.Entry);

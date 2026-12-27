@@ -23,6 +23,7 @@ internal enum TrialSourceKind
     WhatIfSim,
     PostFightRefight,
     PostFightSameSeed,
+    StatsModeAttempt,
 }
 
 internal sealed record InvalidatedRunRecord(

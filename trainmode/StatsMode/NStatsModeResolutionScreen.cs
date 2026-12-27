@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -10,9 +11,10 @@ using TrainMode.UI;
 namespace TrainMode.StatsMode;
 
 /// <summary>
-/// Displays Stats Mode paired-fight transitions:
-///   1. Between Fight 1 and Fight 2 (shows Fight 1 outcome before starting Fight 2 on a fresh seed).
-///   2. After resolution (compares Fight 1 vs Fight 2 and highlights the kept outcome).
+/// Displays Stats Mode paired-fight transitions with explicit confirmation results:
+///   1. Between Fight 1 and Fight 2 (shows Fight 1 result and restored Fight 2 starting state).
+///   2. Final resolution (HP-first comparison of Fight 1 vs Fight 2, persistent resource diffs,
+///      and destination-aware footer label).
 /// </summary>
 internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScreen
 {
@@ -22,18 +24,18 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
 
     internal static NStatsModeResolutionScreen? ActiveScreen { get; private set; }
 
-    private readonly TaskCompletionSource _doneTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _doneTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Button _continueBtn = null!;
     private bool _completed;
 
-    internal static Task ShowBetweenFightsAsync(
+    internal static Task<bool> ShowBetweenFightsAsync(
         StatsModeRunConfig config,
         string encounterName,
         StatsAttemptOutcome attempt1)
     {
         NOverlayStack? stack = NOverlayStack.Instance;
         if (stack == null)
-            return Task.CompletedTask;
+            return Task.FromResult(false);
 
         var screen = new NStatsModeResolutionScreen();
         screen.BuildBetweenFightsLayout(config, encounterName, attempt1);
@@ -42,17 +44,18 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         return screen._doneTcs.Task;
     }
 
-    internal static Task ShowResolutionAsync(
+    internal static Task<bool> ShowResolutionAsync(
         StatsModeRunConfig config,
         string encounterName,
-        StatsFightResolution resolution)
+        StatsFightResolution resolution,
+        string destinationLabel)
     {
         NOverlayStack? stack = NOverlayStack.Instance;
         if (stack == null)
-            return Task.CompletedTask;
+            return Task.FromResult(false);
 
         var screen = new NStatsModeResolutionScreen();
-        screen.BuildResolutionLayout(config, encounterName, resolution);
+        screen.BuildResolutionLayout(config, encounterName, resolution, destinationLabel);
         ActiveScreen = screen;
         stack.Push(screen);
         return screen._doneTcs.Task;
@@ -91,7 +94,7 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         if (!_completed)
         {
             _completed = true;
-            _doneTcs.TrySetResult();
+            _doneTcs.TrySetResult(false);
         }
         this.QueueFreeSafely();
     }
@@ -146,26 +149,37 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         string encounterName,
         StatsAttemptOutcome attempt1)
     {
-        string ruleName = StatsModeLogic.FormatRuleName(config.FightRule);
-        string subtitle = config.FightRule == StatsFightRule.BestOf2
-            ? $"{encounterName} · {ruleName}. Fight 2 starts from identical HP, deck, relics, and potions on a fresh random seed. The higher ending HP is kept."
-            : $"{encounterName} · {ruleName}. Fight 2 starts from identical HP, deck, relics, and potions on a fresh random seed. Both fights must be won; the lower ending HP is kept.";
-        VBoxContainer root = CreateCardShell("Fight 1 Complete", subtitle);
+        string note;
+        if (config.FightRule == StatsFightRule.WorstOf2 && !attempt1.IsVictory)
+        {
+            note = $"{encounterName} · Defeat recorded. The run outcome is settled; Fight 2 provides an independent fresh-seed result.";
+        }
+        else
+        {
+            string ruleNote = config.FightRule == StatsFightRule.BestOf2
+                ? "Higher ending HP kept; ties keep Fight 1."
+                : "Both victories required; lower ending HP kept; ties keep Fight 1.";
+            note = $"{encounterName} · Fight 2 starts at {attempt1.StartHp}/{attempt1.EndMaxHp} HP with original resources restored on a fresh seed. {ruleNote}";
+        }
 
+        VBoxContainer root = CreateCardShell("Fight 1 Complete", note);
         root.AddChild(BuildAttemptCard("Fight 1 · Original seed", attempt1, isChosen: false, showKeptBadge: false));
-
-        AddFooterButton(root, "TrainModeStatsStartFight2Button", "Start Fight 2 (Fresh seed)", ActionButtonRole.SafeTest);
+        AddFooterButton(root, "TrainModeStatsStartFight2Button", "Fight 2 · Fresh seed", ActionButtonRole.SafeTest);
     }
 
     private void BuildResolutionLayout(
         StatsModeRunConfig config,
         string encounterName,
-        StatsFightResolution resolution)
+        StatsFightResolution resolution,
+        string destinationLabel)
     {
         string heading = resolution.ShouldEndRunInDefeat
             ? "Stats Mode — Defeat"
             : "Stats Mode — Fight Resolved";
-        string subtitle = $"{encounterName} · {config.FormatBadgeText()} · {resolution.ReasonSummary}";
+        string deltaTag = resolution.IsDoubleVictory && resolution.HpDifferenceFromAttempt1 != 0
+            ? $" · {StatsModeLogic.FormatSignedHp(resolution.HpDifferenceFromAttempt1)} HP vs Fight 1"
+            : "";
+        string subtitle = $"{encounterName} · {StatsModeLogic.FormatRuleName(config.FightRule)}{deltaTag} · {resolution.ReasonSummary}";
         VBoxContainer root = CreateCardShell(heading, subtitle);
 
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -177,16 +191,22 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         card1.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         row.AddChild(card1);
 
-        if (resolution.Attempt2 != null)
-        {
-            Control card2 = BuildAttemptCard("Fight 2 · Fresh seed", resolution.Attempt2, isChosen: !kept1, showKeptBadge: true);
-            card2.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            row.AddChild(card2);
-        }
+        Control card2 = BuildAttemptCard("Fight 2 · Fresh seed", resolution.Attempt2, isChosen: !kept1, showKeptBadge: true);
+        card2.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        row.AddChild(card2);
 
-        string buttonText = resolution.ShouldEndRunInDefeat ? "Continue to Game Over" : "Continue to Rewards";
+        var carryNote = new Label
+        {
+            Text = resolution.ShouldEndRunInDefeat
+                ? "The kept defeat ends the run."
+                : "Remaining potions, gold, deck changes, and relic counters carry over from the kept fight.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        TrainModeStyle.ApplyLabelStyle(carryNote, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
+        root.AddChild(carryNote);
+
         ActionButtonRole role = resolution.ShouldEndRunInDefeat ? ActionButtonRole.Neutral : ActionButtonRole.RealCommit;
-        AddFooterButton(root, "TrainModeStatsContinueButton", buttonText, role);
+        AddFooterButton(root, "TrainModeStatsContinueButton", destinationLabel, role);
     }
 
     private static PanelContainer BuildAttemptCard(
@@ -213,7 +233,7 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
             Text = heading,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        TrainModeStyle.ApplyLabelStyle(hLabel, TrainModeStyle.SizeBody, TrainModeStyle.Cream, bold: true);
+        TrainModeStyle.ApplyLabelStyle(hLabel, TrainModeStyle.SizeCaption, TrainModeStyle.MutedGray, bold: true);
         top.AddChild(hLabel);
 
         if (showKeptBadge && isChosen)
@@ -223,28 +243,41 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
             top.AddChild(badge);
         }
 
-        string outcomeText = attempt.IsVictory ? "Victory" : "Defeat";
-        Color outcomeColor = attempt.IsVictory ? TrainModeStyle.WinGreen : TrainModeStyle.LossCoral;
-        var outcomeLabel = new Label { Text = outcomeText };
-        TrainModeStyle.ApplyLabelStyle(outcomeLabel, TrainModeStyle.SizeSectionHeader, outcomeColor, bold: true);
-        col.AddChild(outcomeLabel);
+        // Ending HP is the primary visual focal point on each card.
+        string heroText = attempt.IsVictory
+            ? $"{attempt.EndHpFinal}/{attempt.EndMaxHp} HP"
+            : "Defeat (0 HP)";
+        Color heroColor = attempt.IsVictory ? TrainModeStyle.WinGreen : TrainModeStyle.LossCoral;
+        var heroLabel = new Label { Text = heroText };
+        TrainModeStyle.ApplyLabelStyle(heroLabel, TrainModeStyle.SizePageTitle, heroColor, bold: true);
+        col.AddChild(heroLabel);
 
         int delta = attempt.EndHpFinal - attempt.StartHp;
-        string hpLine = attempt.IsVictory
-            ? $"HP: {attempt.EndHpFinal}/{attempt.EndMaxHp} ({StatsModeLogic.FormatSignedHp(delta)} from {attempt.StartHp})"
-            : $"HP: 0/{attempt.EndMaxHp} (started at {attempt.StartHp})";
-        var hpLabel = new Label { Text = hpLine };
-        TrainModeStyle.ApplyLabelStyle(hpLabel, TrainModeStyle.SizeCaption, TrainModeStyle.Cream);
-        col.AddChild(hpLabel);
-
-        string detailLine = $"Turns: {attempt.TurnsTaken} · Potions used: {attempt.PotionsUsedCount} (ignored for rule)";
-        var detailLabel = new Label
+        string subLine = attempt.IsVictory
+            ? $"{StatsModeLogic.FormatSignedHp(delta)} HP · {attempt.TurnsTaken} turns · {attempt.PotionsUsedCount} potions used"
+            : $"Started at {attempt.StartHp}/{attempt.EndMaxHp} HP · {attempt.TurnsTaken} turns · {attempt.PotionsUsedCount} potions used";
+        var subLabel = new Label
         {
-            Text = detailLine,
+            Text = subLine,
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         };
-        TrainModeStyle.ApplyLabelStyle(detailLabel, TrainModeStyle.SizeMicro, TrainModeStyle.MutedGray);
-        col.AddChild(detailLabel);
+        TrainModeStyle.ApplyLabelStyle(subLabel, TrainModeStyle.SizeCaption, TrainModeStyle.Cream);
+        col.AddChild(subLabel);
+
+        if (attempt.Summary != null)
+        {
+            string changes = TrialTableLogic.FormatAllChanges(attempt.Summary);
+            if (changes != "—")
+            {
+                var diffLabel = new Label
+                {
+                    Text = $"Resources: {changes}",
+                    AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                };
+                TrainModeStyle.ApplyLabelStyle(diffLabel, TrainModeStyle.SizeMicro, TrainModeStyle.LightSlate);
+                col.AddChild(diffLabel);
+            }
+        }
 
         return panel;
     }
@@ -262,7 +295,7 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
         {
             Name = name,
             Text = text,
-            FocusMode = FocusModeEnum.None,
+            FocusMode = FocusModeEnum.All,
         };
         TrainModeStyle.StyleActionButton(_continueBtn, role, TrainModeStyle.SizeActionButton, minHeight: 44f, radius: 8, padH: 22, padV: 8);
         _continueBtn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
@@ -270,7 +303,7 @@ internal sealed partial class NStatsModeResolutionScreen : Control, IOverlayScre
             if (_completed) return;
             _completed = true;
             NOverlayStack.Instance?.Remove(this);
-            _doneTcs.TrySetResult();
+            _doneTcs.TrySetResult(true);
         }));
         footer.AddChild(_continueBtn);
     }

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Save;
@@ -28,10 +30,13 @@ using TrainMode.UI;
 
 namespace TrainMode.StatsMode;
 
+internal readonly record struct EffectiveCombatConfig(bool UseDoubleFight, decimal HpMultiplier);
+
 /// <summary>
-/// Owns Stats Mode run lifecycle: start-of-run option selection, per-run persistence in
+/// Owns Stats Mode run lifecycle: Character Select & start-of-run configuration,
+/// per-run persistence (including resumable pending paired combats) in
 /// user://trainmode_store/stats_mode_runs.json, HUD badge, always-on enemy HP weight,
-/// and Best-of-2 / Worst-of-2 paired-fight execution and outcome commitment.
+/// and Easy (Best of 2) / Hard (Worst of 2) paired-fight execution and commitment.
 /// </summary>
 internal static class StatsModeController
 {
@@ -42,19 +47,21 @@ internal static class StatsModeController
 
     private static readonly object StoreGate = new();
     private static StatsModeStore? _store;
-    private static string? _overrideDir;
 
     private static bool _initialized;
     private static bool _pendingNewRunPrompt;
+    private static bool _hasExplicitCharSelectConfig;
     private static bool _isCommittingOutcome;
     private static bool _isRunningDoubleFight;
     private static StatsModeRunRecord? _activeRecord;
-    private static StatsModeRunConfig _lastSelectedConfig = new(StatsFightRule.BestOf2, 1m);
+    private static StatsModeRunConfig _upcomingConfig = StatsModeRunConfig.Default;
 
     private static PanelContainer? _hudBadge;
     private static Label? _hudBadgeLabel;
     private static NGlobalUi? _mountedGlobalUi;
     private static Action? _resizeHandler;
+
+    internal static event Action? UpcomingConfigChanged;
 
     internal static StatsModeStore Store
     {
@@ -62,7 +69,7 @@ internal static class StatsModeController
         {
             lock (StoreGate)
             {
-                string dir = _overrideDir ?? RunStateRecorder.Store.DirectoryPath;
+                string dir = RunStateRecorder.Store.DirectoryPath;
                 if (_store == null || !string.Equals(_store.DirectoryPath, dir, StringComparison.Ordinal))
                     _store = new StatsModeStore(dir);
                 return _store;
@@ -71,17 +78,26 @@ internal static class StatsModeController
     }
 
     internal static StatsModeRunConfig ActiveConfig => _activeRecord?.Config ?? StatsModeRunConfig.Default;
+    internal static StatsModeRunConfig UpcomingConfig => _upcomingConfig;
     internal static StatsModeRunRecord? ActiveRecord => _activeRecord;
     internal static bool IsRunningDoubleFight => _isRunningDoubleFight;
     internal static bool IsCommittingOutcome => _isCommittingOutcome;
 
-    internal static void SetStoreDirectoryForTesting(string directoryPath)
+    internal static void SetUpcomingConfigFromCharSelect(StatsModeRunConfig config)
     {
-        lock (StoreGate)
-        {
-            _overrideDir = directoryPath;
-            _store = new StatsModeStore(directoryPath);
-        }
+        _upcomingConfig = config;
+        _hasExplicitCharSelectConfig = true;
+        UpcomingConfigChanged?.Invoke();
+    }
+
+    internal static EffectiveCombatConfig GetEffectiveCombatConfig(RoomType roomType)
+    {
+        bool isElite = roomType == RoomType.Elite;
+        bool isBoss = roomType == RoomType.Boss;
+        StatsModeRunConfig cfg = ActiveConfig;
+        return new EffectiveCombatConfig(
+            UseDoubleFight: cfg.AppliesDoubleFight(isElite, isBoss),
+            HpMultiplier: cfg.EffectiveHpMultiplier(isElite, isBoss));
     }
 
     internal static void Initialize()
@@ -90,7 +106,14 @@ internal static class StatsModeController
         _initialized = true;
 
         ActiveScreenContext.Instance.Updated += RefreshHudBadge;
+        CombatManager.Instance.CombatEnded += OnCombatEnded;
         ModRuntime.Disabled += Cleanup;
+    }
+
+    private static void OnCombatEnded(CombatRoom _)
+    {
+        if (!SandboxSession.BlockPersistence)
+            SpecialFightSession.ClearRealCombat();
     }
 
     internal static void Cleanup()
@@ -136,13 +159,22 @@ internal static class StatsModeController
         SpecialFightSession.ClearRealCombat();
         DetachHudBadge();
 
-        if (!TrainModeConfig.StatsModeEnabled || dailyTime.HasValue || state.Players.Count != 1)
+        if (dailyTime.HasValue || state.Players.Count != 1)
         {
             _pendingNewRunPrompt = false;
             return;
         }
 
-        _pendingNewRunPrompt = true;
+        // If configured explicitly on Character Select, apply immediately with no Act 1 interruption.
+        if (_hasExplicitCharSelectConfig)
+        {
+            _hasExplicitCharSelectConfig = false;
+            _pendingNewRunPrompt = false;
+            ApplyRunConfig(state, _upcomingConfig);
+            return;
+        }
+
+        _pendingNewRunPrompt = TrainModeConfig.StatsModeEnabled;
     }
 
     internal static void OnSavedSingleplayerRunLoaded(RunState state, SerializableRun save)
@@ -184,16 +216,14 @@ internal static class StatsModeController
         Callable.From(OpenSetupOverlayIfEligible).CallDeferred();
     }
 
-    internal static void OnRunExiting()
+    internal static void OnRunCleanedUp()
     {
+        if (SandboxSession.BlockPersistence || _isCommittingOutcome)
+            return;
         _pendingNewRunPrompt = false;
         SpecialFightSession.ClearRealCombat();
-        if (!_isCommittingOutcome)
-            _activeRecord = null;
-        _hudBadge = null;
-        _hudBadgeLabel = null;
-        _mountedGlobalUi = null;
-        _resizeHandler = null;
+        _activeRecord = null;
+        DetachHudBadge();
     }
 
     internal static void OpenSetupOverlayIfEligible()
@@ -205,13 +235,23 @@ internal static class StatsModeController
         if (rm == null || state == null || !rm.IsSingleplayerOrFakeMultiplayer || rm.DailyTime.HasValue || state.Players.Count != 1)
             return;
 
-        NStatsModeSetupScreen.Open(_lastSelectedConfig, config => ApplyRunConfig(state, config));
+        StatsModeRunConfig initial = _upcomingConfig.IsModified
+            ? _upcomingConfig
+            : new StatsModeRunConfig(StatsFightRule.BestOf2, 1m);
+        NStatsModeSetupScreen.Open(initial, (confirmed, config) =>
+        {
+            if (!confirmed)
+                return;
+            if (!ReferenceEquals(RunManager.Instance?.DebugOnlyGetState(), state))
+                return;
+            ApplyRunConfig(state, config);
+        });
     }
 
     internal static void ApplyRunConfig(RunState state, StatsModeRunConfig config)
     {
         if (config.IsModified)
-            _lastSelectedConfig = config;
+            _upcomingConfig = config;
 
         Player? me = LocalContext.GetMe(state) ?? state.Players.FirstOrDefault();
         if (me == null)
@@ -223,7 +263,9 @@ internal static class StatsModeController
             SeedGroupId: seedGroup,
             RunStartSeconds: startSeconds,
             FightRule: config.FightRule,
-            EnemyHpMultiplier: config.EnemyHpMultiplier);
+            EnemyHpMultiplier: config.EnemyHpMultiplier,
+            PairScope: config.PairScope,
+            WeightScope: config.WeightScope);
 
         _activeRecord = record;
         if (config.IsModified)
@@ -242,7 +284,7 @@ internal static class StatsModeController
     {
         if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || _isRunningDoubleFight || _isCommittingOutcome)
             return false;
-        if (!ActiveConfig.UsesDoubleFight || room.IsPreFinished)
+        if (room.IsPreFinished || !GetEffectiveCombatConfig(room.RoomType).UseDoubleFight)
             return false;
         if (!rm.IsSingleplayerOrFakeMultiplayer || rm.DailyTime.HasValue)
             return false;
@@ -254,16 +296,21 @@ internal static class StatsModeController
     {
         if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || room.IsPreFinished)
             return;
-        if (!ActiveConfig.UsesDoubleFight && ActiveConfig.EnemyHpMultiplier > 1m &&
+        EffectiveCombatConfig eff = GetEffectiveCombatConfig(room.RoomType);
+        if (!eff.UseDoubleFight && eff.HpMultiplier > 1m &&
             rm.IsSingleplayerOrFakeMultiplayer && !rm.DailyTime.HasValue)
         {
-            SpecialFightSession.ActivateForRealCombat(ActiveConfig.EnemyHpMultiplier, room.Encounter);
+            SpecialFightSession.ActivateForRealCombat(eff.HpMultiplier, room.Encounter);
         }
         else
         {
             SpecialFightSession.ClearRealCombat();
         }
     }
+
+    private static bool StillOwnsRun(RunManager rm, RunState expectedOwner) =>
+        ModRuntime.Enabled && ReferenceEquals(rm.DebugOnlyGetState(), expectedOwner) &&
+        NRun.Instance != null && GodotObject.IsInstanceValid(NRun.Instance);
 
     internal static async Task RunDoubleFightAsync(RunManager rm, CombatRoom room, AltSeedSession? staged)
     {
@@ -272,10 +319,12 @@ internal static class StatsModeController
             return;
 
         StatsModeRunConfig config = ActiveConfig;
-        if (!config.UsesDoubleFight)
+        EffectiveCombatConfig eff = GetEffectiveCombatConfig(room.RoomType);
+        if (!eff.UseDoubleFight)
             return;
 
         _isRunningDoubleFight = true;
+        var combatTimer = Stopwatch.StartNew();
         try
         {
             bool realShouldSave = rm.ShouldSave;
@@ -283,94 +332,147 @@ internal static class StatsModeController
             string preCombatJson = SaveManager.ToJson(preCombatSave);
             string realSeed = state.Rng.StringSeed;
 
-            AltSeedSession seedSource = staged ?? new AltSeedSession(realSeed);
-            string freshSeed = seedSource.NextFreshSeed();
-
             EncounterModel canonical = room.Encounter.CanonicalInstance;
+            SerializableRoom roomDescriptor = room.ToSerializable();
             string encName = GuideResolver.SafeLocText(canonical.Title, canonical.Id.Entry);
-            string targetName = SpecialFightLogic.FormatTargetName(new[] { encName }, config.EnemyHpMultiplier);
-            string ruleShort = config.FightRule == StatsFightRule.BestOf2 ? "Best of 2" : "Worst of 2";
-            string weightSuffix = config.EnemyHpMultiplier > 1m
-                ? $" · {SpecialFightLogic.FormatMultiplier(config.EnemyHpMultiplier)} HP"
+            string targetName = SpecialFightLogic.FormatTargetName(new[] { encName }, eff.HpMultiplier);
+            string ruleShort = config.FightRule == StatsFightRule.BestOf2 ? "Easy · Best of 2" : "Hard · Worst of 2";
+            string weightSuffix = eff.HpMultiplier > 1m
+                ? $" · {SpecialFightLogic.FormatMultiplier(eff.HpMultiplier)} HP"
                 : "";
+            string combatKey = $"{state.TotalFloor}:{canonical.Id.Entry}";
+
+            // Resume any persisted pending pair for this exact combat so reloads never reroll Fight 2.
+            StatsPendingCombatRecord pending;
+            if (_activeRecord?.PendingCombat is { } existing &&
+                string.Equals(existing.CombatKey, combatKey, StringComparison.Ordinal))
+            {
+                pending = existing;
+            }
+            else
+            {
+                AltSeedSession seedSource = staged ?? new AltSeedSession(realSeed);
+                pending = new StatsPendingCombatRecord(combatKey, seedSource.NextFreshSeed());
+                PersistPending(pending);
+            }
 
             NTransition? transition = NGame.Instance?.Transition;
             if (transition?.InTransition == true)
                 await rm.FadeIn(showTransition: true);
+            if (!StillOwnsRun(rm, state)) return;
 
             rm.ActionExecutor.Unpause();
             NMapScreen.Instance?.SetTravelEnabled(enabled: false);
 
-            // Fight 1: Original seed
-            var scenario1 = new SandboxScenario
+            // Fight 1: Original seed (skip if already recorded before reload)
+            StatsAttemptOutcome attempt1;
+            if (pending.Attempt1 is { IsTerminalCombatOutcome: true } savedAttempt1)
             {
-                RoomKind = SandboxRoomKind.Combat,
-                CanonicalEncounter = canonical,
-                EnemyHpMultiplier = config.EnemyHpMultiplier,
-                AltSeed = realSeed,
-                CandidateLabel = $"Stats Mode · {ruleShort} (Fight 1)",
-                TargetName = targetName,
-                IsWhatIf = false,
-                OriginFloor = state.TotalFloor,
-                BaseSaveJsonOverride = preCombatJson,
-                PreserveRealSeed = true,
-                ParentEventIdOverride = room.ParentEventId,
-                ShouldResumeParentEventOverride = room.ShouldResumeParentEventAfterCombat,
-                CapturePostCombatSave = true,
-                IsStatsModeAttempt = true,
-                StatsModeBannerText = $"Stats Mode · {ruleShort} · Fight 1 of 2 (Original seed){weightSuffix}",
-            };
-
-            (SandboxRunSummary summary1, string? postSave1) = await DetachedSandboxRunner.RunWithSnapshotAsync(scenario1);
-            if (summary1.Outcome == SandboxOutcome.Cancelled || !ModRuntime.Enabled)
-                return;
-
-            var attempt1 = new StatsAttemptOutcome(
-                AttemptNumber: 1,
-                Seed: realSeed,
-                IsOriginalSeed: true,
-                Outcome: summary1.Outcome,
-                StartHp: summary1.StartHp,
-                EndHpFinal: summary1.EndHpFinal,
-                EndMaxHp: summary1.EndMaxHp,
-                TurnsTaken: summary1.TurnsTaken,
-                PotionsUsedCount: summary1.PotionsUsed.Count,
-                PostCombatSaveJson: postSave1,
-                Summary: summary1);
-
-            StatsAttemptOutcome? attempt2 = null;
-            if (StatsModeLogic.NeedsSecondFight(config.FightRule, attempt1.Outcome))
+                attempt1 = savedAttempt1;
+            }
+            else
             {
-                await NStatsModeResolutionScreen.ShowBetweenFightsAsync(config, encName, attempt1);
-                if (!ModRuntime.Enabled || NRun.Instance == null || !GodotObject.IsInstanceValid(NRun.Instance))
+                var scenario1 = new SandboxScenario
+                {
+                    RoomKind = SandboxRoomKind.Combat,
+                    CanonicalEncounter = canonical,
+                    EnemyHpMultiplier = eff.HpMultiplier,
+                    AltSeed = realSeed,
+                    CandidateLabel = $"Stats Mode · {ruleShort} (Fight 1)",
+                    TargetName = targetName,
+                    IsWhatIf = false,
+                    OriginFloor = state.TotalFloor,
+                    BaseSaveJsonOverride = preCombatJson,
+                    PreserveRealSeed = true,
+                    PreserveWorldState = true,
+                    CombatRoomDescriptor = roomDescriptor,
+                    ParentEventIdOverride = room.ParentEventId,
+                    ShouldResumeParentEventOverride = room.ShouldResumeParentEventAfterCombat,
+                    CapturePostCombatSave = true,
+                    IsStatsModeAttempt = true,
+                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 1/2 (Original seed){weightSuffix}",
+                };
+
+                (SandboxRunSummary summary1, string? postSave1, bool abandon1) =
+                    await DetachedSandboxRunner.RunWithSnapshotAsync(scenario1);
+                if (abandon1)
+                {
+                    if (StillOwnsRun(rm, state))
+                        rm.Abandon();
+                    return;
+                }
+                if (summary1.Outcome == SandboxOutcome.Cancelled || !StillOwnsRun(rm, state))
                     return;
 
+                attempt1 = new StatsAttemptOutcome(
+                    AttemptNumber: 1,
+                    Seed: realSeed,
+                    IsOriginalSeed: true,
+                    Outcome: summary1.Outcome,
+                    StartHp: summary1.StartHp,
+                    EndHpFinal: summary1.EndHpFinal,
+                    EndMaxHp: summary1.EndMaxHp,
+                    TurnsTaken: summary1.TurnsTaken,
+                    PotionsUsedCount: summary1.PotionsUsed.Count,
+                    PostCombatSaveJson: postSave1,
+                    Summary: summary1);
+                pending = pending with { Attempt1 = attempt1 };
+                PersistPending(pending);
+            }
+
+            // Fight 2: Fresh random seed (both Easy and Hard always play both fights)
+            StatsAttemptOutcome attempt2;
+            if (pending.Attempt2 is { IsTerminalCombatOutcome: true } savedAttempt2)
+            {
+                attempt2 = savedAttempt2;
+            }
+            else
+            {
+                if (!TrainModeConfig.StatsModeCompactIntermission)
+                {
+                    bool proceedFight2 = await NStatsModeResolutionScreen.ShowBetweenFightsAsync(config, encName, attempt1);
+                    if (!proceedFight2 || !StillOwnsRun(rm, state))
+                        return;
+                }
+
+                string fight1Tag = attempt1.IsVictory
+                    ? $"Fight 1: {attempt1.EndHpFinal}/{attempt1.EndMaxHp} HP"
+                    : "Fight 1: Defeat";
                 var scenario2 = new SandboxScenario
                 {
                     RoomKind = SandboxRoomKind.Combat,
                     CanonicalEncounter = canonical,
-                    EnemyHpMultiplier = config.EnemyHpMultiplier,
-                    AltSeed = freshSeed,
+                    EnemyHpMultiplier = eff.HpMultiplier,
+                    AltSeed = pending.FreshSeed,
                     CandidateLabel = $"Stats Mode · {ruleShort} (Fight 2)",
                     TargetName = targetName,
                     IsWhatIf = false,
                     OriginFloor = state.TotalFloor,
                     BaseSaveJsonOverride = preCombatJson,
                     PreserveRealSeed = false,
+                    PreserveWorldState = true,
+                    CombatRoomDescriptor = roomDescriptor,
                     ParentEventIdOverride = room.ParentEventId,
                     ShouldResumeParentEventOverride = room.ShouldResumeParentEventAfterCombat,
                     CapturePostCombatSave = true,
                     IsStatsModeAttempt = true,
-                    StatsModeBannerText = $"Stats Mode · {ruleShort} · Fight 2 of 2 (Fresh seed){weightSuffix}",
+                    StatsModeBannerText = $"Stats · {ruleShort} · Fight 2/2 (Fresh seed · {fight1Tag}){weightSuffix}",
                 };
 
-                (SandboxRunSummary summary2, string? postSave2) = await DetachedSandboxRunner.RunWithSnapshotAsync(scenario2);
-                if (summary2.Outcome == SandboxOutcome.Cancelled || !ModRuntime.Enabled)
+                (SandboxRunSummary summary2, string? postSave2, bool abandon2) =
+                    await DetachedSandboxRunner.RunWithSnapshotAsync(scenario2);
+                if (abandon2)
+                {
+                    if (StillOwnsRun(rm, state))
+                        rm.Abandon();
+                    return;
+                }
+                if (summary2.Outcome == SandboxOutcome.Cancelled || !StillOwnsRun(rm, state))
                     return;
 
                 attempt2 = new StatsAttemptOutcome(
                     AttemptNumber: 2,
-                    Seed: freshSeed,
+                    Seed: pending.FreshSeed,
                     IsOriginalSeed: false,
                     Outcome: summary2.Outcome,
                     StartHp: summary2.StartHp,
@@ -380,23 +482,34 @@ internal static class StatsModeController
                     PotionsUsedCount: summary2.PotionsUsed.Count,
                     PostCombatSaveJson: postSave2,
                     Summary: summary2);
+                pending = pending with { Attempt2 = attempt2 };
+                PersistPending(pending);
             }
 
             StatsFightResolution resolution = StatsModeLogic.ResolvePair(config.FightRule, attempt1, attempt2);
+            string destinationLabel = resolution.ShouldEndRunInDefeat
+                ? "Run summary"
+                : room.Encounter.ShouldGiveRewards
+                    ? "Rewards"
+                    : "Continue";
+
+            bool confirmed = await NStatsModeResolutionScreen.ShowResolutionAsync(
+                config, encName, resolution, destinationLabel);
+            if (!confirmed || !StillOwnsRun(rm, state))
+                return;
+
+            // Record resolution idempotently right before committing the authoritative outcome.
             if (_activeRecord != null)
             {
-                _activeRecord = StatsModeLogic.ApplyResolution(_activeRecord, resolution);
+                _activeRecord = StatsModeLogic.ApplyResolution(_activeRecord, combatKey, resolution);
                 Store.Upsert(_activeRecord);
                 RefreshHudBadge();
             }
 
-            await NStatsModeResolutionScreen.ShowResolutionAsync(config, encName, resolution);
-            if (!ModRuntime.Enabled || NRun.Instance == null || !GodotObject.IsInstanceValid(NRun.Instance))
-                return;
-
+            long elapsedSeconds = Math.Max(0L, (long)Math.Round(combatTimer.Elapsed.TotalSeconds));
             if (resolution.ShouldEndRunInDefeat)
             {
-                CommitDefeat(rm, state);
+                CommitDefeat(rm, state, resolution.Chosen);
             }
             else
             {
@@ -405,7 +518,20 @@ internal static class StatsModeController
                 string rngSourceJson = attempt1.IsVictory && !string.IsNullOrEmpty(attempt1.PostCombatSaveJson)
                     ? attempt1.PostCombatSaveJson!
                     : preCombatJson;
-                await CommitVictorySnapshotAsync(rm, preCombatSave, chosenJson, rngSourceJson, realShouldSave);
+                RunState newState = await CommitVictorySnapshotAsync(
+                    rm, preCombatSave, chosenJson, rngSourceJson, elapsedSeconds, realShouldSave);
+                Refight.RefightController.BindAfterStatsResolution(
+                    newState,
+                    realSeed,
+                    state.TotalFloor,
+                    canonical,
+                    encName,
+                    room.ParentEventId,
+                    room.ShouldResumeParentEventAfterCombat,
+                    preCombatJson,
+                    eff.HpMultiplier,
+                    staged,
+                    resolution);
             }
         }
         finally
@@ -414,11 +540,22 @@ internal static class StatsModeController
         }
     }
 
-    private static void CommitDefeat(RunManager rm, RunState state)
+    private static void PersistPending(StatsPendingCombatRecord pending)
+    {
+        if (_activeRecord == null)
+            return;
+        _activeRecord = _activeRecord with { PendingCombat = pending };
+        Store.Upsert(_activeRecord);
+    }
+
+    private static void CommitDefeat(RunManager rm, RunState state, StatsAttemptOutcome losingAttempt)
     {
         Player? me = LocalContext.GetMe(state) ?? state.Players.FirstOrDefault();
         if (me != null && me.Creature.CurrentHp > 0)
             me.Creature.SetCurrentHpInternal(0);
+
+        if (state.CurrentMapPointHistoryEntry?.Rooms.Count > 0)
+            state.CurrentMapPointHistoryEntry.Rooms[^1].TurnsTaken = losingAttempt.TurnsTaken;
 
         if (TestMode.IsOff && NRun.Instance != null)
         {
@@ -433,11 +570,12 @@ internal static class StatsModeController
         }
     }
 
-    private static async Task CommitVictorySnapshotAsync(
+    private static async Task<RunState> CommitVictorySnapshotAsync(
         RunManager rm,
         SerializableRun preCombatSave,
         string chosenSaveJson,
         string realSeedRngSourceJson,
+        long elapsedSeconds,
         bool realShouldSave)
     {
         var chosenRead = SaveManager.FromJson<SerializableRun>(chosenSaveJson);
@@ -450,12 +588,15 @@ internal static class StatsModeController
             throw new InvalidOperationException($"Failed to decode Stats Mode RNG snapshot: {rngRead.Status}");
         SerializableRun rngSource = rngRead.SaveData;
 
-        // Keep the real run's RNG streams and metadata so map/rewards/history stay on the original run identity.
+        // Preserve the original run's world-generation state (RNG streams, shared relic bag,
+        // and act room queues) while keeping the selected fight's player consequences.
         chosenSave.SerializableRng = rngSource.SerializableRng;
+        chosenSave.SerializableSharedRelicGrabBag = preCombatSave.SerializableSharedRelicGrabBag;
+        chosenSave.Acts = preCombatSave.Acts;
         if (chosenSave.Players.Count > 0 && rngSource.Players.Count > 0)
             chosenSave.Players[0].Rng = rngSource.Players[0].Rng;
         chosenSave.StartTime = preCombatSave.StartTime;
-        chosenSave.RunTime = preCombatSave.RunTime;
+        chosenSave.RunTime = preCombatSave.RunTime + elapsedSeconds;
         chosenSave.NumReloads = preCombatSave.NumReloads;
         chosenSave.MapDrawings = preCombatSave.MapDrawings;
 
@@ -473,6 +614,7 @@ internal static class StatsModeController
                 await SaveManager.Instance.SaveRun(nextState.CurrentRoom);
             if (game.Transition?.InTransition == true)
                 await game.Transition.FadeIn();
+            return nextState;
         }
         finally
         {
@@ -516,18 +658,21 @@ internal static class StatsModeController
         {
             $"Stats Mode — {StatsModeLogic.FormatRuleName(rec.FightRule)}",
         };
+        if (rec.Config.UsesDoubleFight)
+            lines.Add($"Paired fights scope: {StatsModeLogic.FormatScopeName(rec.PairScope)}");
         if (rec.EnemyHpMultiplier > 1m)
-            lines.Add($"Enemy HP weight: {SpecialFightLogic.FormatMultiplierOptionLabel(rec.EnemyHpMultiplier)}");
+            lines.Add($"Enemy HP weight: {SpecialFightLogic.FormatMultiplierOptionLabel(rec.EnemyHpMultiplier)} ({StatsModeLogic.FormatScopeName(rec.WeightScope)})");
         if (rec.Config.UsesDoubleFight)
         {
-            lines.Add($"Fights resolved: {rec.FightsResolved} (kept Fight 1: {rec.KeptAttempt1}, Fight 2: {rec.KeptAttempt2})");
-            lines.Add($"Net HP from rule: {StatsModeLogic.FormatSignedHp(rec.NetHpDeltaFromRule)} HP");
+            lines.Add($"Paired fights resolved: {rec.FightsResolved} (Fight 1 kept: {rec.KeptAttempt1}, Fight 2 kept: {rec.KeptAttempt2})");
+            if (rec.DoubleVictories > 0)
+                lines.Add($"HP difference across {rec.DoubleVictories} double victories: {StatsModeLogic.FormatSignedHp(rec.NetHpDeltaAcrossDoubleVictories)} HP");
             if (rec.DeathsSaved > 0)
-                lines.Add($"Deaths saved by Best of 2: {rec.DeathsSaved}");
+                lines.Add($"Deaths avoided (Easy): {rec.DeathsSaved}");
             if (rec.DeathsCaused > 0)
-                lines.Add($"Deaths caused by Worst of 2: {rec.DeathsCaused}");
+                lines.Add($"Additional defeats (Hard): {rec.DeathsCaused}");
         }
-        lines.Add("Judged by ending HP, ignoring potions. Vanilla progress paused.");
+        lines.Add("Ending HP determines the kept fight; remaining resources carry over. Vanilla progression paused.");
         return string.Join("\n", lines);
     }
 

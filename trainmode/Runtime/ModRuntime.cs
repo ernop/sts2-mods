@@ -268,6 +268,7 @@ internal static class HookCatalog
         // StatsModePatches
         Method(typeof(RunManager), "SetUpNewSingleplayer", missing);
         Method(typeof(RunManager), "SetUpSavedSingleplayer", missing);
+        Method(typeof(RunManager), "CleanUp", missing);
         Method(typeof(RunManager), "EnterAct", missing);
         Method(typeof(NCharacterSelectScreen), "_Ready", missing);
 

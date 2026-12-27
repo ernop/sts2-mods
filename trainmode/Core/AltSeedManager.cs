@@ -512,6 +512,7 @@ internal static class TrialTableLogic
     public static string FormatSourceBadge(SandboxRunSummary s)
     {
         string source = s.IsReal ? "Real"
+            : s.SourceKind == TrialSourceKind.StatsModeAttempt ? "Stats"
             : (s.IsSameSeedReplay || s.SourceKind == TrialSourceKind.PostFightSameSeed) ? "Same seed"
             : s.ReusePracticeSeed ? "Replay"
             : s.SourceKind == TrialSourceKind.PostFightRefight ? "Refight"
@@ -699,6 +700,7 @@ internal static class TrialTableLogic
         string originLabel = s.IsReal ? "Real fight" : s.IsSameSeedReplay ? "Same-seed replay" :
             s.ReusePracticeSeed ? "Repeated practice seed" : s.SourceKind switch
             {
+                TrialSourceKind.StatsModeAttempt => "Stats Mode attempt",
                 TrialSourceKind.PostFightRefight => "Post-fight refight",
                 TrialSourceKind.WhatIfSim => "Choice test",
                 _ => "Practice",

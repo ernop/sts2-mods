@@ -154,11 +154,19 @@ internal static class RefightController
             var altSeeds = new AltSeedSession(state.Rng.StringSeed);
             EncounterModel canonicalEnc = room.Encounter.CanonicalInstance;
             string encId = canonicalEnc.Id.Entry;
+            decimal effectiveMult = StatsMode.StatsModeController.GetEffectiveCombatConfig(room.RoomType).HpMultiplier;
+            int multIndex = 0;
+            for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
+            {
+                if (SpecialFightLogic.HpMultipliers[i] == effectiveMult)
+                {
+                    multIndex = i;
+                    break;
+                }
+            }
+            altSeeds.SelectedHpMultiplierIndex = multIndex;
             if (staged != null)
             {
-                // Always open Refight at 1× so the live result is visible and comparable first;
-                // scaled practice trials remain accessible via the Practice HP selector.
-                altSeeds.SelectedHpMultiplierIndex = 0;
                 StateSnapshot start = RunStateRecorder.BuildStateSnapshot(state, me);
                 foreach (var trial in TrialComparison.ForStateAcrossMultipliers(staged.History, encId, start))
                     altSeeds.RecordSummary(trial);
@@ -215,6 +223,64 @@ internal static class RefightController
         RefreshFloatingUi();
         if (NRefightOverlay.ActiveOverlay != null && GodotObject.IsInstanceValid(NRefightOverlay.ActiveOverlay))
             NRefightOverlay.ActiveOverlay.RefreshResults();
+    }
+
+    internal static void BindAfterStatsResolution(
+        RunState newOwner,
+        string realSeed,
+        int floor,
+        EncounterModel canonicalEncounter,
+        string encounterName,
+        ModelId? parentEventId,
+        bool shouldResumeParentEvent,
+        string preCombatSaveJson,
+        decimal effectiveHpMultiplier,
+        AltSeedSession? staged,
+        StatsFightResolution resolution)
+    {
+        if (!ModRuntime.Enabled || SandboxSession.IsInSandbox || !TrainModeConfig.PostFightRefightEnabled)
+            return;
+
+        var altSeeds = new AltSeedSession(realSeed);
+        for (int i = 0; i < SpecialFightLogic.HpMultipliers.Count; i++)
+        {
+            if (SpecialFightLogic.HpMultipliers[i] == effectiveHpMultiplier)
+            {
+                altSeeds.SelectedHpMultiplierIndex = i;
+                break;
+            }
+        }
+        if (staged != null)
+        {
+            foreach (var t in staged.History)
+                altSeeds.RecordSummary(t);
+        }
+        if (resolution.Attempt1.Summary != null)
+            altSeeds.RecordSummary(resolution.Attempt1.Summary);
+        if (resolution.Attempt2.Summary != null)
+            altSeeds.RecordSummary(resolution.Attempt2.Summary);
+
+        SandboxRunSummary? realSummary = resolution.Chosen.Summary;
+        _activeSnapshot = new RefightSessionSnapshot
+        {
+            Owner = newOwner,
+            RealSeed = realSeed,
+            Floor = floor,
+            EncounterId = canonicalEncounter.Id.Entry,
+            EncounterName = encounterName,
+            CanonicalEncounter = canonicalEncounter,
+            ParentEventId = parentEventId,
+            ShouldResumeParentEvent = shouldResumeParentEvent,
+            PreCombatSaveJson = preCombatSaveJson,
+            AltSeeds = altSeeds,
+            RealOutcome = realSummary == null ? null : realSummary with
+            {
+                IsReal = true,
+                IsCrossRun = false,
+                CandidateLabel = "Kept fight",
+            },
+        };
+        Callable.From(RefreshFloatingUi).CallDeferred();
     }
 
     internal static void OpenOverlay()
@@ -398,7 +464,6 @@ internal static class RefightController
                 _resizeHandler = null;
                 _activeSnapshot = null;
                 Staging.PostCombatDebriefHost.OnRunExiting();
-                StatsMode.StatsModeController.OnRunExiting();
             }
         };
 

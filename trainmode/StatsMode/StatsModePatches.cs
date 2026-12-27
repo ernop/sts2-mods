@@ -5,6 +5,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+using TrainMode.Core;
 using TrainMode.Sandbox;
 using TrainMode.UI;
 
@@ -27,6 +28,16 @@ internal static class RunManager_SetUpSavedSingleplayer_StatsModePatch
     {
         if (!ModRuntime.Enabled) return;
         StatsModeController.OnSavedSingleplayerRunLoaded(state, save);
+    }
+}
+
+[HarmonyPatch(typeof(RunManager), "CleanUp")]
+internal static class RunManager_CleanUp_StatsModePatch
+{
+    private static void Postfix()
+    {
+        if (!ModRuntime.Enabled) return;
+        StatsModeController.OnRunCleanedUp();
     }
 }
 
@@ -66,24 +77,37 @@ internal static class NCharacterSelectScreen_Ready_StatsModePatch
         var btn = new Button
         {
             Name = ToggleName,
-            FocusMode = Control.FocusModeEnum.None,
+            FocusMode = Control.FocusModeEnum.All,
             ZIndex = 20,
         };
         SyncButton(btn);
         btn.Connect(BaseButton.SignalName.Pressed, Callable.From(() =>
         {
             if (!ModRuntime.Enabled) return;
-            TrainModeConfig.StatsModeEnabled = !TrainModeConfig.StatsModeEnabled;
-            SyncButton(btn);
+            StatsModeRunConfig initial = StatsModeController.UpcomingConfig.IsModified
+                ? StatsModeController.UpcomingConfig
+                : new StatsModeRunConfig(StatsFightRule.BestOf2, 1m);
+            NStatsModeSetupScreen.Open(initial, (confirmed, config) =>
+            {
+                if (!confirmed) return;
+                StatsModeController.SetUpcomingConfigFromCharSelect(config);
+                if (GodotObject.IsInstanceValid(btn))
+                    SyncButton(btn);
+            });
         }));
 
-        Action onConfigChanged = () =>
+        Action onChanged = () =>
         {
             if (GodotObject.IsInstanceValid(btn))
                 SyncButton(btn);
         };
-        TrainModeConfig.Changed += onConfigChanged;
-        btn.TreeExiting += () => TrainModeConfig.Changed -= onConfigChanged;
+        TrainModeConfig.Changed += onChanged;
+        StatsModeController.UpcomingConfigChanged += onChanged;
+        btn.TreeExiting += () =>
+        {
+            TrainModeConfig.Changed -= onChanged;
+            StatsModeController.UpcomingConfigChanged -= onChanged;
+        };
 
         __instance.AddChild(btn);
         PositionButton(__instance, btn);
@@ -98,14 +122,17 @@ internal static class NCharacterSelectScreen_Ready_StatsModePatch
 
     private static void SyncButton(Button btn)
     {
-        bool on = TrainModeConfig.StatsModeEnabled;
-        btn.Text = on ? "Stats Mode: On" : "Stats Mode: Off";
-        btn.TooltipText = on
-            ? "Stats Mode prompt enabled at run start (Best of 2, Worst of 2, or enemy HP weight)."
-            : "Enable Stats Mode prompt at the start of a new singleplayer run.";
+        StatsModeRunConfig upcoming = StatsModeController.UpcomingConfig;
+        bool active = upcoming.IsModified;
+        btn.Text = active
+            ? upcoming.FormatBadgeText()
+            : (TrainModeConfig.StatsModeEnabled ? "Stats Mode setup: On" : "Stats Mode: Off");
+        btn.TooltipText = active
+            ? $"Upcoming run: {upcoming.FormatBadgeText()}."
+            : "Run-start Stats Mode options (Easy Best of 2, Hard Worst of 2, encounter scopes, and enemy HP weight).";
         TrainModeStyle.StyleActionButton(
             btn,
-            on ? ActionButtonRole.SafeTest : ActionButtonRole.Neutral,
+            active ? ActionButtonRole.SafeTest : ActionButtonRole.Neutral,
             TrainModeStyle.SizeCaption,
             minHeight: 38f,
             radius: 7,

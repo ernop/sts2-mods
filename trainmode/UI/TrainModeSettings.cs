@@ -41,6 +41,7 @@ internal static class TrainModeSettings
         public NTickbox? MonsterGraphTickbox;
         public NTickbox? RefightTickbox;
         public NTickbox? StatsModeTickbox;
+        public NTickbox? StatsCompactTickbox;
 
         public InjectedSettings(NSettingsPanel panel) => Panel = panel;
     }
@@ -184,11 +185,24 @@ internal static class TrainModeSettings
             templateLabel,
             tickboxScene,
             namePrefix: "TrainModeStatsMode",
-            rowLabel: "Training Mode: Stats Mode",
+            rowLabel: "Training Mode: Stats Mode setup",
             tipTitle: "Training Mode — Stats Mode",
-            tipDescription: "Prompt at the start of each new singleplayer run to pick Best of 2, Worst of 2 (Double or Nothing), or always-on enemy HP weight.",
+            tipDescription: "Run-start Stats Mode options (Easy Best of 2, Hard Worst of 2, encounter scopes, and enemy HP weight).",
             getValue: () => TrainModeConfig.StatsModeEnabled,
             setValue: v => TrainModeConfig.StatsModeEnabled = v);
+
+        record.StatsCompactTickbox = AddOptionRow(
+            content,
+            ref insertIndex,
+            record.Nodes,
+            templateLabel,
+            tickboxScene,
+            namePrefix: "TrainModeStatsCompact",
+            rowLabel: "Training Mode: Compact Stats intermission",
+            tipTitle: "Stats Mode — Compact intermission",
+            tipDescription: "Skip the between-fights modal in paired fights and display Fight 1's result in the Fight 2 banner.",
+            getValue: () => TrainModeConfig.StatsModeCompactIntermission,
+            setValue: v => TrainModeConfig.StatsModeCompactIntermission = v);
 
         Live.RemoveAll(r => !GodotObject.IsInstanceValid(r.Panel));
         Live.Add(record);
@@ -348,6 +362,8 @@ internal static class TrainModeSettings
                 record.RefightTickbox.IsTicked = TrainModeConfig.PostFightRefightEnabled;
             if (record.StatsModeTickbox != null && GodotObject.IsInstanceValid(record.StatsModeTickbox))
                 record.StatsModeTickbox.IsTicked = TrainModeConfig.StatsModeEnabled;
+            if (record.StatsCompactTickbox != null && GodotObject.IsInstanceValid(record.StatsCompactTickbox))
+                record.StatsCompactTickbox.IsTicked = TrainModeConfig.StatsModeCompactIntermission;
         }
     }
 

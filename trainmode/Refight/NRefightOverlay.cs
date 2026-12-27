@@ -264,7 +264,9 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         TrainModeStyle.ApplyLabelStyle(realLbl, TrainModeStyle.SizeBody, realColor, bold: true);
         infoCol.AddChild(realLbl);
 
-        if (_snapshot.RealOutcome?.IsWin == true)
+        bool showDoubleOrNothing = _snapshot.RealOutcome?.IsWin == true &&
+                                   !StatsMode.StatsModeController.ActiveConfig.UsesDoubleFight;
+        if (showDoubleOrNothing)
         {
             _doubleOrNothingLabel = new Label
             {
@@ -303,13 +305,14 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _enemyHpSelect.Connect(OptionButton.SignalName.ItemSelected, Callable.From<long>(OnEnemyHpSelected));
         actionRow.AddChild(_enemyHpSelect);
 
-        bool wonRealFight = _snapshot.RealOutcome?.IsWin == true;
+        bool wonRealFight = _snapshot.RealOutcome?.IsWin == true &&
+                            !StatsMode.StatsModeController.ActiveConfig.UsesDoubleFight;
         _altSeedBtn = new Button
         {
             Name = "TrainModeRefightAltSeedBtn",
             Text = wonRealFight ? "Double or Nothing (fresh seed)" : "Simulate (fresh seed)",
             TooltipText = wonRealFight
-                ? "Beat this fight again from identical starting conditions on a new random seed for stronger statistical confidence."
+                ? "A second victory on a fresh seed tests repeatability under identical starting conditions. The original run is unchanged."
                 : "Simulate this fight from the original pre-fight state on a new seed.",
             CustomMinimumSize = new Vector2(wonRealFight ? 260f : 210f, 52f),
             FocusMode = FocusModeEnum.All,
@@ -424,9 +427,21 @@ internal sealed partial class NRefightOverlay : Control, IOverlayScreen
         _emptyHintLabel.Visible = practice.Count == 0;
         if (_doubleOrNothingLabel != null && GodotObject.IsInstanceValid(_doubleOrNothingLabel))
         {
-            DoubleOrNothingSummary don = StatsModeLogic.SummarizeDoubleOrNothing(practice);
-            _doubleOrNothingLabel.Text = don.FormatBadge();
-            _doubleOrNothingLabel.Visible = don.FreshCompleted > 0;
+            string? realEncId = _snapshot.RealOutcome?.EncounterId;
+            bool sameMultiplier = string.Equals(realEncId, encounterId, StringComparison.Ordinal);
+            if (sameMultiplier)
+            {
+                DoubleOrNothingSummary don = StatsModeLogic.SummarizeDoubleOrNothing(practice, encounterId);
+                _doubleOrNothingLabel.Text = don.FreshCompleted > 0
+                    ? $"{don.FormatHeader()} · {don.FormatRecord()}"
+                    : $"{don.FormatHeader()} · Original victory on original seed";
+                _doubleOrNothingLabel.Visible = true;
+            }
+            else
+            {
+                _doubleOrNothingLabel.Text = "Double or Nothing applies at the real fight's enemy HP multiplier.";
+                _doubleOrNothingLabel.Visible = true;
+            }
         }
     }
 

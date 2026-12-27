@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Saves.Runs;
 using TrainMode.Core;
 
 namespace TrainMode.Sandbox;
@@ -62,6 +63,8 @@ internal sealed class SandboxScenario
     public decimal EnemyHpMultiplier { get; init; } = 1m;
     public bool CapturePostCombatSave { get; init; }
     public bool IsStatsModeAttempt { get; init; }
+    public bool PreserveWorldState { get; init; }
+    public SerializableRoom? CombatRoomDescriptor { get; init; }
     public string? StatsModeBannerText { get; init; }
     public bool IsMultiEncounter => AdditionalCanonicalEncounters.Count > 0;
 

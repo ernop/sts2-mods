@@ -28,6 +28,8 @@ internal static class DetachedSandboxRunner
     private sealed class ActiveSandbox
     {
         public readonly RunContextSwapper.SavedContext Saved = new();
+        public bool IsStatsModeAttempt;
+        public bool AbandonRunRequested;
         public bool AbortedToMainMenu;
         public bool Stopped => AbortedToMainMenu || !ModRuntime.Enabled || !ReferenceEquals(this, _active);
 
@@ -43,17 +45,23 @@ internal static class DetachedSandboxRunner
     {
         ActiveSandbox? active = _active;
         if (active?.Saved.SandboxNRun is not { } owner || active.Saved.Restoring) return;
+        bool isStats = active.IsStatsModeAttempt;
         var dialog = new ConfirmationDialog
         {
             Name = "TrainModeExitPracticeDialog",
-            Title = "Cancel practice?",
-            DialogText = "Leave this practice trial?",
-            OkButtonText = "Leave practice",
+            Title = isStats ? "Abandon run?" : "Cancel practice?",
+            DialogText = isStats ? "Abandon this Stats Mode run?" : "Leave this practice trial?",
+            OkButtonText = isStats ? "Abandon run" : "Leave practice",
             CancelButtonText = "Keep playing",
         };
         dialog.Confirmed += () =>
         {
-            if (ReferenceEquals(active, _active)) SandboxSession.NotifyCancelled();
+            if (ReferenceEquals(active, _active))
+            {
+                if (isStats)
+                    active.AbandonRunRequested = true;
+                SandboxSession.NotifyCancelled();
+            }
             dialog.QueueFree();
         };
         dialog.Canceled += dialog.QueueFree;
@@ -64,7 +72,7 @@ internal static class DetachedSandboxRunner
     internal static async Task<SandboxRunSummary> RunAsync(SandboxScenario scenario) =>
         (await RunWithSnapshotAsync(scenario)).Summary;
 
-    internal static async Task<(SandboxRunSummary Summary, string? PostCombatSaveJson)> RunWithSnapshotAsync(SandboxScenario scenario)
+    internal static async Task<(SandboxRunSummary Summary, string? PostCombatSaveJson, bool AbandonRequested)> RunWithSnapshotAsync(SandboxScenario scenario)
     {
         if (!ModRuntime.Enabled || SandboxSession.BlockPersistence || _active != null)
             throw new InvalidOperationException("Practice is disabled or already running.");
@@ -83,7 +91,7 @@ internal static class DetachedSandboxRunner
                 throw new InvalidOperationException("Practice requires a single-player run or a selected history player.");
             Player realPlayer = realState.Players.Single();
 
-            active = new ActiveSandbox();
+            active = new ActiveSandbox { IsStatsModeAttempt = scenario.IsStatsModeAttempt };
             RunContextSwapper.SavedContext saved = active.Saved;
             SandboxSession.Begin();
             _active = active;
@@ -92,7 +100,8 @@ internal static class DetachedSandboxRunner
                 saved.MountProfile();
                 saved.Checkpoint("profile");
                 SandboxPreparedState prep = SandboxSanitizer.Prepare(scenario);
-                (SandboxRunSummary, string?) Cancelled() => (BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null);
+                (SandboxRunSummary, string?, bool) Cancelled() =>
+                    (BuildSummary(scenario, prep, SandboxOutcome.Cancelled, room: null), null, active.AbandonRunRequested);
 
                 await RunContextSwapper.EnterSandboxAsync(saved, prep);
                 if (active.Stopped) return Cancelled();
@@ -118,17 +127,24 @@ internal static class DetachedSandboxRunner
                 if (active.Stopped) return Cancelled();
 
                 string? postCombatSaveJson = null;
-                if (scenario.CapturePostCombatSave && outcome == SandboxOutcome.Victory && room is CombatRoom combatRoom)
+                if (scenario.CapturePostCombatSave && room is CombatRoom combatRoom)
                 {
-                    combatRoom.MarkPreFinished();
-                    postCombatSaveJson = SaveManager.ToJson(rm.ToSave(combatRoom));
+                    if (outcome == SandboxOutcome.Victory)
+                    {
+                        combatRoom.MarkPreFinished();
+                        postCombatSaveJson = SaveManager.ToJson(rm.ToSave(combatRoom));
+                    }
+                    else if (outcome == SandboxOutcome.Defeat)
+                    {
+                        postCombatSaveJson = SaveManager.ToJson(rm.ToSave(null));
+                    }
                 }
 
                 SandboxRunSummary summary = BuildSummary(scenario, prep, outcome, room);
                 Log.Info($"[TrainingMode] Practice {targetId} {summary.Outcome} in {sw.ElapsedMilliseconds}ms");
                 SandboxRunSummary recorded = RunStateRecorder.RecordSandboxTrial(
                     realState, realPlayer, realShouldSave, scenario, prep, effectiveState, summary);
-                return (recorded, postCombatSaveJson);
+                return (recorded, postCombatSaveJson, active.AbandonRunRequested);
             }
             finally
             {
@@ -215,15 +231,30 @@ internal static class DetachedSandboxRunner
 
     private static AbstractRoom CreateSandboxRoom(SandboxPreparedState prep, SandboxScenario scenario)
     {
-        return scenario.RoomKind switch
+        if (scenario.RoomKind == SandboxRoomKind.Combat)
         {
-            SandboxRoomKind.Combat => scenario.ParentEventIdOverride != null
+            var cr = scenario.ParentEventIdOverride != null
                 ? new CombatRoom(prep.PreparedEncounter!, prep.SandboxState)
                 {
                     ParentEventId = scenario.ParentEventIdOverride,
                     ShouldResumeParentEventAfterCombat = scenario.ShouldResumeParentEventOverride,
                 }
-                : new CombatRoom(prep.PreparedEncounter!, prep.SandboxState),
+                : new CombatRoom(prep.PreparedEncounter!, prep.SandboxState);
+
+            if (scenario.CombatRoomDescriptor is { ExtraRewards.Count: > 0 } desc)
+            {
+                foreach (var (netId, rewards) in desc.ExtraRewards)
+                {
+                    Player? p = prep.SandboxState.GetPlayer(netId);
+                    if (p == null) continue;
+                    foreach (var sr in rewards)
+                        cr.AddExtraReward(p, MegaCrit.Sts2.Core.Rewards.Reward.FromSerializable(sr, p));
+                }
+            }
+            return cr;
+        }
+        return scenario.RoomKind switch
+        {
             SandboxRoomKind.Event => new EventRoom(prep.PreparedEvent!),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario.RoomKind)),
         };
